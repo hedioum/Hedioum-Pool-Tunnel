@@ -97,6 +97,11 @@ func (a *udpAssoc) close() {
 // from the cache or resolved in the background so one slow lookup does not
 // stall the other datagrams of the association.
 func (a *udpAssoc) send(addr tunproto.Addr, payload []byte) {
+	if egressUpstream != "" {
+		// Not relayed through the upstream proxy yet: drop rather than leave directly.
+		a.drops.Add(1)
+		return
+	}
 	if addr.Domain == "" {
 		ip, isV4, err := vetUDPHost(addr.IP.String())
 		if err != nil {
