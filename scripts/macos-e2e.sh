@@ -18,6 +18,23 @@ wait_state() { for _ in $(seq "${2:-60}"); do [ "$(field state)" = "$1" ] && ret
 web() { curl -fsS -m 15 -o /dev/null https://www.apple.com/library/test/success.html; }
 snapshot() { netstat -rn -f inet | awk '$3 !~ /W|H/ {print $1,$2,$4}' | sort; netstat -rn -f inet6 | grep -c '^2000'; scutil --dns | grep -c 198.18; networksetup -getsocksfirewallproxy Ethernet; networksetup -getproxybypassdomains Ethernet; }
 
+# Prints the public UDP services that answer: time servers, and DNS on unusual ports
+# (port 53 would be answered by the client itself).
+udp_targets() { python3 - <<'P'
+import os, socket
+dns = b"\x12\x34\x01\x00\x00\x01" + bytes(6) + b"\x07example\x03com\x00\x00\x01\x00\x01"
+for ip, port in (("162.159.200.1", 123), ("216.239.35.0", 123), ("208.67.222.222", 443), ("208.67.222.222", 5353), ("9.9.9.9", 9953)):
+    stamp = os.urandom(8)
+    for _ in range(3):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
+        try:
+            s.sendto(b"\x23" + bytes(39) + stamp if port == 123 else dns, (ip, port)); r, _ = s.recvfrom(1500)
+        except OSError: continue
+        if (r[24:32] == stamp) if port == 123 else (r[:2] == dns[:2] and len(r) > len(dns)):
+            print(f"{ip}:{port}"); break
+P
+}
+
 PHYS=$(route -n get default | awk '/interface:/{print $2}')
 PHYSIP=$(ipconfig getifaddr "$PHYS")
 TOKEN=$(python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps({'v':2,'ip':'127.0.0.1','auth':'$KEY','eps':{'tls':18443,'imaps':18993}}).encode()).decode().rstrip('='))")
@@ -28,6 +45,7 @@ echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",
 sudo HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >"$WORK/server.log" 2>&1 &
 sleep 2
 snapshot >"$WORK/before"
+udp_targets >"$WORK/udp-before"
 
 echo "== install and connect =="
 check "service installs" sudo "$CLIENT" install --uid "$(id -u)"
@@ -52,19 +70,12 @@ check "system DNS works" sh -c 'dscacheutil -q host -a name example.com | grep i
 check "no IPv6 answers" sh -c '! dscacheutil -q host -a name www.cloudflare.com | grep ipv6_address'
 check "hard-coded resolver is intercepted" sh -c 'dig +time=5 +tries=1 +short A example.com @203.0.113.53 | grep -E "^[0-9]"'
 check "DNS over TCP" sh -c 'dig +tcp +time=5 +tries=1 +short A example.com @203.0.113.53 | grep -E "^[0-9]"'
-python3 - <<'P' && pass "UDP round trips" || fail "UDP round trips"
-import os, socket, sys
-ok = 0
-for host in ("time.apple.com", "time.cloudflare.com", "time.google.com"):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5)
-    stamp = os.urandom(8)
-    try:
-        s.sendto(b"\x23" + bytes(39) + stamp, (host, 123)); r, _ = s.recvfrom(512)
-        good = len(r) == 48 and r[0] & 7 == 4 and r[24:32] == stamp  # a time reply echoes our stamp
-        print("     ", host, "ok" if good else r.hex()); ok += good
-    except OSError as e: print("     ", host, e)
-sys.exit(ok < 2)
-P
+udp_targets >"$WORK/udp-after"; echo "      open without the tunnel: $(tr '\n' ' ' <"$WORK/udp-before")"
+if [ -s "$WORK/udp-before" ]; then
+	check "UDP reaches everything it reached without the tunnel" diff "$WORK/udp-before" "$WORK/udp-after"
+else
+	echo "SKIP  UDP: this machine's network blocks every test target even without the tunnel"
+fi
 python3 - <<'P' && pass "IPv6 refused at once" || fail "IPv6 refused at once"
 import socket, sys, time
 t = time.time(); s = socket.socket(socket.AF_INET6); s.settimeout(5)

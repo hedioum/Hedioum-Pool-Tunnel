@@ -2,11 +2,15 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	M "github.com/xjasonlyu/tun2socks/v2/metadata"
+	"github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/egress"
@@ -46,6 +50,9 @@ func TestEngineThroughRealServer(t *testing.T) {
 	err := run(testKey, ctx, func(ev Event) {
 		t.Logf("%+v", ev)
 		if ev.State == StateConnected && ev.Pipes >= 3 {
+			if err := udpRoundTrip("127.0.0.1:41080"); err != nil {
+				t.Errorf("UDP: %v", err)
+			}
 			exit = ev.ExitIP
 			cancel()
 		}
@@ -56,4 +63,38 @@ func TestEngineThroughRealServer(t *testing.T) {
 	if !f.has("-setsocksfirewallproxystate Wi-Fi on") || !f.has("-setproxybypassdomains Wi-Fi *.local 169.254/16") {
 		t.Errorf("proxy not set and restored: %q", f.calls)
 	}
+}
+
+// udpRoundTrip asks a public time server through the SOCKS5 listener the way the TUN does.
+func udpRoundTrip(socks string) error {
+	p, err := socks5.New(socks, "", "")
+	if err != nil {
+		return err
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip4", "time.cloudflare.com")
+	if err != nil {
+		return err
+	}
+	md := &M.Metadata{Network: M.UDP, DstIP: ips[0].Unmap(), DstPort: 123}
+	pc, err := p.DialUDP(md)
+	if err != nil {
+		return err
+	}
+	defer pc.Close()
+	q := make([]byte, 48)
+	q[0] = 0x23
+	copy(q[40:], "hedioum!")
+	if _, err := pc.WriteTo(q, md.UDPAddr()); err != nil {
+		return err
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 1500)
+	n, from, err := pc.ReadFrom(buf)
+	if err != nil {
+		return err
+	}
+	if n != 48 || string(buf[24:32]) != "hedioum!" || from.String() != md.UDPAddr().String() {
+		return fmt.Errorf("bad reply from %v: %x", from, buf[:n])
+	}
+	return nil
 }
