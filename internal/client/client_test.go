@@ -302,7 +302,7 @@ func TestTunnelSettingsAndRepair(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if f.has("default") || !f.has("0.0.0.0/1") || !f.has("128.0.0.0/1") || !f.has("2000::/3 ::1 -reject") || !f.has("set "+dnsKey) {
+	if f.has("default") || f.has(" 0.0.0.0/") || !f.has("1.0.0.0/8") || !f.has("128.0.0.0/1") || !f.has("2000::/3 ::1 -reject") || !f.has("set "+dnsKey) {
 		t.Errorf("wrong commands: %q", f.calls)
 	}
 	f.calls = nil
@@ -321,6 +321,17 @@ func TestTunnelSettingsAndRepair(t *testing.T) {
 	f.calls = nil
 	if err := c.Repair(); err != nil || !f.has("remove "+dnsKey) {
 		t.Errorf("half-written journal: %v %q", err, f.calls)
+	}
+}
+
+func TestTunnelRoutesCoverEverything(t *testing.T) {
+	var ps []netip.Prefix
+	for _, r := range tunRoutes {
+		ps = append(ps, netip.MustParsePrefix(r))
+	}
+	set := NewIPSet(ps)
+	if len(set.ranges) != 1 || set.Size() != 1<<32-1<<24 || set.Contains(netip.MustParseAddr("0.0.0.0")) {
+		t.Errorf("gap or overlap with 0.0.0.0/8: %v", set.ranges)
 	}
 }
 

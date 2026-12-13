@@ -24,6 +24,13 @@ var (
 	tunPeer  = netip.MustParseAddr("198.18.0.2")
 )
 
+// tunRoutes cover everything but 0.0.0.0/8. They beat the default route without
+// replacing it, and the LAN's own, more specific route still beats them, so printers
+// and file servers stay reachable. The usual shortcut of 0.0.0.0/1 + 128.0.0.0/1 breaks
+// sockets pinned to the physical interface: macOS finds their default route by looking
+// up 0.0.0.0, which would then match the TUN.
+var tunRoutes = []string{"1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/1"}
+
 const (
 	tunMTU = 1500
 	dnsKey = "State:/Network/Service/com.hedioum.client/DNS"
@@ -187,10 +194,8 @@ func (c *NetConf) EnableTunnel(iface string) error {
 		"netmask", "255.255.255.255", "mtu", strconv.Itoa(tunMTU), "up"); err != nil {
 		return err
 	}
-	// Two halves beat the default route without replacing it; the LAN's own, more
-	// specific route still wins, so printers and file servers stay reachable.
-	for _, half := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
-		if err := c.route("add", "-net", half, "-interface", iface); err != nil {
+	for _, net := range tunRoutes {
+		if err := c.route("add", "-net", net, "-interface", iface); err != nil {
 			return err
 		}
 	}

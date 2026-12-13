@@ -80,6 +80,7 @@ check "engine killed: back within 20 s" sh -c "sleep 2; for i in \$(seq 18); do 
 check "engine killed: reconnected" wait_state connected 60
 ENG=$(pgrep -f 'hedioum-client engine')
 sudo kill -STOP $ENG; sleep 25; sudo kill -CONT $ENG; sleep 3
+check "frozen like sleep: noticed" sh -c "sleep 3; sudo grep 'woke from sleep' /Library/Logs/Hedioum/client.log"
 check "frozen like sleep: reconnected" wait_state connected 60
 check "frozen like sleep: web works" web
 check "frozen like sleep: same engine, TUN never dropped" test "$(pgrep -f 'hedioum-client engine')" = "$ENG"
