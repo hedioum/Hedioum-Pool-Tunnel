@@ -45,7 +45,7 @@ enum Tool {
 
     struct Output { var code: Int32; var out: Data; var err: String }
 
-    static func run(_ program: String = path, _ args: [String], input: String? = nil) async -> Output {
+    static func run(_ args: [String], input: String? = nil, program: String = path) async -> Output {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process(), out = Pipe(), err = Pipe(), inp = Pipe()
@@ -180,11 +180,11 @@ final class Model: ObservableObject {
         busy = true
         message = nil
         defer { busy = false }
-        let o = await Tool.run("/usr/bin/osascript", [
+        let o = await Tool.run([
             "-e", "on run argv",
             "-e", "do shell script quoted form of (item 1 of argv) & \" \" & (item 2 of argv) with administrator privileges",
             "-e", "end run", Tool.path, arguments,
-        ])
+        ], program: "/usr/bin/osascript")
         if o.code != 0 && !o.err.contains("-128") { message = o.err }  // -128: the user cancelled
         return o.code == 0
     }

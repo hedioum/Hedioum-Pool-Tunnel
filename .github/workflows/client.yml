@@ -45,7 +45,7 @@ jobs:
         timeout-minutes: 10
         run: ./scripts/macos-e2e.sh out/Hedioum.app/Contents/MacOS/hedioum-client out/hedioum-tunnel
       - name: App screenshots
-        if: always()
+        if: hashFiles('out/*.dmg') != ''
         timeout-minutes: 4
         run: ./scripts/macos-screenshots.sh out/Hedioum.app shots
       - uses: actions/upload-artifact@v5
