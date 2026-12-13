@@ -2,6 +2,7 @@
 # Opens the app in its main states on a CI Mac and captures each, in both languages.
 # Usage: macos-screenshots.sh APP OUTDIR
 set -uo pipefail
+[ "$(uname)" = Darwin ] && [ -n "${CI:-}" ] || { echo "only for a disposable CI Mac" >&2; exit 1; }
 APP=$1; OUT=$2; mkdir -p "$OUT"
 CLI="$APP/Contents/MacOS/hedioum-client"
 shot() { # name page language

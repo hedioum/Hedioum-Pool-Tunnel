@@ -5,6 +5,7 @@
 # physical interface so its traffic does not re-enter the TUN.
 # Usage: macos-e2e.sh CLIENT_BINARY SERVER_BINARY
 set -uo pipefail
+[ "$(uname)" = Darwin ] && [ -n "${CI:-}" ] || { echo "only for a disposable CI Mac" >&2; exit 1; }
 CLIENT=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 SERVER=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 KEY=0123456789abcdef0123456789abcdef
@@ -89,6 +90,19 @@ sudo kill $TD 2>/dev/null; wait $TD 2>/dev/null
 # The co-hosted server asks 1.1.1.1 over TCP; only queries to the LAN's resolver are leaks.
 check "no DNS leak to the local network" sh -c "! grep -v '1.1.1.1.53\|8.8.8.8.53' '$WORK/dns.pcap' | grep ."
 echo "      download: $(curl -s -m 40 -o /dev/null -w '%{speed_download}' 'https://speed.cloudflare.com/__down?bytes=50000000' | awk '{printf "%.0f Mbit/s", $1*8/1e6}')"
+
+APP=$(dirname "$CLIENT")/Hedioum
+if [ -x "$APP" ]; then
+	mkdir -p shots
+	defaults write com.hedioum.app language en
+	"$APP" --window main & A=$!; sleep 4; curl -s -m 10 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=20000000'; screencapture -x shots/7-connected-en.png; kill $A
+	defaults write com.hedioum.app language fa; defaults delete com.hedioum.app opened 2>/dev/null
+	open "$(dirname "$APP")/../.."; sleep 5; screencapture -x shots/8-menubar-fa.png
+	check "the app runs from its bundle" pkill -x Hedioum
+	# The app's install command, minus the password dialog, from a path with a space.
+	mkdir -p "$WORK/a b"; cp "$CLIENT" "$WORK/a b/"
+	check "the app's administrator command is quoted right" sh -c "osascript -e 'on run argv' -e 'do shell script quoted form of (item 1 of argv) & \" \" & (item 2 of argv)' -e 'end run' '$WORK/a b/hedioum-client' 'version' | grep '^[0-9]'"
+fi
 
 echo "== direct exceptions =="
 check "exception saved" "$CLIENT" settings '{"direct":["9.9.9.9","one.one.one.one"],"bypass_iran":true}'
