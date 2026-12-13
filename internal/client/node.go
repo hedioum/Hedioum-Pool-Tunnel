@@ -22,8 +22,8 @@ const (
 	tcpMaxPipes  = 6
 	udpMinPipes  = 1
 	udpMaxPipes  = 2
-	pipeMbps     = 30
-	pipeJitter   = 10
+	pipeMbps     = 60
+	pipeJitter   = 15
 	nodeAlias    = "server"
 	maxTokenSize = 8 << 10
 )

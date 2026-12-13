@@ -39,9 +39,24 @@ jobs:
         timeout-minutes: 8
       - name: Build
         run: |
-          go build -trimpath -ldflags="-s -w" -o out/hedioum-client ./cmd/hedioum-client
+          ./apps/macos/build.sh
           go build -trimpath -tags e2e -o out/hedioum-tunnel ./cmd/hedioum
-          ls -la out
       - name: Full-system test
         timeout-minutes: 10
-        run: ./scripts/macos-e2e.sh out/hedioum-client out/hedioum-tunnel
+        run: ./scripts/macos-e2e.sh out/Hedioum.app/Contents/MacOS/hedioum-client out/hedioum-tunnel
+      - name: App screenshots
+        if: always()
+        timeout-minutes: 4
+        run: ./scripts/macos-screenshots.sh out/Hedioum.app shots
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: hedioum-macos
+          path: |
+            out/*.dmg
+            out/*.sha256
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: screenshots
+          path: shots

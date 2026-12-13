@@ -570,18 +570,7 @@ func (h *Helper) diagnostics() string {
 	}
 	js, _ := json.MarshalIndent(st, "", "  ")
 	fmt.Fprintf(&b, "Hedioum client %s, %s\n\n== status ==\n%s\n", Version, time.Now().Format(time.RFC3339), js)
-	for _, c := range [][]string{
-		{"/usr/bin/sw_vers"}, {"/usr/bin/uname", "-a"},
-		{"/usr/sbin/scutil", "--dns"}, {"/usr/sbin/scutil", "--proxy"}, {"/usr/sbin/scutil", "--nwi"},
-		{"/usr/sbin/netstat", "-rn"}, {"/sbin/ifconfig", "-a"},
-		{"/sbin/route", "-n", "get", "1.1.1.1"},
-	} {
-		out, err := runCommand("", c[0], c[1:]...)
-		fmt.Fprintf(&b, "\n== %s ==\n%s", strings.Join(c, " "), out)
-		if err != nil {
-			fmt.Fprintf(&b, "(%v)\n", err)
-		}
-	}
+	systemReport(&b)
 	if j, err := os.ReadFile(h.conf.journal); err == nil {
 		fmt.Fprintf(&b, "\n== network journal ==\n%s\n", j)
 	}
@@ -597,4 +586,38 @@ func (h *Helper) diagnostics() string {
 		fmt.Fprintf(&b, "\n== %s ==\n%s", name, data)
 	}
 	return redact(b.String(), h.secrets())
+}
+
+// systemReport appends the machine's network state.
+func systemReport(b *strings.Builder) {
+	for _, c := range [][]string{
+		{"/usr/bin/sw_vers"}, {"/usr/bin/uname", "-a"},
+		{"/usr/sbin/scutil", "--dns"}, {"/usr/sbin/scutil", "--proxy"}, {"/usr/sbin/scutil", "--nwi"},
+		{"/usr/sbin/netstat", "-rn"}, {"/sbin/ifconfig", "-a"},
+		{"/sbin/route", "-n", "get", "1.1.1.1"},
+	} {
+		out, err := runCommand("", c[0], c[1:]...)
+		fmt.Fprintf(b, "\n== %s ==\n%s", strings.Join(c, " "), out)
+		if err != nil {
+			fmt.Fprintf(b, "(%v)\n", err)
+		}
+	}
+}
+
+// LocalReport is the report when the service cannot be reached to make a full one.
+func LocalReport(cause error) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Hedioum client %s, %s\nservice: %v\n", Version, time.Now().Format(time.RFC3339), cause)
+	for _, p := range []string{InstallDir, LogDir, plistPath, SocketPath} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			fmt.Fprintln(&b, err)
+			continue
+		}
+		fmt.Fprintln(&b, fi.Mode(), fi.ModTime().Format(time.RFC3339), p)
+	}
+	out, err := runCommand("", "/bin/launchctl", "print", "system/"+label)
+	fmt.Fprintf(&b, "\n== launchctl ==\n%s%v\n", out, err)
+	systemReport(&b)
+	return b.String()
 }

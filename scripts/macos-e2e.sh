@@ -52,7 +52,19 @@ check "system DNS works" sh -c 'dscacheutil -q host -a name example.com | grep i
 check "no IPv6 answers" sh -c '! dscacheutil -q host -a name www.cloudflare.com | grep ipv6_address'
 check "hard-coded resolver is intercepted" sh -c 'dig +time=5 +tries=1 +short A example.com @203.0.113.53 | grep -E "^[0-9]"'
 check "DNS over TCP" sh -c 'dig +tcp +time=5 +tries=1 +short A example.com @203.0.113.53 | grep -E "^[0-9]"'
-check "UDP (time service)" sntp -t 8 time.apple.com
+python3 - <<'P' && pass "UDP round trips" || fail "UDP round trips"
+import os, socket, sys
+ok = 0
+for host in ("time.apple.com", "time.cloudflare.com", "time.google.com"):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5)
+    stamp = os.urandom(8)
+    try:
+        s.sendto(b"\x23" + bytes(39) + stamp, (host, 123)); r, _ = s.recvfrom(512)
+        good = len(r) == 48 and r[0] & 7 == 4 and r[24:32] == stamp  # a time reply echoes our stamp
+        print("     ", host, "ok" if good else r.hex()); ok += good
+    except OSError as e: print("     ", host, e)
+sys.exit(ok < 2)
+P
 python3 - <<'P' && pass "IPv6 refused at once" || fail "IPv6 refused at once"
 import socket, sys, time
 t = time.time(); s = socket.socket(socket.AF_INET6); s.settimeout(5)

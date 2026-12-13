@@ -92,7 +92,15 @@ func dispatch(cmd string, args []string) error {
 			return err
 		}
 		return client.SetLoginItem(home, fs.Arg(1), arg == "on")
-	case "status", "up", "down", "diag":
+	case "diag":
+		resp, err := client.Call(client.SocketPath, client.Request{Cmd: cmd})
+		if err != nil {
+			fmt.Print(client.LocalReport(err))
+			return nil
+		}
+		fmt.Print(resp.Text, resp.Error)
+		return nil
+	case "status", "up", "down":
 		return call(client.Request{Cmd: cmd}, *asJSON)
 	case "use", "remove":
 		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)

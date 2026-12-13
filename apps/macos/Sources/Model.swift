@@ -1,0 +1,238 @@
+import AppKit
+import Foundation
+
+struct Settings: Codable, Equatable {
+    var mode = "system"
+    var bypassIran = false
+    var direct: [String] = []
+    var blockQuic = false
+    var autoConnect = false
+    var socksPort = 10808
+}
+
+struct Server: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var address: String
+}
+
+struct Status: Codable, Equatable {
+    var state = "disconnected"
+    var code: String?
+    var error: String?
+    var exitIp: String?
+    var pipes = 0
+    var rx: Int64 = 0
+    var tx: Int64 = 0
+    var version = ""
+    var since: Int64?
+    var active = ""
+    var servers: [Server] = []
+    var settings = Settings()
+}
+
+struct Response: Codable {
+    var ok: Bool
+    var error: String?
+    var status: Status?
+}
+
+enum ServiceState { case unknown, missing, outdated, ready }
+
+/// Runs the bundled command line tool; every decision is made there or in the service.
+enum Tool {
+    static let path = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/hedioum-client").path
+
+    struct Output { var code: Int32; var out: Data; var err: String }
+
+    static func run(_ program: String = path, _ args: [String], input: String? = nil) async -> Output {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process(), out = Pipe(), err = Pipe(), inp = Pipe()
+                p.executableURL = URL(fileURLWithPath: program)
+                p.arguments = args
+                p.standardOutput = out
+                p.standardError = err
+                p.standardInput = input == nil ? FileHandle.nullDevice : inp
+                do { try p.run() } catch {
+                    done.resume(returning: Output(code: -1, out: Data(), err: error.localizedDescription))
+                    return
+                }
+                if let input {
+                    try? inp.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+                    try? inp.fileHandleForWriting.close()
+                }
+                var errData = Data()
+                let group = DispatchGroup()
+                DispatchQueue.global().async(group: group) { errData = err.fileHandleForReading.readDataToEndOfFile() }
+                let outData = out.fileHandleForReading.readDataToEndOfFile()
+                group.wait()
+                p.waitUntilExit()
+                done.resume(returning: Output(code: p.terminationStatus, out: outData, err: String(decoding: errData, as: UTF8.self)))
+            }
+        }
+    }
+
+    static func call(_ args: [String], input: String? = nil) async -> Response? {
+        let o = await run([args[0], "--json"] + args.dropFirst(), input: input)
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return try? d.decode(Response.self, from: o.out)
+    }
+}
+
+@MainActor
+final class Model: ObservableObject {
+    @Published var service = ServiceState.unknown
+    @Published var status = Status()
+    @Published var busy = false
+    @Published var message: String?
+    @Published var down: Double = 0  // bytes per second
+    @Published var up: Double = 0
+    @Published var loginItem = FileManager.default.fileExists(atPath: Model.loginPlist)
+
+    var visible = false { didSet { if visible { poll() } } }
+    var onChange: (() -> Void)?
+
+    private static let loginPlist = NSHomeDirectory() + "/Library/LaunchAgents/com.hedioum.app.plist"
+    private let version = Bundle.main.object(forInfoDictionaryKey: "HedioumClientVersion") as? String ?? ""
+    private var last: (time: Date, rx: Int64, tx: Int64)?
+    private var timer: Timer?
+    private var polling = false
+
+    var isOn: Bool { status.state != "disconnected" && status.state != "error" }
+
+    func start() { poll() }
+
+    private func schedule() {
+        timer?.invalidate()
+        let moving = status.state == "connecting" || status.state == "reconnecting"
+        timer = Timer.scheduledTimer(withTimeInterval: visible || moving ? 1 : 5, repeats: false) { _ in
+            Task { @MainActor in self.poll() }
+        }
+    }
+
+    func poll() {
+        guard !polling else { return }
+        polling = true
+        Task {
+            let r = await Tool.call(["status"])
+            polling = false
+            if !busy { apply(r) }
+            schedule()
+        }
+    }
+
+    private func apply(_ r: Response?) {
+        guard let r else {
+            service = .missing
+            status = Status()
+            onChange?()
+            return
+        }
+        guard let s = r.status else {  // answers, but not to this user
+            service = .missing
+            message = r.error
+            return
+        }
+        service = s.version == version ? .ready : .outdated
+        let now = Date()
+        if let l = last, s.state == "connected", s.rx >= l.rx, s.tx >= l.tx {
+            let dt = max(now.timeIntervalSince(l.time), 0.2)
+            down = Double(s.rx - l.rx) / dt
+            up = Double(s.tx - l.tx) / dt
+        } else {
+            down = 0
+            up = 0
+        }
+        last = (now, s.rx, s.tx)
+        if s != status { status = s }
+        onChange?()
+    }
+
+    @discardableResult
+    func send(_ args: [String], input: String? = nil) async -> Bool {
+        busy = true
+        message = nil
+        defer { busy = false }
+        let r = await Tool.call(args, input: input)
+        apply(r)
+        if let r, !r.ok { message = r.error }
+        return r?.ok ?? false
+    }
+
+    func toggle() { Task { await send([isOn ? "down" : "up"]) } }
+
+    func change(_ values: [String: Any]) {
+        guard let d = try? JSONSerialization.data(withJSONObject: values) else { return }
+        Task { await send(["settings", String(decoding: d, as: UTF8.self)]) }
+    }
+
+    func saveDirect(_ text: String) async -> Bool {
+        let list = text.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
+        guard let d = try? JSONSerialization.data(withJSONObject: ["direct": list]) else { return false }
+        return await send(["settings", String(decoding: d, as: UTF8.self)])
+    }
+
+    /// Runs the tool as administrator. macOS shows its own password dialog; the app
+    /// never sees the password.
+    private func asAdmin(_ arguments: String) async -> Bool {
+        busy = true
+        message = nil
+        defer { busy = false }
+        let o = await Tool.run("/usr/bin/osascript", [
+            "-e", "on run argv",
+            "-e", "do shell script quoted form of (item 1 of argv) & \" \" & (item 2 of argv) with administrator privileges",
+            "-e", "end run", Tool.path, arguments,
+        ])
+        if o.code != 0 && !o.err.contains("-128") { message = o.err }  // -128: the user cancelled
+        return o.code == 0
+    }
+
+    func install() {
+        Task {
+            _ = await asAdmin("install --uid \(getuid())")
+            apply(await Tool.call(["status"]))
+        }
+    }
+
+    func uninstall() {
+        Task {
+            guard await asAdmin("uninstall") else { return }
+            setLoginItem(false)
+            apply(nil)
+        }
+    }
+
+    func setLoginItem(_ on: Bool) {
+        Task {
+            let o = await Tool.run(["login-item", on ? "on" : "off", Bundle.main.bundlePath])
+            if o.code != 0 { message = o.err }
+            loginItem = FileManager.default.fileExists(atPath: Model.loginPlist)
+        }
+    }
+
+    func saveReport() {
+        Task {
+            busy = true
+            let o = await Tool.run(["diag"])
+            busy = false
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyyMMdd-HHmmss"
+            let url = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Downloads/hedioum-report-\(f.string(from: Date())).txt")
+            do {
+                try (o.out + Data(o.err.utf8)).write(to: url)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    func quit() {
+        Task {
+            if isOn { await send(["down"]) }
+            NSApp.terminate(nil)
+        }
+    }
+}
