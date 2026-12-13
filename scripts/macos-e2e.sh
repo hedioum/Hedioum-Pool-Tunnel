@@ -46,6 +46,7 @@ echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",
 sudo HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >"$WORK/server.log" 2>&1 &
 sleep 2
 snapshot >"$WORK/before"
+echo "macOS $(sw_vers -productVersion); IPv6 before connecting: $(route -n get -inet6 2606:4700:4700::1111 2>&1 | awk '/interface:|not in table/' | tr -s ' ')"
 udp_targets >"$WORK/udp-before"
 
 echo "== install and connect =="
@@ -77,6 +78,7 @@ if [ -s "$WORK/udp-before" ]; then
 else
 	echo "SKIP  UDP: this machine's network blocks every test target even without the tunnel"
 fi
+check "IPv6 hits our reject route" sh -c 'route -n get -inet6 2606:4700:4700::1111 | grep -q REJECT'
 python3 - <<'P' && pass "IPv6 refused at once" || fail "IPv6 refused at once"
 import socket, sys, time
 t = time.time(); s = socket.socket(socket.AF_INET6); s.settimeout(5)
@@ -84,11 +86,15 @@ try: s.connect(("2606:4700:4700::1111", 443)); sys.exit("connected")
 except OSError as e: print("     ", e)
 sys.exit(time.time() - t > 1)
 P
-sudo tcpdump -n -i "$PHYS" -c 1 'port 53' >"$WORK/dns.pcap" 2>/dev/null & TD=$!
+# The co-hosted server reaches 1.1.1.1 and 8.8.8.8 itself; any other DNS packet on the
+# physical interface is a leak.
+sudo tcpdump -n -l -i "$PHYS" 'port 53 and not host 1.1.1.1 and not host 8.8.8.8' >"$WORK/dns.pcap" 2>/dev/null & TD=$!
 sleep 1; for i in 1 2 3; do dscacheutil -q host -a name "leak$i.example.org" >/dev/null; done; web; sleep 2
-sudo kill $TD 2>/dev/null; wait $TD 2>/dev/null
-# The co-hosted server asks 1.1.1.1 over TCP; only queries to the LAN's resolver are leaks.
-check "no DNS leak to the local network" sh -c "! grep -v '1.1.1.1.53\|8.8.8.8.53' '$WORK/dns.pcap' | grep ."
+sudo pkill tcpdump; wait $TD 2>/dev/null
+check "no DNS leak to the local network" sh -c "! grep . '$WORK/dns.pcap'"
+sudo tcpdump -n -l -i "$PHYS" 'port 53 and not host 1.1.1.1 and not host 8.8.8.8' >"$WORK/dns2.pcap" 2>/dev/null & TD=$!
+sleep 1; dig +time=1 +tries=1 -b "$PHYSIP" probe.example.org "@$(route -n get default | awk '/gateway:/{print $2}')" >/dev/null; sleep 1; sudo pkill tcpdump; wait $TD 2>/dev/null
+check "(the leak detector does see a deliberate leak)" grep -q probe "$WORK/dns2.pcap"
 echo "      download: $(curl -s -m 40 -o /dev/null -w '%{speed_download}' 'https://speed.cloudflare.com/__down?bytes=50000000' | awk '{printf "%.0f Mbit/s", $1*8/1e6}')"
 
 APP=$(dirname "$CLIENT")/Hedioum

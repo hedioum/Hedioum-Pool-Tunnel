@@ -29,7 +29,11 @@ jobs:
       - run: go test -race ./...
 
   macos:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -41,22 +45,24 @@ jobs:
         run: |
           ./apps/macos/build.sh
           go build -trimpath -tags e2e -o out/hedioum-tunnel ./cmd/hedioum
+      - name: Install from the disk image
+        run: ./scripts/macos-dmg.sh out/*.dmg
       - name: Full-system test
         timeout-minutes: 10
-        run: ./scripts/macos-e2e.sh out/Hedioum.app/Contents/MacOS/hedioum-client out/hedioum-tunnel
+        run: ./scripts/macos-e2e.sh /Applications/Hedioum.app/Contents/MacOS/hedioum-client out/hedioum-tunnel
       - name: App screenshots
         if: hashFiles('out/*.dmg') != ''
         timeout-minutes: 4
-        run: ./scripts/macos-screenshots.sh out/Hedioum.app shots
+        run: ./scripts/macos-screenshots.sh /Applications/Hedioum.app shots
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: hedioum-macos
+          name: hedioum-${{ matrix.os }}
           path: |
             out/*.dmg
             out/*.sha256
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.os }}
           path: shots

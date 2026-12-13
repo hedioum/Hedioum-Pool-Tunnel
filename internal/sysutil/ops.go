@@ -52,6 +52,9 @@ func SelfUpdate(currentVersion string) {
 		return
 	}
 
+	if runtime.GOOS != "linux" { // releases carry Linux server binaries only
+		return fmt.Errorf("self-update is only available on Linux")
+	}
 	asset := targetAsset()
 	url := assetURL(release, asset)
 	if url == "" {
