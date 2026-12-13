@@ -1,0 +1,47 @@
+name: Desktop client
+
+# Tests the Go code on Linux and macOS, runs the macOS client for real on a macOS
+# machine, and builds the disk image.
+
+on:
+  push:
+    branches: ['feature/macos-client']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: test -z "$(gofmt -l cmd config internal)"
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: go test ./internal/client ./internal/ingress ./internal/pool
+        timeout-minutes: 8
+      - name: Build
+        run: |
+          go build -trimpath -ldflags="-s -w" -o out/hedioum-client ./cmd/hedioum-client
+          go build -trimpath -ldflags="-s -w" -o out/hedioum-tunnel ./cmd/hedioum
+          ls -la out
+      - name: Full-system test
+        timeout-minutes: 10
+        run: ./scripts/macos-e2e.sh out/hedioum-client out/hedioum-tunnel

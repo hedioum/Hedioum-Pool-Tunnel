@@ -148,6 +148,45 @@ func (hm *HubManager) RegisterNode(cfg config.ForeignNode, dialer DialFunc) {
 	}
 }
 
+// RegisterNodeSized is RegisterNode with an explicit UDP sub-pool size, for clients
+// that keep their total connection count low.
+func (hm *HubManager) RegisterNodeSized(cfg config.ForeignNode, dialer DialFunc, udpMin, udpMax int) {
+	lifecycle := NewLifecyclePolicy(cfg.AuthToken)
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+	hm.pools[cfg.Alias] = &nodePools{
+		tcp: newNodePool(cfg, "tcp", cfg.MinConnections, cfg.MaxConnections, dialer, lifecycle),
+		udp: newNodePool(cfg, "udp", udpMin, udpMax, dialer, lifecycle),
+	}
+}
+
+// Close stops every pool and closes its connections. The manager is not reusable.
+func (hm *HubManager) Close() {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+	for alias, np := range hm.pools {
+		np.tcp.stop()
+		np.udp.stop()
+		delete(hm.pools, alias)
+	}
+}
+
+// stop closes the live connections at once and ends the watchdog. A dial already in
+// flight is closed when it completes (see replenishPool).
+func (np *NodePool) stop() {
+	close(np.shutdown)
+	np.cleanup()
+}
+
+func (np *NodePool) stopped() bool {
+	select {
+	case <-np.shutdown:
+		return true
+	default:
+		return false
+	}
+}
+
 // GetStreamTCP returns a least-loaded stream on the node's TCP sub-pool.
 func (hm *HubManager) GetStreamTCP(nodeAlias string) (net.Conn, error) {
 	np, err := hm.lookup(nodeAlias)
@@ -373,7 +412,7 @@ func (np *NodePool) executeScaleUp() {
 }
 
 func (np *NodePool) replenishPool(needed int) {
-	for i := 0; i < needed; i++ {
+	for i := 0; i < needed && !np.stopped(); i++ {
 		time.Sleep(staggerDelay)
 
 		rawYamuxSession, mimicType, err := np.dialer()
@@ -390,6 +429,8 @@ func (np *NodePool) replenishPool(needed int) {
 			// always reach maxConnections active pipes without ever exceeding the cap
 			// or starving.
 			switch {
+			case np.stopped():
+				wrappedSession.Close()
 			case np.activeCountLocked() >= np.maxConnections:
 				wrappedSession.Close() // enough active pipes already
 			case len(np.sessions) >= maxTotalFactor*np.maxConnections && !np.evictOldestDrainingLocked():

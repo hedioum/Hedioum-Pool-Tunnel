@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
-	"net"
 	"sort"
 	"sync"
 	"time"
@@ -41,7 +40,7 @@ func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
 // DialEndpoint dials one endpoint: TCP connect, mimic handshake, Yamux client.
 // Shared by the pool dialer and the speedtest CLI.
 func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, error) {
-	conn, err := net.DialTimeout("tcp", ep.Target, 8*time.Second)
+	conn, err := dialPhysical(ep.Target, 8*time.Second)
 	if err != nil {
 		return nil, err
 	}

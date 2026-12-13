@@ -1,0 +1,600 @@
+package client
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Version of the desktop client.
+const Version = "0.1.0-beta.1"
+
+const maxRequest = 64 << 10
+
+// Request is one line of JSON from the app or the command line.
+type Request struct {
+	Cmd      string    `json:"cmd"`
+	ID       string    `json:"id,omitempty"`
+	Name     string    `json:"name,omitempty"`
+	Token    string    `json:"token,omitempty"`
+	Settings *Settings `json:"settings,omitempty"`
+}
+
+// Response is the helper's one-line answer.
+type Response struct {
+	OK     bool    `json:"ok"`
+	Error  string  `json:"error,omitempty"`
+	Status *Status `json:"status,omitempty"`
+	Text   string  `json:"text,omitempty"`
+}
+
+// Status is everything the app shows. It never contains a token.
+type Status struct {
+	Event
+	Version  string       `json:"version"`
+	Since    int64        `json:"since,omitempty"` // unix seconds of the current connection
+	Active   string       `json:"active"`
+	Servers  []ServerInfo `json:"servers"`
+	Settings Settings     `json:"settings"`
+}
+
+// ServerInfo is a server without its secret.
+type ServerInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// Helper is the root service: it owns the saved servers, runs one engine process per
+// connection and cleans up after it, whatever way it ended.
+type Helper struct {
+	dir  string // state
+	logs string
+	exe  string
+
+	mu     sync.Mutex
+	store  *Store
+	event  Event
+	since  time.Time
+	stop   context.CancelFunc // ends the current supervision; nil when down
+	done   chan struct{}      // closed when that supervision has cleaned up
+	opLock sync.Mutex         // serialises up/down/settings
+
+	conf  *NetConf
+	spawn func(ctx context.Context, cfg EngineConfig, emit func(Event)) error
+}
+
+// NewHelper opens the state in dir. exe is the program to run as the engine.
+func NewHelper(dir, logs, exe string) (*Helper, error) {
+	st, err := OpenStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewNetConf(dir), event: Event{State: StateDisconnected}}
+	h.spawn = h.runProcess
+	return h, nil
+}
+
+// Run serves requests on ln until ctx ends, then disconnects.
+func (h *Helper) Run(ctx context.Context, ln net.Listener) error {
+	if err := h.conf.Repair(); err != nil {
+		slog.Warn("could not fully undo a previous run", "err", err)
+	}
+	if h.store.Settings.AutoConnect {
+		if err := h.up(); err != nil {
+			slog.Warn("auto-connect", "err", err)
+		}
+	}
+	go h.refreshIranList(ctx)
+	go func() { <-ctx.Done(); ln.Close() }()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				h.down()
+				return nil
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return err
+			}
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		go h.serve(c)
+	}
+}
+
+func (h *Helper) serve(c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	var resp Response
+	if uid, err := peerUID(c); err != nil || (uid != 0 && uid != h.store.OwnerUID) {
+		slog.Warn("refused a request from another user", "uid", uid, "err", err)
+		resp.Error = "not allowed for this user"
+	} else {
+		var req Request
+		r := bufio.NewReader(io.LimitReader(c, maxRequest))
+		if err := json.NewDecoder(r).Decode(&req); err != nil {
+			resp.Error = "bad request"
+		} else {
+			resp = h.handle(req)
+		}
+	}
+	_ = json.NewEncoder(c).Encode(resp)
+}
+
+func (h *Helper) handle(req Request) Response {
+	var text string
+	var err error
+	switch req.Cmd {
+	case "status":
+	case "up":
+		err = h.up()
+	case "down":
+		h.down()
+	case "add":
+		err = h.change(true, func(s *Store) error { _, err := s.Add(req.Name, req.Token); return err })
+	case "use":
+		err = h.change(true, func(s *Store) error {
+			if !s.Use(req.ID) {
+				return errors.New("unknown server")
+			}
+			return nil
+		})
+	case "remove":
+		err = h.change(req.ID == h.activeID(), func(s *Store) error {
+			if !s.Remove(req.ID) {
+				return errors.New("unknown server")
+			}
+			return nil
+		})
+	case "settings":
+		if req.Settings == nil {
+			err = errors.New("missing settings")
+			break
+		}
+		n := *req.Settings
+		if n.Direct == nil {
+			n.Direct = []string{}
+		}
+		if err = n.Validate(); err != nil {
+			break
+		}
+		h.mu.Lock()
+		old := h.store.Settings
+		h.mu.Unlock()
+		// Auto-connect alone does not concern a running connection.
+		cmp := n
+		cmp.AutoConnect = old.AutoConnect
+		restart := fmt.Sprint(cmp) != fmt.Sprint(old)
+		err = h.change(restart, func(s *Store) error { s.Settings = n; return nil })
+	case "repair":
+		h.down()
+		err = h.conf.Repair()
+	case "diag":
+		text = h.diagnostics()
+	default:
+		err = errors.New("unknown command")
+	}
+	resp := Response{OK: err == nil, Text: text}
+	if err != nil {
+		resp.Error = err.Error()
+	}
+	st := h.status()
+	resp.Status = &st
+	return resp
+}
+
+func (h *Helper) activeID() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.store.Active
+}
+
+// change edits the store; a live connection is restarted when restart is set.
+func (h *Helper) change(restart bool, edit func(*Store) error) error {
+	h.opLock.Lock()
+	defer h.opLock.Unlock()
+	h.mu.Lock()
+	err := edit(h.store)
+	if err == nil {
+		err = h.store.Save()
+	}
+	running, has := h.stop != nil, h.store.Active != ""
+	h.mu.Unlock()
+	if err != nil || !restart || !running {
+		return err
+	}
+	h.halt()
+	if !has {
+		return nil
+	}
+	return h.start()
+}
+
+func (h *Helper) up() error {
+	h.opLock.Lock()
+	defer h.opLock.Unlock()
+	h.mu.Lock()
+	running, failed := h.stop != nil, h.event.State == StateError
+	h.mu.Unlock()
+	if running && !failed {
+		return nil
+	}
+	h.halt()
+	return h.start()
+}
+
+func (h *Helper) down() {
+	h.opLock.Lock()
+	defer h.opLock.Unlock()
+	h.halt()
+}
+
+func (h *Helper) start() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	srv, _, ok := h.store.active()
+	if !ok {
+		return errors.New("add a server first")
+	}
+	cfg := EngineConfig{Token: srv.Token, Settings: h.store.Settings, StateDir: h.dir}
+	if b, err := os.ReadFile(h.iranListPath()); err == nil {
+		cfg.IranList = string(b)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	h.stop, h.done = cancel, done
+	h.event, h.since = Event{State: StateConnecting}, time.Time{}
+	go h.supervise(ctx, cfg, done)
+	return nil
+}
+
+// halt ends the current connection and waits until the network is restored.
+func (h *Helper) halt() {
+	h.mu.Lock()
+	stop, done := h.stop, h.done
+	h.mu.Unlock()
+	if stop == nil {
+		return
+	}
+	stop()
+	<-done
+	h.mu.Lock()
+	h.stop, h.done = nil, nil
+	h.event, h.since = Event{State: StateDisconnected}, time.Time{}
+	h.mu.Unlock()
+}
+
+var retryDelays = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second, 30 * time.Second}
+
+// supervise keeps an engine running until ctx ends, repairing the network after every
+// exit, clean or not.
+func (h *Helper) supervise(ctx context.Context, cfg EngineConfig, done chan struct{}) {
+	defer close(done)
+	for fails := 0; ; {
+		err := h.spawn(ctx, cfg, func(ev Event) {
+			if ev.State == StateConnected {
+				fails = 0
+			}
+			h.publish(ev)
+		})
+		if rerr := h.conf.Repair(); rerr != nil {
+			slog.Error("could not restore the network settings", "err", rerr)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("the engine stopped unexpectedly")
+		}
+		slog.Warn("engine ended", "code", errorCode(err), "err", err)
+		h.mu.Lock()
+		wasUp := !h.since.IsZero()
+		h.mu.Unlock()
+		state := StateConnecting
+		if wasUp {
+			state = StateReconnecting
+		}
+		switch errorCode(err) {
+		case CodeBadToken, CodeOtherVPN, CodePermission: // retrying cannot help
+			h.publish(Event{State: StateError, Code: errorCode(err), Error: err.Error()})
+			<-ctx.Done()
+			return
+		}
+		h.publish(Event{State: state, Code: errorCode(err), Error: err.Error()})
+		delay := retryDelays[min(fails, len(retryDelays)-1)]
+		fails++
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (h *Helper) publish(ev Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ev.State == StateConnected && h.since.IsZero() {
+		h.since = time.Now()
+	}
+	// A retry starts with a bare "connecting": keep showing why the last one failed.
+	if ev.State == StateConnecting && ev.Error == "" {
+		ev.Code, ev.Error = h.event.Code, h.event.Error
+		if !h.since.IsZero() {
+			ev.State = StateReconnecting
+		}
+	}
+	h.event = ev
+}
+
+func (h *Helper) status() Status {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := Status{Event: h.event, Version: Version, Active: h.store.Active, Settings: h.store.Settings, Servers: []ServerInfo{}}
+	if !h.since.IsZero() {
+		st.Since = h.since.Unix()
+	}
+	for _, s := range h.store.Servers {
+		info := ServerInfo{ID: s.ID, Name: s.Name}
+		if n, err := ParseToken(s.Token); err == nil {
+			info.Address = n.TargetIP
+		}
+		st.Servers = append(st.Servers, info)
+	}
+	return st
+}
+
+// engineLine is what the engine process prints: an event, or its final error.
+type engineLine struct {
+	Event *Event `json:"event,omitempty"`
+	Fatal string `json:"fatal,omitempty"`
+	Code  string `json:"code,omitempty"`
+}
+
+// runProcess runs one engine process. The engine holds the read end of our pipe and
+// quits when it closes, so it cannot outlive a killed helper.
+func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Event)) error {
+	cmd := exec.Command(h.exe, "engine")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	exited := make(chan struct{})
+	go func() {
+		select {
+		case <-exited:
+			return
+		case <-ctx.Done():
+		}
+		stdin.Close() // asks for a clean stop
+		select {
+		case <-exited:
+		case <-time.After(8 * time.Second):
+			slog.Warn("engine did not stop in time, killing it")
+			_ = cmd.Process.Kill()
+		}
+	}()
+	if err := json.NewEncoder(stdin).Encode(cfg); err != nil {
+		_ = cmd.Process.Kill()
+	}
+	var last error
+	sc := bufio.NewScanner(stdout)
+	for sc.Scan() {
+		var l engineLine
+		if json.Unmarshal(sc.Bytes(), &l) != nil {
+			continue
+		}
+		if l.Event != nil {
+			emit(*l.Event)
+		}
+		if l.Fatal != "" {
+			last = coded(l.Code, errors.New(l.Fatal))
+		}
+	}
+	werr := cmd.Wait()
+	close(exited)
+	if last == nil && werr != nil {
+		last = fmt.Errorf("the engine crashed: %w", werr)
+	}
+	return last
+}
+
+// EngineMain is the engine process: configuration and lifetime on in, events on out.
+func EngineMain(in io.Reader, out io.Writer) error {
+	dec := json.NewDecoder(in)
+	var cfg EngineConfig
+	if err := dec.Decode(&cfg); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_, _ = io.Copy(io.Discard, in) // returns when the helper closes its end or dies
+		cancel()
+	}()
+	enc := json.NewEncoder(out)
+	err := RunEngine(ctx, cfg, func(ev Event) { _ = enc.Encode(engineLine{Event: &ev}) })
+	if err != nil {
+		_ = enc.Encode(engineLine{Fatal: err.Error(), Code: errorCode(err)})
+	}
+	return err
+}
+
+// iranListURL serves the same address space as the embedded list, already aggregated.
+const iranListURL = "https://www.ipdeny.com/ipblocks/data/aggregated/ir-aggregated.zone"
+
+func (h *Helper) iranListPath() string { return filepath.Join(h.dir, "iran-ipv4.txt") }
+
+// refreshIranList updates the list weekly, through the tunnel and only while it is up
+// and wanted. The new list applies from the next connection.
+func (h *Helper) refreshIranList(ctx context.Context) {
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		st := h.status()
+		if st.State != StateConnected || !st.Settings.BypassIran {
+			continue
+		}
+		if fi, err := os.Stat(h.iranListPath()); err == nil && time.Since(fi.ModTime()) < 7*24*time.Hour {
+			continue
+		}
+		if err := h.fetchIranList(ctx, st.Settings.SocksPort); err != nil {
+			slog.Warn("Iran list not updated", "err", err)
+		} else {
+			slog.Info("Iran list updated")
+		}
+	}
+}
+
+func (h *Helper) fetchIranList(ctx context.Context, socksPort int) error {
+	proxy := &url.URL{Scheme: "socks5h", Host: fmt.Sprintf("127.0.0.1:%d", socksPort)}
+	c := &http.Client{Timeout: time.Minute, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, iranListURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return errors.New(resp.Status)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if _, err := ParseIranList(string(b)); err != nil {
+		return err
+	}
+	return writeFileAtomic(h.iranListPath(), b, 0o644)
+}
+
+// Call sends one request to the helper at socket.
+func Call(socket string, req Request) (Response, error) {
+	c, err := net.DialTimeout("unix", socket, 3*time.Second)
+	if err != nil {
+		return Response{}, err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(40 * time.Second))
+	if err := json.NewEncoder(c).Encode(req); err != nil {
+		return Response{}, err
+	}
+	var resp Response
+	if err := json.NewDecoder(c).Decode(&resp); err != nil {
+		return Response{}, err
+	}
+	return resp, nil
+}
+
+// Listen opens the helper's socket. Any user may connect; serve checks who they are.
+func Listen(socket string) (net.Listener, error) {
+	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(socket, 0o666); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// secrets lists what must not appear in a shared report.
+func (h *Helper) secrets() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, s := range h.store.Servers {
+		out = append(out, s.Token)
+		if n, err := ParseToken(s.Token); err == nil {
+			out = append(out, n.AuthToken, n.TargetIP)
+			for _, ep := range n.Endpoints {
+				if ep.ServerName != "" {
+					out = append(out, ep.ServerName)
+				}
+			}
+		}
+	}
+	return append(out, h.event.ExitIP)
+}
+
+func redact(s string, secrets []string) string {
+	for _, x := range secrets {
+		if len(x) > 3 {
+			s = strings.ReplaceAll(s, x, "<hidden>")
+		}
+	}
+	return s
+}
+
+// diagnostics is the report a user can send when something goes wrong.
+func (h *Helper) diagnostics() string {
+	var b strings.Builder
+	st := h.status()
+	for i := range st.Servers {
+		st.Servers[i].Name = fmt.Sprintf("server %d", i+1)
+	}
+	js, _ := json.MarshalIndent(st, "", "  ")
+	fmt.Fprintf(&b, "Hedioum client %s, %s\n\n== status ==\n%s\n", Version, time.Now().Format(time.RFC3339), js)
+	for _, c := range [][]string{
+		{"/usr/bin/sw_vers"}, {"/usr/bin/uname", "-a"},
+		{"/usr/sbin/scutil", "--dns"}, {"/usr/sbin/scutil", "--proxy"}, {"/usr/sbin/scutil", "--nwi"},
+		{"/usr/sbin/netstat", "-rn"}, {"/sbin/ifconfig", "-a"},
+		{"/sbin/route", "-n", "get", "1.1.1.1"},
+	} {
+		out, err := runCommand("", c[0], c[1:]...)
+		fmt.Fprintf(&b, "\n== %s ==\n%s", strings.Join(c, " "), out)
+		if err != nil {
+			fmt.Fprintf(&b, "(%v)\n", err)
+		}
+	}
+	if j, err := os.ReadFile(h.conf.journal); err == nil {
+		fmt.Fprintf(&b, "\n== network journal ==\n%s\n", j)
+	}
+	for _, name := range []string{"client.log.1", "client.log"} {
+		data, err := os.ReadFile(filepath.Join(h.logs, name))
+		if err != nil {
+			continue
+		}
+		const keep = 256 << 10
+		if len(data) > keep {
+			data = data[len(data)-keep:]
+		}
+		fmt.Fprintf(&b, "\n== %s ==\n%s", name, data)
+	}
+	return redact(b.String(), h.secrets())
+}

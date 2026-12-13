@@ -1,0 +1,133 @@
+package client
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+)
+
+// Server is one saved foreign server.
+type Server struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Token string `json:"token"`
+}
+
+// Store is the helper's persistent state. It holds pairing secrets, so the file is
+// readable by root only and the token never leaves the helper again.
+type Store struct {
+	path     string
+	OwnerUID int      `json:"owner_uid"`
+	Active   string   `json:"active"`
+	Servers  []Server `json:"servers"`
+	Settings Settings `json:"settings"`
+}
+
+// OpenStore loads dir/state.json, or starts empty when it does not exist.
+func OpenStore(dir string) (*Store, error) {
+	s := &Store{path: filepath.Join(dir, "state.json"), Settings: DefaultSettings(), Servers: []Server{}}
+	b, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, s); err != nil {
+		return nil, fmt.Errorf("damaged state file %s: %w", s.path, err)
+	}
+	if s.Settings.Validate() != nil {
+		s.Settings = DefaultSettings()
+	}
+	return s, nil
+}
+
+// Save writes the state atomically.
+func (s *Store) Save() error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.path, b, 0o600)
+}
+
+// Add validates and stores a token, making it the active server. Adding a token for a
+// server already in the list replaces that entry.
+func (s *Store) Add(name, token string) (Server, error) {
+	token = strings.Join(strings.Fields(token), "")
+	node, err := ParseToken(token)
+	if err != nil {
+		return Server{}, err
+	}
+	name = strings.TrimSpace(name)
+	if r := []rune(name); len(r) > 40 {
+		name = string(r[:40])
+	}
+	if name == "" {
+		name = node.TargetIP
+	}
+	var id [4]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return Server{}, err
+	}
+	srv := Server{ID: hex.EncodeToString(id[:]), Name: name, Token: token}
+	replaced := false
+	for i, old := range s.Servers {
+		if o, err := ParseToken(old.Token); err == nil && o.TargetIP == node.TargetIP {
+			srv.ID = old.ID
+			s.Servers[i] = srv
+			replaced = true
+		}
+	}
+	if !replaced {
+		s.Servers = append(s.Servers, srv)
+	}
+	s.Active = srv.ID
+	return srv, nil
+}
+
+// Remove deletes a server; another one, if any, becomes active.
+func (s *Store) Remove(id string) bool {
+	for i, srv := range s.Servers {
+		if srv.ID != id {
+			continue
+		}
+		s.Servers = append(s.Servers[:i], s.Servers[i+1:]...)
+		if s.Active == id {
+			s.Active = ""
+			if len(s.Servers) > 0 {
+				s.Active = s.Servers[0].ID
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// Use selects the active server.
+func (s *Store) Use(id string) bool {
+	for _, srv := range s.Servers {
+		if srv.ID == id {
+			s.Active = id
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) active() (Server, config.ForeignNode, bool) {
+	for _, srv := range s.Servers {
+		if srv.ID == s.Active {
+			node, err := ParseToken(srv.Token)
+			return srv, node, err == nil
+		}
+	}
+	return Server{}, config.ForeignNode{}, false
+}

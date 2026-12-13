@@ -1,0 +1,461 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/xjasonlyu/tun2socks/v2/core"
+	"github.com/xjasonlyu/tun2socks/v2/core/device/tun"
+	t2log "github.com/xjasonlyu/tun2socks/v2/log"
+	"github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
+	"github.com/xjasonlyu/tun2socks/v2/tunnel"
+	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
+)
+
+// Modes of operation.
+const (
+	ModeSystem = "system" // a TUN carries every application
+	ModeProxy  = "proxy"  // a local SOCKS5 port, set as the system proxy
+)
+
+// Connection states.
+const (
+	StateDisconnected = "disconnected"
+	StateConnecting   = "connecting"
+	StateConnected    = "connected"
+	StateReconnecting = "reconnecting"
+	StateError        = "error"
+)
+
+// Error codes the app translates for the user.
+const (
+	CodeOffline     = "offline"
+	CodeUnreachable = "unreachable"
+	CodeOtherVPN    = "other_vpn"
+	CodeBadToken    = "bad_token"
+	CodePermission  = "permission"
+	CodeInternal    = "internal"
+)
+
+// CodedError carries a stable code next to the technical message.
+type CodedError struct {
+	Code string
+	Err  error
+}
+
+func (e *CodedError) Error() string { return e.Err.Error() }
+func (e *CodedError) Unwrap() error { return e.Err }
+
+func coded(code string, err error) error { return &CodedError{code, err} }
+
+func errorCode(err error) string {
+	var c *CodedError
+	if errors.As(err, &c) {
+		return c.Code
+	}
+	return CodeInternal
+}
+
+// Settings are the user's choices.
+type Settings struct {
+	Mode        string   `json:"mode"`
+	BypassIran  bool     `json:"bypass_iran"`
+	Direct      []string `json:"direct"` // domains, addresses and ranges that skip the tunnel
+	BlockQUIC   bool     `json:"block_quic"`
+	AutoConnect bool     `json:"auto_connect"`
+	SocksPort   int      `json:"socks_port"`
+}
+
+// DefaultSettings are used until the user changes something.
+func DefaultSettings() Settings {
+	return Settings{Mode: ModeSystem, SocksPort: 10808, Direct: []string{}}
+}
+
+// Validate rejects settings the engine cannot run with.
+func (s *Settings) Validate() error {
+	if s.Mode != ModeSystem && s.Mode != ModeProxy {
+		return fmt.Errorf("unknown mode %q", s.Mode)
+	}
+	if s.SocksPort < 1024 || s.SocksPort > 65535 {
+		return errors.New("the proxy port must be between 1024 and 65535")
+	}
+	if len(s.Direct) > 500 {
+		return errors.New("too many exceptions (500 at most)")
+	}
+	_, err := NewRules(false, nil, s.Direct)
+	return err
+}
+
+// EngineConfig is one connection's input.
+type EngineConfig struct {
+	Token    string   `json:"token"`
+	Settings Settings `json:"settings"`
+	StateDir string   `json:"state_dir"`
+	IranList string   `json:"iran_list,omitempty"` // updated list; empty = the embedded one
+}
+
+// Event is the engine's report to whoever runs it.
+type Event struct {
+	State  string `json:"state"`
+	Code   string `json:"code,omitempty"`
+	Error  string `json:"error,omitempty"`
+	ExitIP string `json:"exit_ip,omitempty"`
+	Pipes  int    `json:"pipes"`
+	Rx     uint64 `json:"rx"`
+	Tx     uint64 `json:"tx"`
+}
+
+const (
+	connectTimeout = 45 * time.Second
+	statusPeriod   = time.Second
+	healthPeriod   = 30 * time.Second
+	wakeGap        = 20 * time.Second
+)
+
+type engine struct {
+	cfg      EngineConfig
+	conf     *NetConf
+	emit     func(Event)
+	physical *Physical
+	hub      *ingress.LocalHub
+	dns      *Resolver
+	network  Network
+	tunName  string
+	last     Event
+}
+
+// RunEngine connects and stays connected until ctx ends, then restores the network.
+// emit is called from one goroutine.
+func RunEngine(ctx context.Context, cfg EngineConfig, emit func(Event)) (err error) {
+	e := &engine{cfg: cfg, conf: NewNetConf(cfg.StateDir), emit: emit, physical: &Physical{}}
+	return e.run(ctx)
+}
+
+func (e *engine) run(ctx context.Context) (err error) {
+	if err := e.cfg.Settings.Validate(); err != nil {
+		return err
+	}
+	node, err := ParseToken(e.cfg.Token)
+	if err != nil {
+		return coded(CodeBadToken, err)
+	}
+	if err := e.conf.Repair(); err != nil {
+		slog.Warn("could not fully undo a previous run", "err", err)
+	}
+	e.set(Event{State: StateConnecting})
+
+	if err := e.refreshNetwork(); err != nil {
+		return err
+	}
+	// Look the server up now, while the system's own DNS still works outside the tunnel.
+	if err := resolveTargets(ctx, node.Endpoints); err != nil {
+		return coded(CodeUnreachable, err)
+	}
+	ingress.SetPhysicalDialer(e.physical.DialPipe)
+	defer ingress.SetPhysicalDialer(nil)
+
+	ln, err := listenSocks(e.cfg.Settings.SocksPort)
+	if err != nil {
+		return err
+	}
+	e.hub = ingress.StartLocalHub(node, udpMinPipes, udpMaxPipes, ln)
+	defer e.hub.Close()
+
+	// Nothing on the system changes until the tunnel has carried a real request, so a
+	// wrong token or a dead server never costs the user their connection.
+	exit, err := e.waitForExit(ctx, connectTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, e.conf.Repair()) }()
+	if e.cfg.Settings.Mode == ModeSystem {
+		closeTUN, err := e.startTUN()
+		if err != nil {
+			return err
+		}
+		defer closeTUN()
+	} else {
+		var bypass []string
+		if e.cfg.Settings.BypassIran {
+			bypass = append(bypass, "*.ir")
+		}
+		for _, d := range e.cfg.Settings.Direct {
+			if _, dom, _ := ParseDirectEntry(d); dom != "" {
+				bypass = append(bypass, dom, "*."+dom)
+			} else {
+				bypass = append(bypass, d)
+			}
+		}
+		if err := e.conf.EnableProxy(e.hub.Addr(), bypass); err != nil {
+			return coded(CodePermission, err)
+		}
+	}
+	slog.Info("connected", "mode", e.cfg.Settings.Mode, "exit", exit)
+	e.set(Event{State: StateConnected, ExitIP: exit})
+	return e.supervise(ctx)
+}
+
+// set publishes a state change, filling in the live counters.
+func (e *engine) set(ev Event) {
+	if e.hub != nil {
+		ev.Pipes = e.hub.Stats().ActiveConns
+	}
+	ev.Rx, ev.Tx = e.physical.Traffic()
+	e.last = ev
+	e.emit(ev)
+}
+
+func (e *engine) refreshNetwork() error {
+	n, err := e.conf.Current()
+	if err != nil {
+		return coded(CodeOffline, err)
+	}
+	if e.cfg.Settings.Mode == ModeSystem {
+		if n.Virtual() {
+			return coded(CodeOtherVPN, fmt.Errorf("another VPN is active on %s", n.Interface))
+		}
+		ifi, err := net.InterfaceByName(n.Interface)
+		if err != nil {
+			return coded(CodeOffline, err)
+		}
+		e.physical.SetInterface(ifi.Index)
+	}
+	e.network = n
+	if e.dns != nil {
+		e.dns.SetLocalDNS(n.DNS)
+	}
+	return nil
+}
+
+func listenSocks(port int) (net.Listener, error) {
+	ln, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		slog.Warn("preferred proxy port is busy, using another", "port", port, "err", err)
+		ln, err = net.Listen("tcp4", "127.0.0.1:0")
+	}
+	return ln, err
+}
+
+func (e *engine) startTUN() (func(), error) {
+	if lg, err := t2log.NewLeveled(t2log.SilentLevel); err == nil {
+		t2log.SetLogger(lg) // its warnings name the user's destinations
+	}
+	iran := EmbeddedIran()
+	if e.cfg.IranList != "" {
+		if set, err := ParseIranList(e.cfg.IranList); err == nil {
+			iran = set
+		} else {
+			slog.Warn("ignoring the updated Iran list", "err", err)
+		}
+	}
+	rules, err := NewRules(e.cfg.Settings.BypassIran, iran, e.cfg.Settings.Direct)
+	if err != nil {
+		return nil, err
+	}
+	viaHub, err := socks5.New(e.hub.Addr(), "", "")
+	if err != nil {
+		return nil, err
+	}
+	e.dns = NewResolver(rules, e.dialTunnel, e.physical.DialContext)
+	e.dns.SetLocalDNS(e.network.DNS)
+
+	dev, err := tun.Open("utun", tunMTU)
+	if err != nil {
+		return nil, coded(CodePermission, err)
+	}
+	split := &splitProxy{tunnel: viaHub, rules: rules, dns: e.dns, physical: e.physical, blockQUIC: e.cfg.Settings.BlockQUIC}
+	tnl := tunnel.New(split, statistic.DefaultManager)
+	tnl.ProcessAsync()
+	st, err := core.CreateStack(&core.Config{LinkEndpoint: dev, TransportHandler: tnl})
+	if err != nil {
+		tnl.Close()
+		dev.Close()
+		return nil, err
+	}
+	closeAll := func() {
+		// Closing the device removes its address and routes. The stack can take a while
+		// to wind down live connections, and the process is about to exit anyway.
+		dev.Close()
+		tnl.Close()
+		go st.Close()
+	}
+	e.tunName = dev.Name()
+	if err := e.conf.EnableTunnel(e.tunName); err != nil {
+		closeAll()
+		return nil, coded(CodePermission, err)
+	}
+	return closeAll, nil
+}
+
+// supervise reports status and recovers from network changes and sleep.
+func (e *engine) supervise(ctx context.Context) error {
+	routes := make(chan struct{}, 1)
+	go watchRoutes(routes)
+	status := time.NewTicker(statusPeriod)
+	defer status.Stop()
+	health := time.NewTicker(healthPeriod)
+	defer health.Stop()
+	prev := time.Now().Round(0) // wall clock: the monotonic one may stop during sleep
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case now := <-status.C:
+			wall := now.Round(0)
+			slept := wall.Sub(prev) > wakeGap
+			prev = wall
+			if slept {
+				slog.Info("woke from sleep")
+				if err := e.reconnect(ctx); err != nil {
+					return err
+				}
+				prev = time.Now().Round(0)
+				continue
+			}
+			ev := e.last
+			ev.Code, ev.Error = "", ""
+			ev.State = StateConnected
+			if e.hub.Stats().ActiveConns == 0 {
+				ev.State = StateReconnecting
+			}
+			e.set(ev)
+		case <-routes:
+			// Changes come in bursts; let them settle and look once.
+			select {
+			case <-time.After(1500 * time.Millisecond):
+			case <-ctx.Done():
+				return nil
+			}
+			select {
+			case <-routes:
+			default:
+			}
+			if err := e.checkNetwork(ctx); err != nil {
+				return err
+			}
+			prev = time.Now().Round(0)
+		case <-health.C:
+			if err := e.checkNetwork(ctx); err != nil {
+				return err
+			}
+			prev = time.Now().Round(0)
+		}
+	}
+}
+
+func (e *engine) checkNetwork(ctx context.Context) error {
+	n, err := e.conf.Current()
+	if err == nil && n.id() == e.network.id() {
+		return nil
+	}
+	slog.Info("network changed", "from", e.network.Interface, "to", n.Interface)
+	return e.reconnect(ctx)
+}
+
+// reconnect waits for a usable network, then replaces every pipe. The TUN stays up
+// meanwhile, so nothing escapes around the tunnel.
+func (e *engine) reconnect(ctx context.Context) error {
+	exit := e.last.ExitIP
+	for {
+		err := e.refreshNetwork()
+		if err == nil {
+			if e.cfg.Settings.Mode == ModeSystem {
+				if err := e.conf.EnableTunnel(e.tunName); err != nil {
+					return coded(CodePermission, err)
+				}
+			}
+			e.hub.Reset()
+			e.set(Event{State: StateReconnecting, ExitIP: exit})
+			var ip string
+			if ip, err = e.waitForExit(ctx, connectTimeout); err == nil {
+				slog.Info("reconnected", "exit", ip)
+				e.set(Event{State: StateConnected, ExitIP: ip})
+				return nil
+			}
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if errorCode(err) == CodeOtherVPN {
+			return err
+		}
+		e.set(Event{State: StateReconnecting, Code: errorCode(err), Error: err.Error()})
+		select {
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// dialTunnel opens a connection that leaves from the foreign server.
+func (e *engine) dialTunnel(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	return dialSocks(ctx, e.hub.Addr(), host, port)
+}
+
+// exitProbes return the caller's public address as plain text.
+var exitProbes = []string{"https://api.ipify.org", "https://checkip.amazonaws.com", "https://icanhazip.com"}
+
+// waitForExit returns the public address seen through the tunnel, retrying until it
+// works. This is the proof that the token is right and the server really forwards.
+func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	client := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{
+		DialContext: e.dialTunnel, DisableKeepAlives: true, Proxy: func(*http.Request) (*url.URL, error) { return nil, nil },
+	}}
+	for i := 0; ; i++ {
+		if e.hub.Stats().ActiveConns > 0 {
+			ip, err := probeExit(ctx, client, exitProbes[i%len(exitProbes)])
+			if err == nil {
+				return ip, nil
+			}
+			slog.Debug("exit probe failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			if e.hub.Stats().ActiveConns > 0 {
+				return "", coded(CodeUnreachable, errors.New("the server accepts connections but does not forward traffic"))
+			}
+			return "", coded(CodeUnreachable, errors.New("the server did not answer on any port"))
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+}
+
+func probeExit(ctx context.Context, c *http.Client, u string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return "", err
+	}
+	a, err := netip.ParseAddr(strings.TrimSpace(string(b)))
+	if err != nil {
+		return "", errors.New("unexpected probe reply")
+	}
+	return a.String(), nil
+}

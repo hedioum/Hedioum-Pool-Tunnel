@@ -1,0 +1,119 @@
+#!/bin/bash
+# Full-system test of the desktop client on a real macOS (a CI runner, not your own
+# machine: it installs the service, reroutes everything and kills things). The foreign
+# node runs on the same host; it binds its outgoing sockets to the physical address so
+# its traffic does not re-enter the TUN.
+# Usage: macos-e2e.sh CLIENT_BINARY SERVER_BINARY
+set -uo pipefail
+CLIENT=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+SERVER=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+KEY=0123456789abcdef0123456789abcdef
+WORK=$(mktemp -d)
+FAILED=0
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; FAILED=1; }
+check() { local n=$1; shift; if "$@" >"$WORK/out" 2>&1; then pass "$n"; else fail "$n"; sed 's/^/      /' "$WORK/out" | tail -8; fi; }
+field() { "$CLIENT" status --json | python3 -c "import json,sys; print(json.load(sys.stdin)['status'].get('$1',''))"; }
+wait_state() { for _ in $(seq "${2:-60}"); do [ "$(field state)" = "$1" ] && return 0; sleep 1; done; echo "state: $(field state) $(field error)"; return 1; }
+web() { curl -fsS -m 15 -o /dev/null https://www.apple.com/library/test/success.html; }
+snapshot() { netstat -rn -f inet | awk '$3 !~ /W|H/ {print $1,$2,$4}' | sort; netstat -rn -f inet6 | grep -c '^2000'; scutil --dns | grep -c 198.18; networksetup -getsocksfirewallproxy Ethernet; networksetup -getproxybypassdomains Ethernet; }
+
+PHYS=$(route -n get default | awk '/interface:/{print $2}')
+PHYSIP=$(ipconfig getifaddr "$PHYS")
+TOKEN=$(python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps({'v':2,'ip':'127.0.0.1','auth':'$KEY','eps':{'tls':18443,'imaps':18993}}).encode()).decode().rstrip('='))")
+sudo mkdir -p /etc/hedioum
+echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",\"egress_bind_ip\":\"$PHYSIP\",\"http_decoy_port\":-1,\"decoy_style\":\"apache\",\"mimics\":[{\"type\":\"tls\",\"port\":18443},{\"type\":\"imaps\",\"port\":18993}]}" | sudo tee /etc/hedioum/hedioum.json >/dev/null
+# If anything wedges the network, undo it so the runner can still report.
+( sleep "${E2E_LIMIT:-420}"; echo "TIME LIMIT"; sudo "$CLIENT" uninstall; sudo pkill -9 -f hedioum ) & GUARD=$!
+sudo "$SERVER" --foreground >"$WORK/server.log" 2>&1 &
+sleep 2
+snapshot >"$WORK/before"
+
+echo "== install and connect =="
+check "service installs" sudo "$CLIENT" install --uid "$(id -u)"
+check "installed program is not writable by the user" test ! -w "/Library/Application Support/Hedioum/hedioum-client"
+check "saved state is private" sh -c '! cat "/Library/Application Support/Hedioum/state.json"'
+check "bad token refused" sh -c "! echo nonsense | '$CLIENT' add"
+check "token saved" sh -c "echo '$TOKEN' | '$CLIENT' add --name ci"
+T0=$(date +%s)
+check "up" "$CLIENT" up
+check "connected" wait_state connected 60
+echo "      took $(( $(date +%s) - T0 ))s, exit address $( [ -n "$(field exit_ip)" ] && echo known || echo MISSING )"
+
+echo "== full system =="
+check "public addresses route into the TUN" sh -c 'route -n get 1.1.1.1 | grep "interface: utun" && route -n get 200.1.1.1 | grep "interface: utun"'
+check "the LAN stays direct" sh -c "route -n get $(route -n get default | awk '/gateway:/{print $2}') | grep 'interface: $PHYS'"
+RX=$(field rx)
+check "web works" web
+sleep 2
+check "the traffic went through the pipes" test "$(field rx)" -gt "$((RX + 3000))"
+check "system DNS works" sh -c 'dscacheutil -q host -a name example.com | grep ip_address'
+check "no IPv6 answers" sh -c '! dscacheutil -q host -a name www.cloudflare.com | grep ipv6_address'
+check "hard-coded resolver is intercepted" sh -c 'dig +time=5 +tries=1 +short A example.com @203.0.113.53 | grep -E "^[0-9]"'
+check "DNS over TCP" sh -c 'dig +tcp +time=5 +tries=1 +short A example.com @203.0.113.53 | grep -E "^[0-9]"'
+check "UDP (time service)" sntp -t 8 time.apple.com
+python3 - <<'P' && pass "IPv6 refused at once" || fail "IPv6 refused at once"
+import socket, sys, time
+t = time.time(); s = socket.socket(socket.AF_INET6); s.settimeout(5)
+try: s.connect(("2606:4700:4700::1111", 443)); sys.exit("connected")
+except OSError as e: print("     ", e)
+sys.exit(time.time() - t > 1)
+P
+sudo tcpdump -n -i "$PHYS" -c 1 'port 53' >"$WORK/dns.pcap" 2>/dev/null & TD=$!
+sleep 1; for i in 1 2 3; do dscacheutil -q host -a name "leak$i.example.org" >/dev/null; done; web; sleep 2
+sudo kill $TD 2>/dev/null; wait $TD 2>/dev/null
+# The co-hosted server asks 1.1.1.1 over TCP; only queries to the LAN's resolver are leaks.
+check "no DNS leak to the local network" sh -c "! grep -v '1.1.1.1.53\|8.8.8.8.53' '$WORK/dns.pcap' | grep ."
+echo "      download: $(curl -s -m 40 -o /dev/null -w '%{speed_download}' 'https://speed.cloudflare.com/__down?bytes=50000000' | awk '{printf "%.0f Mbit/s", $1*8/1e6}')"
+
+echo "== direct exceptions =="
+check "exception saved" "$CLIENT" settings '{"direct":["9.9.9.9","one.one.one.one"],"bypass_iran":true}'
+check "reconnected" wait_state connected 60
+( sleep 6 | nc 9.9.9.9 443 ) & sleep 3
+check "an excepted address leaves from the physical interface" sh -c "netstat -an -f inet | grep '$PHYSIP.*9.9.9.9.443.*ESTABLISHED'"
+check "web still works" web
+
+echo "== failures =="
+sudo pkill -9 -f 'hedioum-client engine'
+check "engine killed: back within 20 s" sh -c "sleep 2; for i in \$(seq 18); do curl -fsS -m 3 -o /dev/null https://www.apple.com/library/test/success.html && exit 0; sleep 1; done; exit 1"
+check "engine killed: reconnected" wait_state connected 60
+ENG=$(pgrep -f 'hedioum-client engine')
+sudo kill -STOP $ENG; sleep 25; sudo kill -CONT $ENG; sleep 3
+check "frozen like sleep: reconnected" wait_state connected 60
+check "frozen like sleep: web works" web
+check "frozen like sleep: same engine, TUN never dropped" test "$(pgrep -f 'hedioum-client engine')" = "$ENG"
+sudo pkill -9 -f 'hedioum-client helper'; sleep 10
+check "service killed: network restored" sh -c '! scutil --dns | grep 198.18 && ! netstat -rn -f inet | grep "198.18"'
+check "service killed: web works" web
+check "service killed: launchd restarted it" wait_state disconnected 10
+
+echo "== proxy mode =="
+check "switch" "$CLIENT" settings '{"mode":"proxy","direct":[]}'
+"$CLIENT" up >/dev/null
+check "connected" wait_state connected 60
+check "system proxy set" sh -c 'scutil --proxy | grep "SOCKSEnable : 1"'
+check "routes untouched" sh -c "route -n get 1.1.1.1 | grep 'interface: $PHYS'"
+check "web through the proxy" curl -fsS -m 15 -o /dev/null --socks5-hostname 127.0.0.1:10808 https://www.apple.com/
+"$CLIENT" diag >"$WORK/diag.txt"
+check "support report has no secrets" sh -c "test -s '$WORK/diag.txt' && ! grep -e '$KEY' -e '$TOKEN' '$WORK/diag.txt'"
+check "down" "$CLIENT" down
+check "system proxy restored" sh -c '! scutil --proxy | grep "SOCKSEnable : 1"'
+
+echo "== without the service =="
+echo "$TOKEN" | sudo "$CLIENT" run >"$WORK/run.log" 2>&1 &
+check "terminal mode connects" sh -c "for i in \$(seq 40); do grep -q ' connected' '$WORK/run.log' && exit 0; sleep 1; done; cat '$WORK/run.log'; exit 1"
+check "terminal mode carries the web" web
+sudo pkill -9 -f 'hedioum-client run'; sleep 1
+check "repair after a kill" sudo "$CLIENT" repair
+check "web works" web
+
+echo "== removal =="
+check "uninstall" sudo "$CLIENT" uninstall
+check "nothing left" sh -c '! ls -d "/Library/Application Support/Hedioum" /Library/LaunchDaemons/com.hedioum.client.plist /var/run/com.hedioum.client.sock 2>/dev/null | grep .'
+snapshot >"$WORK/after"
+check "network settings are exactly as before" diff "$WORK/before" "$WORK/after"
+
+kill $GUARD 2>/dev/null
+sudo pkill -f 'hedioum-tunnel' 2>/dev/null
+[ $FAILED = 0 ] && echo "ALL PASSED" || { echo "--- support report"; tail -60 "$WORK/diag.txt"; echo "--- server log"; tail -15 "$WORK/server.log"; }
+exit $FAILED

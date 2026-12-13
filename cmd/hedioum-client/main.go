@@ -1,0 +1,271 @@
+// Command hedioum-client is the desktop client: the root service, the engine it runs
+// and the command line the menu bar app and terminal users talk to.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/client"
+)
+
+const usage = `Hedioum desktop client
+
+  hedioum-client status [--json]         show the connection
+  hedioum-client add [--name NAME]       save a server; the pairing token is read from stdin
+  hedioum-client up | down               connect or disconnect
+  hedioum-client use ID | remove ID      choose or delete a saved server
+  hedioum-client settings [JSON]         show or change the settings
+  hedioum-client diag                    print a report to send for support
+  hedioum-client version
+
+With sudo:
+  hedioum-client install                 install or upgrade the background service
+  hedioum-client uninstall               remove it and restore the network
+  hedioum-client repair                  restore the network settings after a failure
+  hedioum-client run [--mode proxy]      connect in this window without the service;
+                                         the pairing token is read from stdin
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+	if err := dispatch(os.Args[1], os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func dispatch(cmd string, args []string) error {
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print the raw answer")
+	name := fs.String("name", "", "server name")
+	uid := fs.Int("uid", 0, "user allowed to control the service")
+	mode := fs.String("mode", client.ModeSystem, "system or proxy")
+	iran := fs.Bool("bypass-iran", false, "reach Iranian addresses directly")
+	_ = fs.Parse(args)
+	arg := fs.Arg(0)
+
+	switch cmd {
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return nil
+	case "version":
+		fmt.Println(client.Version)
+		return nil
+	case "engine":
+		logTo(os.Stderr)
+		return client.EngineMain(os.Stdin, os.Stdout)
+	case "helper":
+		return runHelper()
+	case "run":
+		return runForeground(*mode, *iran)
+	case "install":
+		if *uid == 0 {
+			*uid, _ = strconv.Atoi(os.Getenv("SUDO_UID"))
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		return client.Install(exe, *uid)
+	case "uninstall":
+		return client.Uninstall()
+	case "repair":
+		return repair()
+	case "login-item":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		return client.SetLoginItem(home, fs.Arg(1), arg == "on")
+	case "status", "up", "down", "diag":
+		return call(client.Request{Cmd: cmd}, *asJSON)
+	case "use", "remove":
+		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)
+	case "add":
+		tok, err := readToken()
+		if err != nil {
+			return err
+		}
+		return call(client.Request{Cmd: cmd, Name: *name, Token: tok}, *asJSON)
+	case "settings":
+		if arg == "" {
+			resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"})
+			if err != nil || resp.Status == nil {
+				return notRunning(err)
+			}
+			return json.NewEncoder(os.Stdout).Encode(resp.Status.Settings)
+		}
+		// Start from the current settings, so a partial JSON changes only what it names.
+		resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"})
+		if err != nil || resp.Status == nil {
+			return notRunning(err)
+		}
+		s := resp.Status.Settings
+		if err := json.Unmarshal([]byte(arg), &s); err != nil {
+			return err
+		}
+		return call(client.Request{Cmd: cmd, Settings: &s}, *asJSON)
+	}
+	return fmt.Errorf("unknown command %q; try: hedioum-client help", cmd)
+}
+
+// readToken takes the token from stdin, never from the arguments, where every user of
+// the machine could read it.
+func readToken() (string, error) {
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		fmt.Fprint(os.Stderr, "Paste the pairing token and press Return: ")
+		// A terminal in line mode drops what exceeds 1024 characters of one line; tokens
+		// are far shorter.
+		return bufio.NewReader(os.Stdin).ReadString('\n')
+	}
+	b, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+	return string(b), err
+}
+
+func logTo(w io.Writer) {
+	level := slog.LevelInfo
+	if os.Getenv("HEDIOUM_LOG_LEVEL") == "debug" {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})))
+}
+
+func runHelper() error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("the service must run as root")
+	}
+	log, err := client.OpenLog(client.LogDir)
+	if err != nil {
+		return err
+	}
+	// The engine inherits our stderr; route both through the rotating log.
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	os.Stderr = w
+	go func() { _, _ = io.Copy(log, r) }()
+	logTo(log)
+	slog.Info("service started", "version", client.Version)
+
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	h, err := client.NewHelper(client.InstallDir, client.LogDir, exe)
+	if err != nil {
+		slog.Error("cannot start", "err", err)
+		return err
+	}
+	ln, err := client.Listen(client.SocketPath)
+	if err != nil {
+		slog.Error("cannot listen", "err", err)
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	err = h.Run(ctx, ln)
+	slog.Info("service stopped", "err", err)
+	return err
+}
+
+// runForeground is the fallback that needs neither the app nor the service.
+func runForeground(mode string, bypassIran bool) error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("run this with sudo")
+	}
+	if resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"}); err == nil &&
+		resp.Status != nil && resp.Status.State != client.StateDisconnected {
+		return fmt.Errorf("the background service is already connected; run: hedioum-client down")
+	}
+	logTo(os.Stderr)
+	tok, err := readToken()
+	if err != nil {
+		return err
+	}
+	dir := client.RunDir
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	s := client.DefaultSettings()
+	s.Mode, s.BypassIran = mode, bypassIran
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
+	defer stop()
+	last := ""
+	return client.RunEngine(ctx, client.EngineConfig{Token: tok, Settings: s, StateDir: dir}, func(ev client.Event) {
+		if line := strings.TrimSpace(ev.State + " " + ev.ExitIP + " " + ev.Error); line != last {
+			last = line
+			fmt.Println(time.Now().Format("15:04:05"), line)
+		}
+	})
+}
+
+// repair works with or without the service, and for both places a journal can be.
+func repair() error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("run this with sudo")
+	}
+	if resp, err := client.Call(client.SocketPath, client.Request{Cmd: "repair"}); err == nil && !resp.OK {
+		fmt.Fprintln(os.Stderr, "service:", resp.Error)
+	}
+	for _, d := range []string{client.InstallDir, client.RunDir} {
+		if err := client.NewNetConf(d).Repair(); err != nil {
+			return err
+		}
+	}
+	fmt.Println("network settings restored")
+	return nil
+}
+
+func notRunning(err error) error {
+	return fmt.Errorf("the background service is not running (%v); install it with: sudo hedioum-client install", err)
+}
+
+func call(req client.Request, asJSON bool) error {
+	resp, err := client.Call(client.SocketPath, req)
+	if err != nil {
+		return notRunning(err)
+	}
+	if asJSON {
+		return json.NewEncoder(os.Stdout).Encode(resp)
+	}
+	if !resp.OK {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	if resp.Text != "" {
+		fmt.Print(resp.Text)
+		return nil
+	}
+	if st := resp.Status; st != nil {
+		fmt.Printf("state:   %s\n", st.State)
+		if st.Error != "" {
+			fmt.Printf("problem: %s\n", st.Error)
+		}
+		if st.ExitIP != "" {
+			fmt.Printf("exit ip: %s\npipes:   %d\ntraffic: %d KB in, %d KB out\n", st.ExitIP, st.Pipes, st.Rx>>10, st.Tx>>10)
+		}
+		for _, s := range st.Servers {
+			mark := " "
+			if s.ID == st.Active {
+				mark = "*"
+			}
+			fmt.Printf("%s %s  %s  %s\n", mark, s.ID, s.Address, s.Name)
+		}
+	}
+	return nil
+}
