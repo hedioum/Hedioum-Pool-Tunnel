@@ -42,7 +42,7 @@ TOKEN=$(python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps
 sudo mkdir -p /etc/hedioum
 echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",\"http_decoy_port\":-1,\"decoy_style\":\"apache\",\"mimics\":[{\"type\":\"tls\",\"port\":18443},{\"type\":\"imaps\",\"port\":18993}]}" | sudo tee /etc/hedioum/hedioum.json >/dev/null
 # If anything wedges the network, undo it so the runner can still report.
-( sleep "${E2E_LIMIT:-420}"; echo "TIME LIMIT"; sudo "$CLIENT" uninstall; sudo pkill -9 -f hedioum ) & GUARD=$!
+( sleep "${E2E_LIMIT:-600}"; echo "TIME LIMIT"; sudo "$CLIENT" uninstall; sudo pkill -9 -f hedioum ) & GUARD=$!
 sudo HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >"$WORK/server.log" 2>&1 &
 sleep 2
 snapshot >"$WORK/before"
@@ -122,8 +122,10 @@ sudo pkill -9 -f 'hedioum-client engine'
 check "engine killed: back within 20 s" sh -c "sleep 2; for i in \$(seq 18); do curl -fsS -m 3 -o /dev/null https://www.apple.com/library/test/success.html && exit 0; sleep 1; done; exit 1"
 check "engine killed: reconnected" wait_state connected 60
 ENG=$(pgrep -f 'hedioum-client engine')
-sudo kill -STOP $ENG; sleep 25; sudo kill -CONT $ENG; sleep 3
-check "frozen like sleep: noticed" sh -c "sleep 3; sudo grep 'woke from sleep' /Library/Logs/Hedioum/client.log"
+for n in 1 2 3; do
+	sudo kill -STOP $ENG; sleep 24; sudo kill -CONT $ENG; sleep 6
+	check "frozen like sleep: noticed, round $n" test "$(sudo grep -c 'woke from sleep' /Library/Logs/Hedioum/client.log)" = $n
+done
 check "frozen like sleep: reconnected" wait_state connected 60
 check "frozen like sleep: web works" web
 check "frozen like sleep: same engine, TUN never dropped" test "$(pgrep -f 'hedioum-client engine')" = "$ENG"

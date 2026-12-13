@@ -299,6 +299,17 @@ func (e *engine) startTUN() (func(), error) {
 	return closeAll, nil
 }
 
+// wakeClock notices that the machine slept, from the gap between two looks at it. It
+// uses wall time, because the monotonic clock may stop during sleep.
+type wakeClock struct{ last time.Time }
+
+func (w *wakeClock) slept(now time.Time) bool {
+	now = now.Round(0)
+	gap := now.Sub(w.last)
+	w.last = now
+	return gap > wakeGap
+}
+
 // supervise reports status and recovers from network changes and sleep.
 func (e *engine) supervise(ctx context.Context) error {
 	routes := make(chan struct{}, 1)
@@ -307,32 +318,30 @@ func (e *engine) supervise(ctx context.Context) error {
 	defer status.Stop()
 	health := time.NewTicker(healthPeriod)
 	defer health.Stop()
-	prev := time.Now().Round(0) // wall clock: the monotonic one may stop during sleep
+	clock := wakeClock{time.Now().Round(0)}
 	for {
+		check := false
 		select {
 		case <-ctx.Done():
 			return nil
-		case now := <-status.C:
-			wall := now.Round(0)
-			slept := wall.Sub(prev) > wakeGap
-			prev = wall
-			if slept {
-				slog.Info("woke from sleep")
-				if err := e.reconnect(ctx); err != nil {
-					return err
-				}
-				prev = time.Now().Round(0)
-				continue
-			}
-			ev := e.last
-			ev.Code, ev.Error = "", ""
-			ev.State = StateConnected
-			if e.hub.Stats().ActiveConns == 0 {
-				ev.State = StateReconnecting
-			}
-			e.set(ev)
+		case <-status.C:
 		case <-routes:
-			// Changes come in bursts; let them settle and look once.
+			check = true
+		case <-health.C:
+			check = true
+		}
+		// Look at the clock whatever woke us: after a sleep every channel is ready at
+		// once, and the pipes are dead even if the network looks the same.
+		if clock.slept(time.Now()) {
+			slog.Info("woke from sleep")
+			if err := e.reconnect(ctx); err != nil {
+				return err
+			}
+			clock.slept(time.Now()) // reconnecting may itself have taken long
+			continue
+		}
+		if check {
+			// Route changes come in bursts; let them settle and look once.
 			select {
 			case <-time.After(1500 * time.Millisecond):
 			case <-ctx.Done():
@@ -342,26 +351,32 @@ func (e *engine) supervise(ctx context.Context) error {
 			case <-routes:
 			default:
 			}
-			if err := e.checkNetwork(ctx); err != nil {
+			if !e.networkChanged() {
+				continue // not resetting the clock: a sleep during the wait must still show
+			}
+			if err := e.reconnect(ctx); err != nil {
 				return err
 			}
-			prev = time.Now().Round(0)
-		case <-health.C:
-			if err := e.checkNetwork(ctx); err != nil {
-				return err
-			}
-			prev = time.Now().Round(0)
+			clock.slept(time.Now())
+			continue
 		}
+		ev := e.last
+		ev.Code, ev.Error = "", ""
+		ev.State = StateConnected
+		if e.hub.Stats().ActiveConns == 0 {
+			ev.State = StateReconnecting
+		}
+		e.set(ev)
 	}
 }
 
-func (e *engine) checkNetwork(ctx context.Context) error {
+func (e *engine) networkChanged() bool {
 	n, err := e.conf.Current()
 	if err == nil && n.id() == e.network.id() {
-		return nil
+		return false
 	}
 	slog.Info("network changed", "from", e.network.Interface, "to", n.Interface)
-	return e.reconnect(ctx)
+	return true
 }
 
 // reconnect waits for a usable network, then replaces every pipe. The TUN stays up

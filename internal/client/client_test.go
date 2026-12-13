@@ -392,6 +392,14 @@ func TestParseGlobal(t *testing.T) {
 	}
 }
 
+func TestWakeClock(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	w := wakeClock{t0}
+	if w.slept(t0.Add(time.Second)) || !w.slept(t0.Add(time.Hour)) || w.slept(t0.Add(time.Hour+time.Second)) || w.slept(t0) {
+		t.Error("wrong wake detection")
+	}
+}
+
 // --- store and helper ---
 
 func TestStore(t *testing.T) {
