@@ -308,15 +308,17 @@ func (c *NetConf) Repair() error {
 		_, _ = c.run("", "/sbin/route", "-n", "delete", "-inet6", "2000::/3", "::1", "-reject") // absent after a reboot
 	}
 	for _, p := range j.Proxies {
-		if p.Host != "" && p.Port != "0" {
-			_, err := c.run("", networksetup, "-setsocksfirewallproxy", p.Service, p.Host, p.Port)
+		// With no previous server this clears ours, so a disabled leftover does not sit
+		// in the user's settings. That part is cosmetic; switching the proxy off is not.
+		_, err := c.run("", networksetup, "-setsocksfirewallproxy", p.Service, p.Host, p.Port)
+		if p.Host != "" {
 			errs = append(errs, err)
 		}
 		state := "off"
 		if p.Enabled {
 			state = "on"
 		}
-		_, err := c.run("", networksetup, "-setsocksfirewallproxystate", p.Service, state)
+		_, err = c.run("", networksetup, "-setsocksfirewallproxystate", p.Service, state)
 		errs = append(errs, err)
 		bypass := p.Bypass
 		if len(bypass) == 0 {

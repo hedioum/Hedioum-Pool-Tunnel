@@ -40,7 +40,7 @@ jobs:
       - name: Build
         run: |
           go build -trimpath -ldflags="-s -w" -o out/hedioum-client ./cmd/hedioum-client
-          go build -trimpath -ldflags="-s -w" -o out/hedioum-tunnel ./cmd/hedioum
+          go build -trimpath -tags e2e -o out/hedioum-tunnel ./cmd/hedioum
           ls -la out
       - name: Full-system test
         timeout-minutes: 10

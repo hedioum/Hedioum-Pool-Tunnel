@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"syscall"
 	"sync/atomic"
 	"time"
 
@@ -35,6 +36,10 @@ const tlsCertDir = "/etc/hedioum/tls"
 var (
 	egressMode   = egressIPv4
 	egressBindIP net.IP // optional source IP to bind
+
+	// dialControl, when set, adjusts outgoing sockets before they connect. Only the
+	// e2e build sets it (see dialcontrol_e2e.go); it is nil in every release.
+	dialControl func(network, address string, c syscall.RawConn) error
 )
 
 // StartForeignDaemon boots the egress: one camouflage listener per configured
@@ -472,7 +477,7 @@ func safeDialTarget(target string) (net.Conn, error) {
 	if isV4 {
 		network = "tcp4"
 	}
-	d := net.Dialer{Timeout: dialTimeout, LocalAddr: bindAddrTCP(isV4)}
+	d := net.Dialer{Timeout: dialTimeout, LocalAddr: bindAddrTCP(isV4), Control: dialControl}
 	return d.Dial(network, net.JoinHostPort(ip.String(), port))
 }
 
@@ -495,11 +500,15 @@ func safeDialUDP(target string) (*net.UDPConn, error) {
 	if isV4 {
 		network = "udp4"
 	}
-	var laddr *net.UDPAddr
+	d := net.Dialer{Control: dialControl}
 	if egressBindIP != nil && (egressBindIP.To4() != nil) == isV4 {
-		laddr = &net.UDPAddr{IP: egressBindIP}
+		d.LocalAddr = &net.UDPAddr{IP: egressBindIP}
 	}
-	return net.DialUDP(network, laddr, &net.UDPAddr{IP: ip, Port: p})
+	c, err := d.Dial(network, net.JoinHostPort(ip.String(), strconv.Itoa(p)))
+	if err != nil {
+		return nil, err
+	}
+	return c.(*net.UDPConn), nil
 }
 
 // isDialableIP reports whether ip is a public, global unicast internet address

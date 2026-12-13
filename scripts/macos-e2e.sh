@@ -1,8 +1,8 @@
 #!/bin/bash
 # Full-system test of the desktop client on a real macOS (a CI runner, not your own
 # machine: it installs the service, reroutes everything and kills things). The foreign
-# node runs on the same host; it binds its outgoing sockets to the physical address so
-# its traffic does not re-enter the TUN.
+# node runs on the same host; built with "-tags e2e", it pins its outgoing sockets to the
+# physical interface so its traffic does not re-enter the TUN.
 # Usage: macos-e2e.sh CLIENT_BINARY SERVER_BINARY
 set -uo pipefail
 CLIENT=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -22,10 +22,10 @@ PHYS=$(route -n get default | awk '/interface:/{print $2}')
 PHYSIP=$(ipconfig getifaddr "$PHYS")
 TOKEN=$(python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps({'v':2,'ip':'127.0.0.1','auth':'$KEY','eps':{'tls':18443,'imaps':18993}}).encode()).decode().rstrip('='))")
 sudo mkdir -p /etc/hedioum
-echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",\"egress_bind_ip\":\"$PHYSIP\",\"http_decoy_port\":-1,\"decoy_style\":\"apache\",\"mimics\":[{\"type\":\"tls\",\"port\":18443},{\"type\":\"imaps\",\"port\":18993}]}" | sudo tee /etc/hedioum/hedioum.json >/dev/null
+echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",\"http_decoy_port\":-1,\"decoy_style\":\"apache\",\"mimics\":[{\"type\":\"tls\",\"port\":18443},{\"type\":\"imaps\",\"port\":18993}]}" | sudo tee /etc/hedioum/hedioum.json >/dev/null
 # If anything wedges the network, undo it so the runner can still report.
 ( sleep "${E2E_LIMIT:-420}"; echo "TIME LIMIT"; sudo "$CLIENT" uninstall; sudo pkill -9 -f hedioum ) & GUARD=$!
-sudo "$SERVER" --foreground >"$WORK/server.log" 2>&1 &
+sudo HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >"$WORK/server.log" 2>&1 &
 sleep 2
 snapshot >"$WORK/before"
 
@@ -45,6 +45,7 @@ check "public addresses route into the TUN" sh -c 'route -n get 1.1.1.1 | grep "
 check "the LAN stays direct" sh -c "route -n get $(route -n get default | awk '/gateway:/{print $2}') | grep 'interface: $PHYS'"
 RX=$(field rx)
 check "web works" web
+[ $FAILED = 1 ] && { U=$(route -n get 1.1.1.1 | awk '/interface:/{print $2}'); sudo tcpdump -n -i "$U" -c 12 >"$WORK/tun.txt" 2>&1 & sleep 1; dig +time=2 +tries=1 example.com @198.18.0.2; curl -sv -m 4 https://1.1.1.1 2>&1 | head -5; sleep 1; sudo pkill tcpdump; cat "$WORK/tun.txt"; }
 sleep 2
 check "the traffic went through the pipes" test "$(field rx)" -gt "$((RX + 3000))"
 check "system DNS works" sh -c 'dscacheutil -q host -a name example.com | grep ip_address'
