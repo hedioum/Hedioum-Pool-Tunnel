@@ -16,12 +16,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
 // Version of the desktop client.
-const Version = "0.1.0-beta.5"
+var Version = "0.1.0-beta.5"
 
 const maxRequest = 64 << 10
 
@@ -84,9 +83,19 @@ type Helper struct {
 	done   chan struct{}      // closed when that supervision has cleaned up
 	opLock sync.Mutex         // serialises up/down/settings
 
-	conf  *NetConf
-	lock  *Lock
-	spawn func(ctx context.Context, cfg EngineConfig, emit func(Event)) error
+	conf   System
+	lock   KillSwitch
+	spawn  func(ctx context.Context, cfg EngineConfig, emit func(Event)) error
+	notify func(Status) // called after every change of state; may be nil
+	// Reaches the internet through the running tunnel; nil: use the local proxy port.
+	tunnel func() *http.Client
+}
+
+// KillSwitch keeps everything but the tunnel from leaving the machine.
+type KillSwitch interface {
+	State() (held lockState, locked bool)
+	Close(lockState) error
+	Open() error
 }
 
 // NewHelper opens the state in dir. exe is the program to run as the engine.
@@ -95,7 +104,7 @@ func NewHelper(dir, logs, exe string) (*Helper, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewNetConf(dir), lock: NewLock(dir), event: Event{State: StateDisconnected}}
+	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewSystem(dir), lock: NewKillSwitch(dir), event: Event{State: StateDisconnected}}
 	h.spawn = h.runProcess
 	return h, nil
 }
@@ -149,7 +158,7 @@ func (h *Helper) serve(c net.Conn) {
 	var req Request
 	var resp Response
 	bad := json.NewDecoder(io.LimitReader(c, maxRequest)).Decode(&req)
-	if uid, err := peerUID(c); err != nil || (uid != 0 && uid != h.store.OwnerUID) {
+	if uid, err := peerUID(c); err != nil || !h.obeys(uid) {
 		slog.Warn("refused a request from another user", "uid", uid, "err", err)
 		resp.Error = "not allowed for this user"
 	} else if bad != nil {
@@ -158,6 +167,24 @@ func (h *Helper) serve(c net.Conn) {
 		resp = h.handle(req)
 	}
 	_ = json.NewEncoder(c).Encode(resp)
+}
+
+// obeys reports whether the service takes orders from this user. A system package cannot
+// know whom it is installed for, so on Linux the first person to open the app owns it.
+func (h *Helper) obeys(uid int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if uid == 0 || uid == h.store.OwnerUID {
+		return true
+	}
+	if h.store.OwnerUID != 0 || !mayOwn(uid) {
+		return false
+	}
+	h.store.OwnerUID = uid
+	if err := h.store.Save(); err != nil {
+		slog.Error("cannot save the owner", "err", err)
+	}
+	return true
 }
 
 func (h *Helper) handle(req Request) Response {
@@ -262,7 +289,8 @@ func (h *Helper) change(restart bool, edit func(*Store) error) error {
 	}
 	h.halt()
 	if !has {
-		return h.lock.Open()
+		h.rest()
+		return nil
 	}
 	return h.start()
 }
@@ -284,9 +312,17 @@ func (h *Helper) down() {
 	h.opLock.Lock()
 	defer h.opLock.Unlock()
 	h.halt()
+	h.rest()
+}
+
+// rest gives the network back after the connection has ended for good.
+func (h *Helper) rest() {
 	if err := h.lock.Open(); err != nil {
 		slog.Error("could not release the kill switch", "err", err)
 	}
+	h.mu.Lock()
+	h.changed()
+	h.mu.Unlock()
 }
 
 // locks reports whether these settings call for the kill switch.
@@ -330,6 +366,7 @@ func (h *Helper) start() error {
 	h.stop, h.done = cancel, done
 	h.event, h.since = Event{State: StateConnecting}, time.Time{}
 	h.drops, h.broke, h.broken = 0, time.Time{}, false
+	h.changed()
 	go h.supervise(ctx, srv.ID, cfg, done)
 	return nil
 }
@@ -428,11 +465,23 @@ func (h *Helper) publish(ev Event) {
 		h.drops++
 	}
 	h.event = ev
+	h.changed()
+}
+
+// changed reports the new state; h.mu is held.
+func (h *Helper) changed() {
+	if h.notify != nil {
+		h.notify(h.statusLocked())
+	}
 }
 
 func (h *Helper) status() Status {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.statusLocked()
+}
+
+func (h *Helper) statusLocked() Status {
 	_, locked := h.lock.State()
 	st := Status{Event: h.event, Locked: locked, Version: Version, Active: h.store.Active, Settings: h.store.Settings, Servers: []ServerInfo{}}
 	st.Reconnects = h.drops
@@ -473,7 +522,7 @@ func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Eve
 	}
 	cmd.Stderr = os.Stderr
 	if os.Geteuid() == 0 {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0, Gid: engineGroup}}
+		cmd.SysProcAttr = engineProcess()
 	}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -594,6 +643,11 @@ func (h *Helper) refreshIranList(ctx context.Context) {
 func (h *Helper) fetchIranList(ctx context.Context, socksPort int) error {
 	proxy := &url.URL{Scheme: "socks5h", Host: fmt.Sprintf("127.0.0.1:%d", socksPort)}
 	c := &http.Client{Timeout: time.Minute, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}}
+	if h.tunnel != nil {
+		if c = h.tunnel(); c == nil {
+			return errors.New("not connected")
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, iranListURL, nil)
 	if err != nil {
 		return err
@@ -687,11 +741,8 @@ func (h *Helper) diagnostics() string {
 	}
 	js, _ := json.MarshalIndent(st, "", "  ")
 	fmt.Fprintf(&b, "Hedioum client %s, %s\n\n== status ==\n%s\n", Version, time.Now().Format(time.RFC3339), js)
-	systemReport(&b)
-	if j, err := os.ReadFile(h.conf.journal); err == nil {
-		fmt.Fprintf(&b, "\n== network journal ==\n%s\n", j)
-	}
-	for _, name := range []string{"client.log.1", "client.log"} {
+	h.conf.Report(&b)
+	for _, name := range []string{"client.log.1", "client.log", "crash.log"} {
 		data, err := os.ReadFile(filepath.Join(h.logs, name))
 		if err != nil {
 			continue
@@ -705,37 +756,10 @@ func (h *Helper) diagnostics() string {
 	return redact(b.String(), h.secrets())
 }
 
-// systemReport appends the machine's network state.
-func systemReport(b *strings.Builder) {
-	for _, c := range [][]string{
-		{"/usr/bin/sw_vers"}, {"/usr/bin/uname", "-a"},
-		{"/usr/sbin/scutil", "--dns"}, {"/usr/sbin/scutil", "--proxy"}, {"/usr/sbin/scutil", "--nwi"},
-		{"/usr/sbin/netstat", "-rn"}, {"/sbin/ifconfig", "-a"},
-		{"/sbin/route", "-n", "get", "1.1.1.1"},
-		{pfctl, "-s", "info"}, {pfctl, "-a", pfAnchor, "-s", "rules"},
-	} {
-		out, err := runCommand("", c[0], c[1:]...)
-		fmt.Fprintf(b, "\n== %s ==\n%s", strings.Join(c, " "), out)
-		if err != nil {
-			fmt.Fprintf(b, "(%v)\n", err)
-		}
+// Report implements System.
+func (c *NetConf) Report(b *strings.Builder) {
+	systemReport(b)
+	if j, err := os.ReadFile(c.journal); err == nil {
+		fmt.Fprintf(b, "\n== network journal ==\n%s\n", j)
 	}
-}
-
-// LocalReport is the report when the service cannot be reached to make a full one.
-func LocalReport(cause error) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Hedioum client %s, %s\nservice: %v\n", Version, time.Now().Format(time.RFC3339), cause)
-	for _, p := range []string{InstallDir, LogDir, plistPath, SocketPath} {
-		fi, err := os.Stat(p)
-		if err != nil {
-			fmt.Fprintln(&b, err)
-			continue
-		}
-		fmt.Fprintln(&b, fi.Mode(), fi.ModTime().Format(time.RFC3339), p)
-	}
-	out, err := runCommand("", "/bin/launchctl", "print", "system/"+label)
-	fmt.Fprintf(&b, "\n== launchctl ==\n%s%v\n", out, err)
-	systemReport(&b)
-	return b.String()
 }

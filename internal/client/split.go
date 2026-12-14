@@ -8,6 +8,8 @@ import (
 
 	M "github.com/xjasonlyu/tun2socks/v2/metadata"
 	"github.com/xjasonlyu/tun2socks/v2/proxy"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 )
 
 var errBlocked = errors.New("blocked by client policy")
@@ -57,3 +59,13 @@ func (s *splitProxy) DialUDP(m *M.Metadata) (net.PacketConn, error) {
 	}
 	return s.tunnel.DialUDP(m)
 }
+
+// hubProxy hands connections to the hub directly, without a local port that other
+// programs could find.
+type hubProxy struct{ hub *ingress.LocalHub }
+
+func (h hubProxy) DialContext(_ context.Context, m *M.Metadata) (net.Conn, error) {
+	return h.hub.DialTCP(m.DestinationAddress())
+}
+
+func (h hubProxy) DialUDP(*M.Metadata) (net.PacketConn, error) { return h.hub.DialUDP() }

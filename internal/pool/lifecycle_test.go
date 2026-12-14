@@ -81,7 +81,7 @@ func TestShouldRetireByAge(t *testing.T) {
 // TestShouldRetireByBytes: a non-SSH pipe over its transfer budget retires even if young.
 func TestShouldRetireByBytes(t *testing.T) {
 	s := &YamuxSession{mimicType: "tls", bornAt: time.Now(), retireAfter: time.Hour, byteBudget: 1 * gib}
-	s.cumulativeBytes = 2 * gib
+	s.cumulativeBytes.Store(2 * gib)
 	if !s.ShouldRetire() {
 		t.Fatal("a pipe over its byte budget must retire")
 	}
@@ -91,7 +91,7 @@ func TestShouldRetireByBytes(t *testing.T) {
 // on its long lifetime.
 func TestShouldRetireSSHNoByteBudget(t *testing.T) {
 	s := &YamuxSession{mimicType: "ssh", bornAt: time.Now(), retireAfter: 12 * time.Hour, byteBudget: 0}
-	s.cumulativeBytes = 500 * gib // huge volume
+	s.cumulativeBytes.Store(500 * gib) // huge volume
 	if s.ShouldRetire() {
 		t.Fatal("SSH must not retire on volume (no byte budget)")
 	}

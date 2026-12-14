@@ -1,0 +1,145 @@
+import 'model.dart';
+
+/// The two languages side by side, so neither can be forgotten.
+class T {
+  const T(this.lang);
+  final String lang;
+  bool get fa => lang == 'fa';
+
+  String call(String en, String fa) => this.fa ? fa : en;
+
+  String state(String s) => switch (s) {
+    'connected' => this('Connected', 'وصل'),
+    'connecting' => this('Connecting…', 'در حال اتصال…'),
+    'reconnecting' => this('Reconnecting…', 'در حال اتصال دوباره…'),
+    'error' => this('Not connected', 'وصل نشد'),
+    _ => this('Disconnected', 'قطع'),
+  };
+
+  String step(String s) => switch (s) {
+    'download' => this('Downloading Hedioum on the server…', 'دانلود هدیوم روی سرور…'),
+    'configure' => this('Setting up the server…', 'تنظیم سرور…'),
+    'verify' => this('Testing the login and the tunnel…', 'تست ورود و تانل…'),
+    _ => this('Connecting to the server…', 'اتصال به سرور…'),
+  };
+
+  String setupProblem(SetupEvent e) {
+    final more = e.error == null ? '' : '\n\n${e.error}';
+    return switch (e.code) {
+      'unreachable' => this('The server does not answer at this address and port.', 'سرور روی این آدرس و پورت جواب نمی‌دهد.'),
+      'login_failed' =>
+        this('The server did not accept this user and password or key.', 'سرور این نام کاربری و رمز یا کلید را قبول نکرد.') +
+            (e.error?.contains(RegExp('unable to authenticate|message type 51')) == true ? '' : more),
+      'host_key_changed' => this(
+        'The server\'s key changed since you accepted it. Stop if you did not expect this.',
+        'کلید سرور نسبت به چیزی که تأیید کردید عوض شده است. اگر انتظارش را نداشتید ادامه ندهید.',
+      ),
+      'not_root' => this(
+        'This user cannot run commands as root without a password. Use root.',
+        'این کاربر بدون رمز دسترسی root ندارد. با root وارد شوید.',
+      ),
+      'password_expired' => this(
+        'The server wants a new password. Log in once with an SSH app, change it, then come back.',
+        'سرور رمز تازه می‌خواهد. یک بار با یک برنامه‌ی SSH وارد شوید، رمز را عوض کنید و برگردید.',
+      ),
+      'unsupported_server' =>
+        this(
+              'This server is not supported. A fresh Ubuntu or Debian works.',
+              'این سرور پشتیبانی نمی‌شود. یک اوبونتو یا دبیان تازه مناسب است.',
+            ) +
+            more,
+      'ports_busy' =>
+        this(
+              'Other programs use ports the tunnel needs. Nothing was changed. Ports: ',
+              'برنامه‌های دیگری از پورت‌های لازم استفاده می‌کنند. چیزی تغییر نکرد. پورت‌ها: ',
+            ) +
+            (e.error ?? ''),
+      'server_is_hub' => this(
+        'This server is set up as an Iran hub, not as a foreign server.',
+        'این سرور به عنوان هاب ایران تنظیم شده، نه سرور خارج.',
+      ),
+      'bad_domain' => this('This is not a domain. Example: panel.example.com', 'این یک دامنه نیست. نمونه: panel.example.com'),
+      'domain_unset' =>
+        this(
+              'The domain has no address yet. At your domain provider, add an A record with the server\'s address, wait a few minutes and try again.',
+              'این دامنه هنوز به جایی وصل نیست. در پنل دامنه یک رکورد A با آی‌پی سرور بسازید، چند دقیقه صبر کنید و دوباره امتحان کنید.',
+            ) +
+            more,
+      'domain_elsewhere' =>
+        this(
+              'The domain points to another address. Its A record must be this server, with no AAAA record and no CDN proxy (in Cloudflare: gray cloud).',
+              'این دامنه به آدرس دیگری وصل است. رکورد A باید آی‌پی همین سرور باشد، رکورد AAAA نداشته باشد و پروکسی CDN خاموش باشد (در کلودفلر: ابر خاکستری).',
+            ) +
+            more,
+      'no_cert_port' => this(
+        'A certificate needs port 80 or 443, and Hedioum uses neither on this server.',
+        'گرفتن گواهی پورت ۸۰ یا ۴۴۳ می‌خواهد و هدیوم روی این سرور از هیچ‌کدام استفاده نمی‌کند.',
+      ),
+      'setup_reverted' =>
+        this('The setup did not pass its test, so it was undone.', 'تنظیم سرور از تست رد نشد و تغییرات برگردانده شد.') + more,
+      _ => e.error ?? this('The setup failed.', 'تنظیم سرور انجام نشد.'),
+    };
+  }
+
+  /// The service a port poses as.
+  static String mimic(String m) =>
+      const {
+        'ssh': 'SSH', 'tls': 'HTTPS', 'https-alt': 'HTTPS (alt)', 'smtp': 'SMTP', 'smtps': 'SMTPS', 'imap': 'IMAP', //
+        'imaps': 'IMAPS', 'directadmin': 'DirectAdmin', 'docker': 'Docker', 'grafana': 'Grafana', 'prometheus': 'Prometheus',
+        'cpanel': 'cPanel', 'whm': 'WHM', 'webmail': 'Webmail', 'postgres': 'PostgreSQL', 'mysql': 'MySQL',
+      }[m] ??
+      m;
+
+  String port(PortStatus p) {
+    final why = switch (p.reason) {
+      'refused' => this('closed on the server', 'روی سرور بسته است'),
+      'silent' => this('no answer, perhaps filtered', 'جواب نمی‌دهد، شاید فیلتر است'),
+      'handshake' => this('cut off, perhaps filtered', 'وصل و قطع می‌شود، شاید فیلتر است'),
+      _ => this('not reachable', 'در دسترس نیست'),
+    };
+    return switch (p.state) {
+      'up' => this('${p.pipes} in use', '${p.pipes} اتصال') + ((p.ping ?? 0) > 0 ? ' · ${ms(p.ping)}' : ''),
+      'ready' => this('works, not in use', 'سالم، بدون اتصال'),
+      'unstable' => this('unstable: ', 'ناپایدار: ') + why,
+      'down' => why,
+      _ => this('not tried yet', 'هنوز امتحان نشده'),
+    };
+  }
+
+  String? problem(String? code, String? text) => switch (code) {
+    null || '' => text,
+    'offline' => this('This device has no internet connection.', 'این دستگاه به اینترنت وصل نیست.'),
+    'unreachable' => this(
+      'The server does not answer. Check that it is running. On a public Wi-Fi, disconnect here and sign in to the network first.',
+      'سرور جواب نمی‌دهد. روشن بودن سرور را بررسی کنید. اگر وای‌فای عمومی است، اول اینجا قطع کنید و وارد صفحه‌ی ورود وای‌فای شوید.',
+    ),
+    'bad_token' => this('The pairing token is not valid.', 'توکن اتصال معتبر نیست.'),
+    'bad_code' => this('The code does not open this text. Check both.', 'این کد، این متن را باز نمی‌کند. هر دو را بررسی کنید.'),
+    'permission' => this(
+      'Android did not allow the VPN. Another VPN may be set to “Always-on” in the phone\'s settings.',
+      'اندروید اجازه‌ی VPN را نداد. شاید در تنظیمات گوشی، یک VPN دیگر روی «همیشه روشن» است.',
+    ),
+    _ => text,
+  };
+
+  String ms(int? v) => v == null
+      ? '…'
+      : v > 0
+      ? '\u2066$v ms\u2069'
+      : '—';
+
+  String times(int n) => this(n == 1 ? 'once' : '$n times', '\u2067$n بار\u2069');
+}
+
+String bytes(num n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var v = n.toDouble(), i = 0;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return '${v.toStringAsFixed(i == 0 || v >= 100 ? 0 : 1)} ${units[i]}';
+}
+
+/// Digits in groups of three.
+String grouped(int n) => n.toString().replaceAllMapped(RegExp(r'(?<=\d)(?=(\d{3})+$)'), (_) => ',');

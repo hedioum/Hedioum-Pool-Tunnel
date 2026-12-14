@@ -1,0 +1,52 @@
+name: Linux client
+
+# Runs the client's service for real, in containers of the systems it supports.
+
+on:
+  push:
+    branches: ['feature/linux-client']
+  pull_request:
+    paths: ['cmd/hedioum-client/**', 'internal/**', 'scripts/linux-e2e.sh', 'go.mod', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  system:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:13', 'fedora:latest']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: |
+          go test ./internal/client ./cmd/hedioum-client
+          CGO_ENABLED=0 go build -o /tmp/hedioum-client ./cmd/hedioum-client
+          CGO_ENABLED=0 go build -o /tmp/hedioum-tunnel ./cmd/hedioum
+      - run: ./scripts/linux-e2e.sh ${{ matrix.image }} /tmp/hedioum-client /tmp/hedioum-tunnel
+
+  window:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Flutter
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev
+          git clone -q --depth 1 -b 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - working-directory: apps/mobile
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test
+          flutter build linux --release

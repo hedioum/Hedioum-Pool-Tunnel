@@ -1,0 +1,349 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import 'desktop.dart';
+import 'text.dart';
+
+class Server {
+  Server(Map<String, dynamic> j) : id = j['id'], name = j['name'], address = j['address'] ?? '', domain = j['domain'];
+  final String id, name, address;
+  final String? domain;
+}
+
+/// One entry point of the server as seen from this phone.
+class PortStatus {
+  PortStatus(Map<String, dynamic> j)
+    : mimic = j['mimic'],
+      port = j['port'],
+      state = j['state'],
+      pipes = j['pipes'] ?? 0,
+      ping = j['ping'],
+      reason = j['reason'];
+  final String mimic, state;
+  final int port, pipes;
+  final int? ping;
+  final String? reason;
+}
+
+class Place {
+  Place(Map<String, dynamic> j) : country = j['country'], city = j['city'] ?? '', network = j['network'] ?? '';
+  final String country, city, network;
+
+  /// The two letters as regional indicators, which the system draws as a flag.
+  String get flag => String.fromCharCodes(country.codeUnits.map((c) => 0x1F1E6 - 65 + c));
+}
+
+/// What the service reports; see internal/client/helper.go.
+class Status {
+  Status(this.json)
+    : servers = [for (final s in json['servers'] ?? []) Server(s)],
+      ports = [for (final p in json['ports'] ?? []) PortStatus(p)],
+      place = json['place'] == null ? null : Place(json['place']);
+  final Map<String, dynamic> json;
+  final List<Server> servers;
+  final List<PortStatus> ports;
+  final Place? place;
+
+  String get state => json['state'] ?? 'disconnected';
+  String? get code => json['code'];
+  String? get error => json['error'];
+  String? get exitIp => json['exit_ip'];
+  String? get cert => json['cert'];
+  bool get locked => json['locked'] ?? false;
+  bool get probing => json['probing'] ?? false;
+  int get pipes => json['pipes'] ?? 0;
+  int get rx => json['rx'] ?? 0;
+  int get tx => json['tx'] ?? 0;
+  int? get rxPackets => json['rx_packets'];
+  int? get txPackets => json['tx_packets'];
+  int? get serverPing => json['ping']?['server'];
+  int? get realPing => json['ping']?['real'];
+  int get reconnects => json['reconnects'] ?? 0;
+  int? get lastDrop => json['last_drop'];
+  int? get since => json['since'];
+  String get version => json['version'] ?? '';
+
+  Server? get active => servers.where((s) => s.id == json['active']).firstOrNull;
+
+  Map<String, dynamic> get settings => json['settings'] ?? const {};
+  bool get killSwitch => settings['kill_switch'] ?? true;
+  bool get bypassIran => settings['bypass_iran'] ?? false;
+  bool get blockQuic => settings['block_quic'] ?? false;
+  int get maxPipes => settings['max_pipes'] ?? 20;
+  List<String> get direct => [...?settings['direct']];
+  List<String> get apps => [...?settings['apps']];
+  String get appsMode => settings['apps_mode'] ?? '';
+}
+
+/// One line of "server-check" and "server-setup".
+class SetupEvent {
+  SetupEvent(this.json);
+  SetupEvent.failed(String code, String? error) : json = {'code': code, 'error': error};
+  final Map<String, dynamic> json;
+
+  String? get step => json['step'];
+  bool get done => json['done'] ?? false;
+  String? get fingerprint => json['fingerprint'];
+  String? get system => json['system'];
+  int? get movesSsh => json['moves_ssh'];
+  String? get token => json['token'];
+  bool get setsDomain => json['sets_domain'] ?? false;
+  String? get cert => json['cert'];
+  List<String> get closed => [...?json['closed']];
+  String? get code => json['code'];
+  String? get error => json['error'];
+}
+
+/// What the phone says about the app, as opposed to the tunnel.
+class PhoneState {
+  const PhoneState({this.language, this.alwaysOn = false, this.lockdown = false, this.batteryFree = true});
+  final String? language;
+  final bool alwaysOn, lockdown, batteryFree;
+}
+
+class InstalledApp {
+  InstalledApp(this.id, this.name, this.icon);
+  final String id, name;
+  final Uint8List icon;
+}
+
+/// The service's socket. Every request gets one answer; setting up a server sends its
+/// steps first.
+abstract class Link {
+  Stream<Map<String, dynamic>> ask(Map<String, dynamic> request);
+}
+
+class SocketLink implements Link {
+  String? _path = Desktop.on ? Desktop.socket : null;
+
+  @override
+  Stream<Map<String, dynamic>> ask(Map<String, dynamic> request) async* {
+    // The service on a desktop leaves the steps around it to the command line tool.
+    if (Desktop.on && const {'add', 'share', 'server-check', 'server-setup', 'diag'}.contains(request['cmd'])) {
+      yield* Desktop.ask(request);
+      return;
+    }
+    _path ??= await Android.call<String>('socket');
+    final s = await Socket.connect(InternetAddress(_path!, type: InternetAddressType.unix), 0);
+    try {
+      s.add(utf8.encode('${jsonEncode(request)}\n'));
+      await s.flush();
+      await for (final line in s.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter())) {
+        yield jsonDecode(line);
+      }
+    } finally {
+      s.destroy();
+    }
+  }
+}
+
+/// What only the system can do; see MainActivity.kt, and desktop.dart for Linux.
+class Android {
+  static const _channel = MethodChannel('hedioum');
+  static Future<R?> call<R>(String name, [Object? arguments]) async =>
+      Desktop.on ? await Desktop.call(name, arguments) as R? : await _channel.invokeMethod<R>(name, arguments);
+
+  static Future<void> copy(String text) => call('copy', text);
+  static Future<void> window({bool secret = false, bool awake = false}) => call('window', {'secret': secret, 'awake': awake});
+
+  static Future<PhoneState> state() async {
+    if (Desktop.on) return Desktop.state();
+    final m = await _channel.invokeMapMethod<String, dynamic>('system') ?? {};
+    return PhoneState(
+      language: m['language'],
+      alwaysOn: m['always_on'] ?? false,
+      lockdown: m['lockdown'] ?? false,
+      batteryFree: m['battery_free'] ?? true,
+    );
+  }
+}
+
+class Model extends ChangeNotifier {
+  Model({Link? link, Status? status, this.phone = const PhoneState(), String? language})
+    : _link = link ?? SocketLink(),
+      status = status ?? Status({}),
+      ready = status != null,
+      lang = language ?? 'en';
+
+  final Link _link;
+  Status status;
+  PhoneState phone;
+  bool ready; // the service has answered
+  bool stuck = false; // and should have by now
+  bool denied = false; // another user of this computer owns the service
+  bool busy = false;
+  String? message;
+  String lang;
+  double down = 0, up = 0; // bytes per second
+
+  Timer? _timer;
+  bool _visible = false, _polling = false;
+  DateTime _shown = DateTime.now();
+  DateTime _pinged = DateTime(0);
+  (DateTime, int, int)? _last;
+
+  // While the kill switch holds the network the button must turn it off, error or not.
+  bool get isOn => status.locked || (status.state != 'disconnected' && status.state != 'error');
+
+  /// Called when the window appears or goes away: nobody looks, nobody asks.
+  Future<void> show(bool visible) async {
+    _visible = visible;
+    _shown = DateTime.now();
+    _timer?.cancel();
+    if (!visible) return;
+    await refreshPhone();
+    await _poll();
+  }
+
+  Future<void> refreshPhone() async {
+    phone = await Android.state();
+    lang = phone.language ?? (PlatformDispatcher.instance.locale.languageCode == 'fa' ? 'fa' : 'en');
+    notifyListeners();
+  }
+
+  Future<void> setLanguage(String l) async {
+    lang = l;
+    notifyListeners();
+    await Android.call('language', l);
+  }
+
+  Future<void> _poll() async {
+    if (_polling) return;
+    _polling = true;
+    // Only while somebody looks, so the tunnel carries no steady beat of its own.
+    final look = status.state == 'connected' && DateTime.now().difference(_pinged).inSeconds >= 10;
+    if (look) _pinged = DateTime.now();
+    final r = await _ask({'cmd': look ? 'ping' : 'status'});
+    _polling = false;
+    if (!busy) _apply(r);
+    if (r != null && r['status'] == null && !denied) {
+      denied = true;
+      ready = false;
+      notifyListeners();
+    }
+    if (!ready && !stuck && DateTime.now().difference(_shown).inSeconds > (Desktop.on ? 4 : 15)) {
+      stuck = true;
+      notifyListeners();
+    }
+    _timer?.cancel();
+    if (_visible) _timer = Timer(Duration(milliseconds: ready ? 1000 : 200), _poll);
+  }
+
+  Future<Map<String, dynamic>?> _ask(Map<String, dynamic> request) async {
+    try {
+      return await _link.ask(request).last;
+    } catch (_) {
+      return null; // the service is starting
+    }
+  }
+
+  void _apply(Map<String, dynamic>? r) {
+    final j = r?['status'];
+    if (j == null) return;
+    ready = true;
+    denied = false;
+    final s = Status(j);
+    final now = DateTime.now();
+    final l = _last;
+    if (l != null && s.state == 'connected' && s.rx >= l.$2 && s.tx >= l.$3) {
+      final dt = now.difference(l.$1).inMilliseconds / 1000;
+      if (dt > 0.5) {
+        down = (s.rx - l.$2) / dt;
+        up = (s.tx - l.$3) / dt;
+        _last = (now, s.rx, s.tx);
+      }
+    } else {
+      down = up = 0;
+      _last = (now, s.rx, s.tx);
+    }
+    status = s;
+    notifyListeners();
+  }
+
+  /// Sends a request; on failure [message] says why.
+  Future<Map<String, dynamic>> ask(Map<String, dynamic> request) async {
+    busy = true;
+    message = null;
+    notifyListeners();
+    final r = await _ask(request) ?? {'ok': false, 'error': 'the service does not answer'};
+    busy = false;
+    _apply(r);
+    if (r['ok'] != true) message = T(lang).problem(r['code'], r['error']);
+    notifyListeners();
+    return r;
+  }
+
+  void clearMessage() {
+    message = null;
+    notifyListeners();
+  }
+
+  Future<bool> send(Map<String, dynamic> request) async => (await ask(request))['ok'] == true;
+
+  Future<void> toggle() async {
+    if (isOn) {
+      await send({'cmd': 'down'});
+      return;
+    }
+    if (Desktop.on) {
+      await send({'cmd': 'up'});
+      return;
+    }
+    busy = true;
+    message = null;
+    notifyListeners();
+    try {
+      // Only the service may open the tunnel, so it has to be started, not just asked.
+      await Android.call<bool>('connect');
+      await Future.delayed(const Duration(milliseconds: 300));
+    } on PlatformException catch (e) {
+      message = e.message;
+    }
+    busy = false;
+    _apply(await _ask({'cmd': 'status'}));
+    notifyListeners();
+  }
+
+  Future<bool> change(Map<String, dynamic> values) => send({
+    'cmd': 'settings',
+    'settings': {...status.settings, ...values},
+  });
+
+  /// The steps of "server-check" or "server-setup"; the last one is the outcome.
+  Future<SetupEvent> setup(String cmd, Map<String, dynamic> login, void Function(String step) step) async {
+    try {
+      await for (final j in _link.ask({'cmd': cmd, 'login': login})) {
+        final e = SetupEvent(j);
+        if (e.done) return e;
+        if (e.step != null) step(e.step!);
+      }
+    } catch (e) {
+      return SetupEvent.failed('internal', '$e');
+    }
+    return SetupEvent.failed('internal', null);
+  }
+
+  /// What the service wrote before it died.
+  Future<String> _leftLogs() async {
+    final dir = File(await Android.call<String>('socket') ?? '').parent.path;
+    final out = StringBuffer('the service does not answer\n');
+    for (final name in ['crash.log', 'client.log']) {
+      final f = File('$dir/$name');
+      if (await f.exists()) out.write('\n== $name ==\n${await f.readAsString()}');
+    }
+    out.write('\n== android ==\n${await Android.call<String>('crash')}');
+    return out.toString();
+  }
+
+  /// Returns whether a report was saved.
+  Future<bool> saveReport() async {
+    final r = await _ask({'cmd': 'diag'});
+    final text = r?['text'] ?? await _leftLogs();
+    final d = DateTime.now().toIso8601String().substring(0, 19).replaceAll(RegExp('[-:]'), '').replaceAll('T', '-');
+    return await Android.call<bool>('save', {'name': 'hedioum-report-$d.txt', 'text': text}) ?? false;
+  }
+}

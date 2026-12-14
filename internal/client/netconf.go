@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xjasonlyu/tun2socks/v2/core/device"
+	"github.com/xjasonlyu/tun2socks/v2/core/device/tun"
 )
 
 // The TUN's addresses, from the benchmarking range so they collide with no real LAN.
@@ -59,16 +62,33 @@ type Network struct {
 	Address   string
 	Router    string
 	DNS       []string
+	VPN       bool // known to belong to another VPN, whatever its name
 }
 
 // Virtual reports that another VPN owns the primary network.
 func (n Network) Virtual() bool {
+	if n.VPN {
+		return true
+	}
 	for _, p := range []string{"utun", "ppp", "ipsec", "tun", "tap"} {
 		if strings.HasPrefix(n.Interface, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// System is what the client needs from the operating system. NetConf is the Mac's; a
+// phone, where an app may change nothing by itself, has Phone.
+type System interface {
+	Current() (Network, error)                     // an error means offline
+	Watch(ctx context.Context, ch chan<- struct{}) // signals that Current may have changed
+	Pin(p *Physical, n Network) error              // makes p dial outside the tunnel, over n
+	OpenTUN(s Settings) (device.Device, error)
+	EnableTunnel(iface string) error
+	EnableProxy(addr string, extra []string) error
+	Repair() error
+	Report(b *strings.Builder) // the system's network state, for the user's report
 }
 
 // id changes when the tunnel's pipes can no longer be trusted to be alive.
@@ -146,6 +166,22 @@ func (c *NetConf) Current() (Network, error) {
 	}
 	return n, nil
 }
+
+// Pin implements System.
+func (c *NetConf) Pin(p *Physical, n Network) error {
+	ifi, err := net.InterfaceByName(n.Interface)
+	if err != nil {
+		return err
+	}
+	p.SetInterface(ifi.Index)
+	return nil
+}
+
+// Watch implements System.
+func (c *NetConf) Watch(_ context.Context, ch chan<- struct{}) { watchRoutes(ch) }
+
+// OpenTUN implements System.
+func (c *NetConf) OpenTUN(Settings) (device.Device, error) { return tun.Open("utun", tunMTU) }
 
 // parseGlobal reads scutil's dictionary dump.
 func parseGlobal(out string) (n Network) {

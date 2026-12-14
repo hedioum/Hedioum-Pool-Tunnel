@@ -152,3 +152,47 @@ func TestAdaptiveGrowsUnderLoad(t *testing.T) {
 	}
 	t.Fatalf("grew to only %d pipes", m.GetStats("x").ActiveConns)
 }
+
+// After a phone slept: the dead pipe goes, the others stay, and no traffic was needed.
+func TestCheckDropsOnlyDeadPipes(t *testing.T) {
+	m, gates := adaptivePool(t, 3, 6)
+	before := gates()
+	before[0].dead.Store(true)
+	m.Check("x")
+	for end := time.Now().Add(probeLimit + 4*time.Second); len(gates()) == len(before); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the dead pipe was not replaced")
+		}
+	}
+	waitActive(t, m, 4)
+	if n := len(gates()); n != len(before)+1 {
+		t.Errorf("%d new pipes for one dead one", n-len(before))
+	}
+}
+
+// A server that goes silent must not live on in the idle pipe of the other sub-pool.
+func TestSilentServerLeavesNoPipe(t *testing.T) {
+	m, gates := adaptivePool(t, 2, 4)
+	np, err := m.lookup("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	np.udp.mu.RLock()
+	idle := np.udp.sessions[0]
+	np.udp.mu.RUnlock()
+	time.Sleep(stallSuspect)
+	for _, g := range gates() {
+		g.dead.Store(true)
+	}
+	c, err := m.GetStreamTCP("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = c.Write([]byte("x"))
+	for end := time.Now().Add(2*probeLimit + 2*stallSuspect + 2*time.Second); !idle.IsClosed(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the idle pipe still counts as a connection")
+		}
+	}
+}

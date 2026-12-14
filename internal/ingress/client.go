@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 )
 
 // PhysicalDialer opens the raw TCP connection a tunnel pipe runs on.
@@ -37,7 +39,8 @@ func dialPhysical(addr string, timeout time.Duration) (net.Conn, error) {
 }
 
 // LocalHub is a single-node hub embedded in another program (the desktop client):
-// the same pool and SOCKS5 listener as StartIranHub, without signals or TUN.
+// the same pool and SOCKS5 listener as StartIranHub, without signals or TUN. Without a
+// listener only DialTCP and DialUDP reach it, so no other program on the device can.
 type LocalHub struct {
 	node   config.ForeignNode
 	udpMin int
@@ -58,6 +61,9 @@ type hubCore struct {
 func StartLocalHub(node config.ForeignNode, udpMin, udpMax int, ln net.Listener) *LocalHub {
 	h := &LocalHub{node: node, udpMin: udpMin, udpMax: udpMax, ln: ln}
 	h.cur.Store(h.newCore())
+	if ln == nil {
+		return h
+	}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -97,6 +103,12 @@ func clientYamuxConfig() *yamux.Config {
 // after a network change or wake, when the old pipes are dead but not yet timed out.
 func (h *LocalHub) Reset() { h.cur.Swap(h.newCore()).mgr.Close() }
 
+// Suspend drops every pipe and dials none until Reset: there is no network.
+func (h *LocalHub) Suspend() { h.cur.Load().mgr.Close() }
+
+// Check drops the pipes that no longer answer and keeps the others.
+func (h *LocalHub) Check() { h.cur.Load().mgr.Check(h.node.Alias) }
+
 // Addr is the SOCKS5 listener address.
 func (h *LocalHub) Addr() string { return h.ln.Addr().String() }
 
@@ -108,6 +120,91 @@ func (h *LocalHub) Ping() (time.Duration, error) { return h.cur.Load().mgr.Ping(
 
 // Close stops the listener and drops every pipe.
 func (h *LocalHub) Close() {
-	h.ln.Close()
+	if h.ln != nil {
+		h.ln.Close()
+	}
 	h.cur.Load().mgr.Close()
+}
+
+// DialTCP opens a connection that leaves from the foreign node.
+func (h *LocalHub) DialTCP(target string) (net.Conn, error) {
+	s, err := h.cur.Load().mgr.GetStreamTCP(h.node.Alias)
+	if err != nil {
+		return nil, err
+	}
+	if err := tunproto.WriteTCPHeader(s, target); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// DialUDP opens a packet connection whose datagrams leave from the foreign node.
+func (h *LocalHub) DialUDP() (net.PacketConn, error) {
+	s, err := h.cur.Load().mgr.GetStreamUDP(h.node.Alias)
+	if err != nil {
+		return nil, err
+	}
+	if err := tunproto.WriteUDPHeader(s); err != nil {
+		s.Close()
+		return nil, err
+	}
+	c := &hubPacketConn{Conn: s, out: make(chan hubDatagram, udpQueueDepth), done: make(chan struct{})}
+	go c.send()
+	return c, nil
+}
+
+type hubDatagram struct {
+	to   tunproto.Addr
+	data []byte
+}
+
+// hubPacketConn carries datagrams over one tunnel stream.
+type hubPacketConn struct {
+	net.Conn
+	out  chan hubDatagram
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *hubPacketConn) send() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case d := <-c.out:
+			if tunproto.WriteDatagram(c.Conn, d.to, d.data) != nil {
+				c.Close()
+				return
+			}
+		}
+	}
+}
+
+// WriteTo never blocks: on a congested tunnel the datagram is lost, as on any network.
+func (c *hubPacketConn) WriteTo(b []byte, to net.Addr) (int, error) {
+	u, ok := to.(*net.UDPAddr)
+	if !ok {
+		return 0, errors.New("not a UDP address")
+	}
+	select {
+	case <-c.done:
+		return 0, net.ErrClosed
+	case c.out <- hubDatagram{tunproto.AddrFromUDP(u), append([]byte(nil), b...)}:
+	default:
+	}
+	return len(b), nil
+}
+
+func (c *hubPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	from, data, err := tunproto.ReadDatagram(c.Conn)
+	if err != nil {
+		return 0, nil, err
+	}
+	return copy(b, data), &net.UDPAddr{IP: from.IP, Port: int(from.Port)}, nil
+}
+
+func (c *hubPacketConn) Close() error {
+	c.once.Do(func() { close(c.done) })
+	return c.Conn.Close()
 }
