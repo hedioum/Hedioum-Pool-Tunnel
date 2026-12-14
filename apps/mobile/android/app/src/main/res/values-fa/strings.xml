@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel">اتصال</string>
+    <string name="connected">وصل است</string>
+    <string name="connecting">در حال اتصال…</string>
+    <string name="reconnecting">در حال اتصال دوباره…</string>
+    <string name="disconnect">قطع اتصال</string>
+</resources>

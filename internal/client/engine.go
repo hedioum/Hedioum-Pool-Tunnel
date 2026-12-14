@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/xjasonlyu/tun2socks/v2/core"
-	"github.com/xjasonlyu/tun2socks/v2/core/device/tun"
 	t2log "github.com/xjasonlyu/tun2socks/v2/log"
+	"github.com/xjasonlyu/tun2socks/v2/proxy"
 	"github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
@@ -80,6 +80,10 @@ type Settings struct {
 	SocksPort   int      `json:"socks_port"`
 	KillSwitch  bool     `json:"kill_switch"` // nothing leaves outside the tunnel until the user disconnects
 	MaxPipes    int      `json:"max_pipes"`   // most parallel connections to the server
+
+	// On a phone: "only" these applications use the tunnel, or all "except" them.
+	AppsMode string   `json:"apps_mode,omitempty"`
+	Apps     []string `json:"apps,omitempty"`
 }
 
 // DefaultSettings are used until the user changes something.
@@ -101,6 +105,9 @@ func (s *Settings) Validate() error {
 	if len(s.Direct) > 500 {
 		return errors.New("too many exceptions (500 at most)")
 	}
+	if s.AppsMode != "" && s.AppsMode != "only" && s.AppsMode != "except" || len(s.Apps) > 1000 {
+		return errors.New("bad list of applications")
+	}
 	_, err := NewRules(false, nil, s.Direct)
 	return err
 }
@@ -112,6 +119,8 @@ type EngineConfig struct {
 	StateDir string   `json:"state_dir"`
 	IranList string   `json:"iran_list,omitempty"` // updated list; empty = the embedded one
 	Server   string   `json:"server,omitempty"`    // known address; under the lock a name cannot be looked up
+
+	System System `json:"-"` // nil: this Mac, with a local proxy port
 
 	Probe <-chan struct{} `json:"-"` // each receive starts a test of all ports
 	Ping  <-chan struct{} `json:"-"` // each receive measures the round trips
@@ -150,7 +159,7 @@ const (
 
 type engine struct {
 	cfg      EngineConfig
-	conf     *NetConf
+	conf     System
 	emit     func(Event)
 	physical *Physical
 	hub      *ingress.LocalHub
@@ -175,8 +184,15 @@ type placeOf struct {
 // RunEngine connects and stays connected until ctx ends, then restores the network.
 // emit is called from one goroutine.
 func RunEngine(ctx context.Context, cfg EngineConfig, emit func(Event)) (err error) {
-	e := &engine{cfg: cfg, conf: NewNetConf(cfg.StateDir), emit: emit, physical: &Physical{}}
-	return e.run(ctx)
+	return newEngine(cfg, emit).run(ctx)
+}
+
+func newEngine(cfg EngineConfig, emit func(Event)) *engine {
+	e := &engine{cfg: cfg, conf: cfg.System, emit: emit, physical: &Physical{}}
+	if e.conf == nil {
+		e.conf = NewNetConf(cfg.StateDir)
+	}
+	return e
 }
 
 func (e *engine) run(ctx context.Context) (err error) {
@@ -188,6 +204,9 @@ func (e *engine) run(ctx context.Context) (err error) {
 		return coded(CodeBadToken, err)
 	}
 	node.MaxConnections = e.cfg.Settings.MaxPipes
+	if e.cfg.System != nil {
+		node.MinConnections = phoneMinPipes
+	}
 	if err := e.conf.Repair(); err != nil {
 		slog.Warn("could not fully undo a previous run", "err", err)
 	}
@@ -210,9 +229,11 @@ func (e *engine) run(ctx context.Context) (err error) {
 	ingress.SetPhysicalDialer(e.physical.DialPipe)
 	defer ingress.SetPhysicalDialer(nil)
 
-	ln, err := listenSocks(e.cfg.Settings.SocksPort)
-	if err != nil {
-		return err
+	var ln net.Listener
+	if e.cfg.System == nil {
+		if ln, err = listenSocks(e.cfg.Settings.SocksPort); err != nil {
+			return err
+		}
 	}
 	e.hub = ingress.StartLocalHub(node, udpMinPipes, udpMaxPipes, ln)
 	defer e.hub.Close()
@@ -295,11 +316,9 @@ func (e *engine) refreshNetwork() error {
 		if n.Virtual() {
 			return coded(CodeOtherVPN, fmt.Errorf("another VPN is active on %s", n.Interface))
 		}
-		ifi, err := net.InterfaceByName(n.Interface)
-		if err != nil {
+		if err := e.conf.Pin(e.physical, n); err != nil {
 			return coded(CodeOffline, err)
 		}
-		e.physical.SetInterface(ifi.Index)
 	}
 	e.network = n
 	if e.dns != nil {
@@ -333,14 +352,16 @@ func (e *engine) startTUN() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	viaHub, err := socks5.New(e.hub.Addr(), "", "")
-	if err != nil {
-		return nil, err
+	var viaHub proxy.Proxy = hubProxy{e.hub}
+	if e.cfg.System == nil {
+		if viaHub, err = socks5.New(e.hub.Addr(), "", ""); err != nil {
+			return nil, err
+		}
 	}
 	e.dns = NewResolver(rules, e.dialTunnel, e.physical.DialContext)
 	e.dns.SetLocalDNS(e.network.DNS)
 
-	dev, err := tun.Open("utun", tunMTU)
+	dev, err := e.conf.OpenTUN(e.cfg.Settings)
 	if err != nil {
 		return nil, coded(CodePermission, err)
 	}
@@ -354,6 +375,10 @@ func (e *engine) startTUN() (func(), error) {
 		return nil, err
 	}
 	closeAll := func() {
+		if d, ok := dev.(interface{ closeAfter(func()) }); ok { // this process lives on
+			d.closeAfter(func() { st.Close(); st.Wait(); tnl.Close() })
+			return
+		}
 		// Closing the device removes its address and routes. The stack can take a while
 		// to wind down live connections, and the process is about to exit anyway.
 		dev.Close()
@@ -386,7 +411,7 @@ func (w *wakeClock) slept(now time.Time) bool {
 // supervise reports status and recovers from network changes and sleep.
 func (e *engine) supervise(ctx context.Context) error {
 	routes := make(chan struct{}, 1)
-	go watchRoutes(routes)
+	go e.conf.Watch(ctx, routes)
 	status := time.NewTicker(statusPeriod)
 	defer status.Stop()
 	health := time.NewTicker(healthPeriod)
@@ -411,6 +436,12 @@ func (e *engine) supervise(ctx context.Context) error {
 		// Look at the clock whatever woke us: after a sleep every channel is ready at
 		// once, and the pipes are dead even if the network looks the same.
 		if clock.slept(time.Now()) {
+			if e.cfg.System != nil {
+				// A phone dozes off all the time, and its connections usually outlive that.
+				e.hub.Check()
+				alive = time.Now()
+				continue
+			}
 			slog.Info("woke from sleep")
 			if err := e.reconnect(ctx); err != nil {
 				return err
@@ -510,6 +541,9 @@ func (e *engine) dialTunnel(ctx context.Context, network, addr string) (net.Conn
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
+	}
+	if e.cfg.System != nil {
+		return e.hub.DialTCP(addr)
 	}
 	return dialSocks(ctx, e.hub.Addr(), host, port)
 }

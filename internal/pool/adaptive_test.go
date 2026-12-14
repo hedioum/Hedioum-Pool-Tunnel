@@ -152,3 +152,20 @@ func TestAdaptiveGrowsUnderLoad(t *testing.T) {
 	}
 	t.Fatalf("grew to only %d pipes", m.GetStats("x").ActiveConns)
 }
+
+// After a phone slept: the dead pipe goes, the others stay, and no traffic was needed.
+func TestCheckDropsOnlyDeadPipes(t *testing.T) {
+	m, gates := adaptivePool(t, 3, 6)
+	before := gates()
+	before[0].dead.Store(true)
+	m.Check("x")
+	for end := time.Now().Add(probeLimit + 4*time.Second); len(gates()) == len(before); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the dead pipe was not replaced")
+		}
+	}
+	waitActive(t, m, 4)
+	if n := len(gates()); n != len(before)+1 {
+		t.Errorf("%d new pipes for one dead one", n-len(before))
+	}
+}

@@ -17,14 +17,16 @@ import (
 // Pool size for one user on a home line. It stays at the minimum until there is traffic
 // to spread; many parallel connections from a home address to one host stand out.
 const (
-	tcpMinPipes  = 5
-	tcpMaxPipes  = 20 // unless the user sets MaxPipes
-	udpMinPipes  = 1
-	udpMaxPipes  = 2
-	pipeMbps     = 60
-	pipeJitter   = 15
-	nodeAlias    = "server"
-	maxTokenSize = 8 << 10
+	tcpMinPipes = 5
+	tcpMaxPipes = 20 // unless the user sets MaxPipes
+	udpMinPipes = 1
+
+	phoneMinPipes = 3 // every idle pipe costs battery
+	udpMaxPipes   = 2
+	pipeMbps      = 60
+	pipeJitter    = 15
+	nodeAlias     = "server"
+	maxTokenSize  = 8 << 10
 )
 
 // ParseToken validates a pairing token and returns the node it describes.

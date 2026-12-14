@@ -500,6 +500,23 @@ func (hm *HubManager) PipesByMimic(nodeAlias string) map[string]int {
 	return out
 }
 
+// Check tests every pipe of an adaptive node now and drops those that do not answer.
+func (hm *HubManager) Check(nodeAlias string) {
+	np, err := hm.lookup(nodeAlias)
+	if err != nil {
+		return
+	}
+	for _, p := range []*NodePool{np.tcp, np.udp} {
+		p.mu.RLock()
+		for _, s := range p.sessions {
+			if !s.IsClosed() && s.probing.CompareAndSwap(false, true) {
+				go p.probePipe(s)
+			}
+		}
+		p.mu.RUnlock()
+	}
+}
+
 // Ping times a round trip to the node. The UDP sub-pool comes first: no download fills
 // its pipes, so nothing queues ahead of the ping.
 func (hm *HubManager) Ping(nodeAlias string) (time.Duration, error) {

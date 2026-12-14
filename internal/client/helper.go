@@ -84,9 +84,19 @@ type Helper struct {
 	done   chan struct{}      // closed when that supervision has cleaned up
 	opLock sync.Mutex         // serialises up/down/settings
 
-	conf  *NetConf
-	lock  *Lock
-	spawn func(ctx context.Context, cfg EngineConfig, emit func(Event)) error
+	conf   System
+	lock   killSwitch
+	spawn  func(ctx context.Context, cfg EngineConfig, emit func(Event)) error
+	notify func(Status) // called after every change of state; may be nil
+	// Reaches the internet through the running tunnel; nil: use the local proxy port.
+	tunnel func() *http.Client
+}
+
+// killSwitch keeps everything but the tunnel from leaving the machine.
+type killSwitch interface {
+	State() (held lockState, locked bool)
+	Close(lockState) error
+	Open() error
 }
 
 // NewHelper opens the state in dir. exe is the program to run as the engine.
@@ -347,6 +357,7 @@ func (h *Helper) halt() {
 	h.mu.Lock()
 	h.stop, h.done = nil, nil
 	h.event, h.since = Event{State: StateDisconnected}, time.Time{}
+	h.changed()
 	h.mu.Unlock()
 }
 
@@ -428,11 +439,23 @@ func (h *Helper) publish(ev Event) {
 		h.drops++
 	}
 	h.event = ev
+	h.changed()
+}
+
+// changed reports the new state; h.mu is held.
+func (h *Helper) changed() {
+	if h.notify != nil {
+		h.notify(h.statusLocked())
+	}
 }
 
 func (h *Helper) status() Status {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.statusLocked()
+}
+
+func (h *Helper) statusLocked() Status {
 	_, locked := h.lock.State()
 	st := Status{Event: h.event, Locked: locked, Version: Version, Active: h.store.Active, Settings: h.store.Settings, Servers: []ServerInfo{}}
 	st.Reconnects = h.drops
@@ -594,6 +617,11 @@ func (h *Helper) refreshIranList(ctx context.Context) {
 func (h *Helper) fetchIranList(ctx context.Context, socksPort int) error {
 	proxy := &url.URL{Scheme: "socks5h", Host: fmt.Sprintf("127.0.0.1:%d", socksPort)}
 	c := &http.Client{Timeout: time.Minute, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}}
+	if h.tunnel != nil {
+		if c = h.tunnel(); c == nil {
+			return errors.New("not connected")
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, iranListURL, nil)
 	if err != nil {
 		return err
@@ -687,11 +715,8 @@ func (h *Helper) diagnostics() string {
 	}
 	js, _ := json.MarshalIndent(st, "", "  ")
 	fmt.Fprintf(&b, "Hedioum client %s, %s\n\n== status ==\n%s\n", Version, time.Now().Format(time.RFC3339), js)
-	systemReport(&b)
-	if j, err := os.ReadFile(h.conf.journal); err == nil {
-		fmt.Fprintf(&b, "\n== network journal ==\n%s\n", j)
-	}
-	for _, name := range []string{"client.log.1", "client.log"} {
+	h.conf.Report(&b)
+	for _, name := range []string{"client.log.1", "client.log", "crash.log"} {
 		data, err := os.ReadFile(filepath.Join(h.logs, name))
 		if err != nil {
 			continue
@@ -703,6 +728,14 @@ func (h *Helper) diagnostics() string {
 		fmt.Fprintf(&b, "\n== %s ==\n%s", name, data)
 	}
 	return redact(b.String(), h.secrets())
+}
+
+// Report implements System.
+func (c *NetConf) Report(b *strings.Builder) {
+	systemReport(b)
+	if j, err := os.ReadFile(c.journal); err == nil {
+		fmt.Fprintf(b, "\n== network journal ==\n%s\n", j)
+	}
 }
 
 // systemReport appends the machine's network state.

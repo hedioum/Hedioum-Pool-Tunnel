@@ -442,8 +442,8 @@ func newTestHelper(t *testing.T) (*Helper, *fakeMac) {
 		t.Fatal(err)
 	}
 	f := &fakeMac{}
-	h.conf.run = f.run
-	h.lock.run = f.run
+	h.conf.(*NetConf).run = f.run
+	h.lock.(*Lock).run = f.run
 	h.store.OwnerUID = os.Getuid()
 	retryDelays = []time.Duration{time.Millisecond}
 	return h, f
@@ -529,7 +529,7 @@ func TestHelperStopsOnFatalErrorAndRepairsAfterCrash(t *testing.T) {
 	h, f := newTestHelper(t)
 	h.handle(Request{Cmd: "add", Token: testToken("203.0.113.1")})
 	h.spawn = func(context.Context, EngineConfig, func(Event)) error {
-		_ = h.conf.writeJournal(journal{DNS: true}) // what a killed engine leaves
+		_ = h.conf.(*NetConf).writeJournal(journal{DNS: true}) // what a killed engine leaves
 		return coded(CodeOtherVPN, errors.New("another VPN"))
 	}
 	h.handle(Request{Cmd: "up"})

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -44,21 +45,30 @@ func serverDomain(n config.ForeignNode) string {
 // readable by root only; a token leaves the helper only when its owner shares the server.
 type Store struct {
 	path     string
-	OwnerUID int      `json:"owner_uid"`
-	Active   string   `json:"active"`
-	Servers  []Server `json:"servers"`
-	Settings Settings `json:"settings"`
+	aead     cipher.AEAD // seals the file; nil keeps it plain
+	OwnerUID int         `json:"owner_uid"`
+	Active   string      `json:"active"`
+	Servers  []Server    `json:"servers"`
+	Settings Settings    `json:"settings"`
 }
 
 // OpenStore loads dir/state.json, or starts empty when it does not exist.
-func OpenStore(dir string) (*Store, error) {
-	s := &Store{path: filepath.Join(dir, "state.json"), Settings: DefaultSettings(), Servers: []Server{}}
+func OpenStore(dir string) (*Store, error) { return openStore(dir, nil) }
+
+func openStore(dir string, aead cipher.AEAD) (*Store, error) {
+	s := &Store{path: filepath.Join(dir, "state.json"), aead: aead, Settings: DefaultSettings(), Servers: []Server{}}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if aead != nil {
+		n := min(aead.NonceSize(), len(b))
+		if b, err = aead.Open(nil, b[:n:n], b[n:], nil); err != nil {
+			return nil, fmt.Errorf("damaged state file %s: %w", s.path, err)
+		}
 	}
 	if err := json.Unmarshal(b, s); err != nil {
 		return nil, fmt.Errorf("damaged state file %s: %w", s.path, err)
@@ -74,6 +84,13 @@ func (s *Store) Save() error {
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
+	}
+	if s.aead != nil {
+		nonce := make([]byte, s.aead.NonceSize(), s.aead.NonceSize()+len(b)+s.aead.Overhead())
+		if _, err := rand.Read(nonce); err != nil {
+			return err
+		}
+		b = s.aead.Seal(nonce, nonce, b, nil)
 	}
 	return writeFileAtomic(s.path, b, 0o600)
 }
