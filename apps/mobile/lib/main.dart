@@ -30,7 +30,11 @@ class _HedioumAppState extends State<HedioumApp> {
   @override
   void initState() {
     super.initState();
-    _life = AppLifecycleListener(onShow: () => widget.model.show(true), onHide: () => widget.model.show(false));
+    _life = AppLifecycleListener(
+      onShow: () => widget.model.show(true),
+      onHide: () => widget.model.show(false),
+      onResume: widget.model.refreshPhone, // a permission dialog closed: it never hid the window
+    );
     if (widget.home == null) widget.model.show(true);
   }
 
