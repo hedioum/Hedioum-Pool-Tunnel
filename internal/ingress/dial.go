@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
@@ -37,6 +38,9 @@ func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
 	}
 }
 
+// errHandshake: the port opened, but what answered (or cut us off) is not our server.
+var errHandshake = errors.New("mimic handshake failed")
+
 // DialEndpoint dials one endpoint: TCP connect, mimic handshake, Yamux client.
 // Shared by the pool dialer and the speedtest CLI.
 func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, error) {
@@ -47,7 +51,7 @@ func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.S
 	secureConn, err := clientMimicFor(ep, token).Dial(conn)
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("%s mimic handshake failed: %w", ep.Mimic, err)
+		return nil, fmt.Errorf("%s %w: %w", ep.Mimic, errHandshake, err)
 	}
 	session, err := yamux.Client(secureConn, cfg)
 	if err != nil {
@@ -88,6 +92,9 @@ type endpointDialer struct {
 type epHealth struct {
 	fails         int
 	cooldownUntil time.Time
+	worked        bool          // the last dial succeeded
+	reason        string        // why the last one did not, see failureReason
+	rtt           time.Duration // last heartbeat
 }
 
 const (
@@ -192,20 +199,33 @@ func (d *endpointDialer) weightedPick(cand []int) int {
 
 func (d *endpointDialer) recordSuccess(target string) {
 	d.mu.Lock()
-	if h := d.health[target]; h != nil {
-		h.fails, h.cooldownUntil = 0, time.Time{}
-	}
+	h := d.healthLocked(target)
+	h.fails, h.cooldownUntil = 0, time.Time{}
+	h.worked, h.reason = true, ""
 	d.mu.Unlock()
 }
 
-func (d *endpointDialer) recordFailure(target string) {
+func (d *endpointDialer) recordRTT(target string, rtt time.Duration) {
 	d.mu.Lock()
+	d.healthLocked(target).rtt = rtt
+	d.mu.Unlock()
+}
+
+// healthLocked returns the record of target, creating it. Caller holds d.mu.
+func (d *endpointDialer) healthLocked(target string) *epHealth {
 	h := d.health[target]
 	if h == nil {
 		h = &epHealth{}
 		d.health[target] = h
 	}
+	return h
+}
+
+func (d *endpointDialer) recordFailure(target string, err error) {
+	d.mu.Lock()
+	h := d.healthLocked(target)
 	h.fails++
+	h.worked, h.reason = false, failureReason(err)
 	if h.fails >= epFailThreshold {
 		back := epCooldownBase << uint(h.fails-epFailThreshold)
 		if back <= 0 || back > epCooldownMax {
@@ -224,14 +244,15 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	for _, ep := range d.attemptOrder() {
 		session, err := DialEndpoint(ep, d.node.AuthToken, d.cfg)
 		if err != nil {
-			d.recordFailure(ep.Target)
+			d.recordFailure(ep.Target, err)
 			slog.Warn("pipe dial failed", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target, "err", err)
 			lastErr = err
 			continue
 		}
 		d.recordSuccess(ep.Target)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
-		go keepAlive(session)
+		target := ep.Target
+		go keepAlive(session, func(rtt time.Duration) { d.recordRTT(target, rtt) })
 		return session, ep.Mimic, nil
 	}
 	if lastErr == nil {
@@ -241,14 +262,16 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 }
 
 // keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity checks.
-func keepAlive(s *yamux.Session) {
+func keepAlive(s *yamux.Session, measured func(time.Duration)) {
 	for {
 		if s.IsClosed() {
 			return
 		}
 		time.Sleep(time.Duration(mrand.IntN(26)+20) * time.Second)
-		if _, err := s.Ping(); err != nil {
+		rtt, err := s.Ping()
+		if err != nil {
 			return
 		}
+		measured(rtt)
 	}
 }

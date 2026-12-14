@@ -481,6 +481,25 @@ func (hm *HubManager) GetStats(nodeAlias string) PoolStats {
 	}
 }
 
+// PipesByMimic counts a node's active pipes per mimic type, over both sub-pools.
+func (hm *HubManager) PipesByMimic(nodeAlias string) map[string]int {
+	out := map[string]int{}
+	np, err := hm.lookup(nodeAlias)
+	if err != nil {
+		return out
+	}
+	for _, p := range []*NodePool{np.tcp, np.udp} {
+		p.mu.RLock()
+		for _, s := range p.sessions {
+			if s.IsActive() {
+				out[s.mimicType]++
+			}
+		}
+		p.mu.RUnlock()
+	}
+	return out
+}
+
 // stats snapshots one pool's connection counts and bandwidth.
 func (np *NodePool) stats() PoolStats {
 	np.mu.RLock()

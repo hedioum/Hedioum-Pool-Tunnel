@@ -27,6 +27,8 @@ func walk(_ out: String) async {
         model.resetSetup()
         model.form.host = "203.0.113.7"
         model.form.password = "wrong"
+        model.form.hasDomain = true
+        model.form.domain = "panel.example.com"
         model.checkServer()
         await reach("key-" + lang) { $0 == .hostKey("SHA256:uNiVztksCsDhcc0u9e8BrJXVGDY0nmWDYUqCNvXr2pU") }
         guard case .hostKey(let key) = model.stage else { return }
@@ -39,8 +41,24 @@ func walk(_ out: String) async {
         guard case .confirm(let found) = model.stage else { return }
         model.finishServer(found)
         await reach("running-" + lang) { $0 == .running("configure") }
-        await reach("done-" + lang) { $0 == .done(["143", "587"]) }
+        await reach("done-" + lang) { if case .done(let e) = $0 { return e.closed == ["143", "587"] && e.cert == "pending" }; return false }
         guard model.form.password.isEmpty else { stop("the password stayed in memory") }
+    }
+    // The details section with every state a port can have.
+    let ports = [("ssh", 22, "up", 2, 148, nil), ("tls", 443, "up", 3, 151, nil), ("imap", 143, "ready", 0, nil, nil),
+                 ("smtps", 465, "unstable", 1, nil, "handshake"), ("smtp", 587, "down", 0, nil, "silent"), ("cpanel", 2083, "unknown", 0, nil, nil)]
+        as [(String, Int, String, Int, Int?, String?)]
+    model.service = .ready
+    model.status = Status(state: "connected", exitIp: "203.0.113.7", pipes: 6, rx: 734_000_000, tx: 81_000_000, rxPackets: 612_345, txPackets: 301_222,
+                          ports: ports.map { PortStatus(mimic: $0.0, port: $0.1, state: $0.2, pipes: $0.3, ping: $0.4, reason: $0.5) },
+                          reconnects: 2, lastDrop: Int64(Date().timeIntervalSince1970) - 900, locked: true, since: Int64(Date().timeIntervalSince1970) - 4000,
+                          active: "a", servers: [Server(id: "a", name: "My server", address: "203.0.113.7")])
+    UserDefaults.standard.set(true, forKey: "details")
+    window.contentViewController = NSHostingController(rootView: Panel(model: model))
+    for lang in ["fa", "en"] {
+        UserDefaults.standard.set(lang, forKey: "language")
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        _ = await Tool.run(["-x", "\(out)/details-\(lang).png"], program: "/usr/sbin/screencapture")
     }
     exit(0)
 }

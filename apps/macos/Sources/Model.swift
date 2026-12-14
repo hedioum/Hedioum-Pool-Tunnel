@@ -18,6 +18,17 @@ struct Server: Codable, Identifiable, Equatable {
     var address: String
 }
 
+/// One entry point of the server as seen from this Mac.
+struct PortStatus: Codable, Equatable, Identifiable {
+    var mimic: String
+    var port: Int
+    var state: String
+    var pipes: Int
+    var ping: Int?
+    var reason: String?
+    var id: String { mimic }
+}
+
 struct Status: Codable, Equatable {
     var state = "disconnected"
     var code: String?
@@ -26,6 +37,12 @@ struct Status: Codable, Equatable {
     var pipes = 0
     var rx: Int64 = 0
     var tx: Int64 = 0
+    var rxPackets: Int64?
+    var txPackets: Int64?
+    var ports: [PortStatus]?
+    var probing: Bool?
+    var reconnects: Int?
+    var lastDrop: Int64?
     var version = ""
     var locked: Bool?
     var since: Int64?
@@ -118,6 +135,8 @@ struct SetupEvent: Codable, Equatable {
     var system: String?
     var movesSsh: Int?
     var token: String?
+    var setsDomain: Bool?
+    var cert: String?
     var closed: [String]?
     var code: String?
     var error: String?
@@ -132,17 +151,21 @@ struct ServerForm {
     var password = ""
     var keyFile = ""
     var hostKey = ""
+    var hasDomain = false
+    var domain = ""
 
-    var ready: Bool { !host.trimmingCharacters(in: .whitespaces).isEmpty && !user.isEmpty && Int(port) != nil && (useKey || !password.isEmpty) }
+    var ready: Bool { !host.trimmingCharacters(in: .whitespaces).isEmpty && !user.isEmpty && Int(port) != nil && (useKey || !password.isEmpty)
+        && (!hasDomain || !domain.trimmingCharacters(in: .whitespaces).isEmpty) }
 
     var json: String {
         let v: [String: Any] = ["host": host, "port": Int(port) ?? 22, "user": user, "password": password,
-                                "use_key": useKey, "key_file": useKey ? keyFile : "", "host_key": hostKey]
+                                "use_key": useKey, "key_file": useKey ? keyFile : "", "host_key": hostKey,
+                                "domain": hasDomain ? domain : ""]
         return String(decoding: (try? JSONSerialization.data(withJSONObject: v)) ?? Data(), as: UTF8.self)
     }
 }
 
-enum SetupStage: Equatable { case form, checking, hostKey(String), confirm(SetupEvent), running(String), done([String]) }
+enum SetupStage: Equatable { case form, checking, hostKey(String), confirm(SetupEvent), running(String), done(SetupEvent) }
 
 @MainActor
 final class Model: ObservableObject {
@@ -264,7 +287,7 @@ final class Model: ObservableObject {
         stage = .running("connect")
         Task {
             var ev: SetupEvent? = found
-            if found.token == nil {
+            if found.token == nil || found.setsDomain == true {
                 ev = await Tool.events(["server-setup"], input: form.json) { e in
                     if let s = e.step { self.stage = .running(s) }
                 }
@@ -274,7 +297,7 @@ final class Model: ObservableObject {
                 return fail(SetupEvent(error: message))
             }
             form = ServerForm()
-            stage = .done(ev.closed ?? [])
+            stage = .done(ev)
         }
     }
 

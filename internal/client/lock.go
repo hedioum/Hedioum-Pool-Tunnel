@@ -31,6 +31,9 @@ const (
 	pfctl = "/sbin/pfctl"
 	// macOS evaluates every anchor below com.apple, so /etc/pf.conf stays untouched.
 	pfAnchor = "com.apple/hedioum"
+	// The engine runs in a group of its own, unused by macOS, so that the lock can tell
+	// its direct connections from those of every other root process.
+	engineGroup = 61953
 )
 
 // NewLock keeps its state in dir.
@@ -58,8 +61,8 @@ pass out quick on utun all no state
 pass out quick inet proto udp from any port 68 to any port 67 no state
 `)
 	fmt.Fprintf(&b, "pass out quick inet proto tcp from any to %s no state\n", s.Server)
-	if s.Direct { // the engine, running as root, makes these connections itself
-		b.WriteString("pass out quick inet proto { tcp udp } all user root no state\n")
+	if s.Direct { // the engine makes these connections itself
+		fmt.Fprintf(&b, "pass out quick inet proto { tcp udp } all group %d no state\n", engineGroup)
 	}
 	// The home router usually answers DNS; asking it would tell the provider every name.
 	b.WriteString(`block return out quick proto { tcp udp } from any to any port { 53 853 }

@@ -38,17 +38,19 @@ P
 
 PHYS=$(route -n get default | awk '/interface:/{print $2}')
 PHYSIP=$(ipconfig getifaddr "$PHYS")
-TOKEN=$(python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps({'v':2,'ip':'127.0.0.1','auth':'$KEY','eps':{'tls':18443,'imaps':18993}}).encode()).decode().rstrip('='))")
+TOKEN=$(python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps({'v':2,'ip':'127.0.0.1','auth':'$KEY','eps':{'tls':18443,'imaps':18993,'smtps':18465}}).encode()).decode().rstrip('='))")
 sudo mkdir -p /etc/hedioum
 echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",\"http_decoy_port\":-1,\"decoy_style\":\"apache\",\"mimics\":[{\"type\":\"tls\",\"port\":18443},{\"type\":\"imaps\",\"port\":18993}]}" | sudo tee /etc/hedioum/hedioum.json >/dev/null
 # If anything wedges the network, undo it so the runner can still report.
-( sleep "${E2E_LIMIT:-600}"; echo "TIME LIMIT"; sudo "$CLIENT" uninstall; sudo pkill -9 -f hedioum ) & GUARD=$!
+( sleep "${E2E_LIMIT:-1000}"; echo "TIME LIMIT"; sudo "$CLIENT" uninstall; sudo pkill -9 -f hedioum ) & GUARD=$!
 # The kill switch would also block the server on this same machine. It runs in a group of
 # its own, which an extra rule, evaluated before the client's, lets out.
 echo "pass out quick on $PHYS proto { tcp udp } all group _www no state" | sudo pfctl -q -a com.apple/a-e2e -f - 2>/dev/null
-server_up() { sudo -g _www HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >>"$WORK/server.log" 2>&1 & sleep 2; }
+as_www() { sudo perl -e '$( = 70; $) = "70 70"; exec @ARGV or die' "$@"; } # sudo -g would ask for a password
+server_up() { as_www env HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >>"$WORK/server.log" 2>&1 & sleep 2; }
 server_down() { sudo pkill -9 -f "$SERVER"; }
 server_up
+pgrep -f "$SERVER" >/dev/null || { echo "the test server did not start"; cat "$WORK/server.log"; exit 1; }
 snapshot >"$WORK/before"
 echo "macOS $(sw_vers -productVersion); IPv6 before connecting: $(route -n get -inet6 2606:4700:4700::1111 2>&1 | awk '/interface:|not in table/' | tr -s ' ')"
 udp_targets >"$WORK/udp-before"
@@ -72,6 +74,13 @@ check "web works" web
 [ $FAILED = 1 ] && { U=$(route -n get 1.1.1.1 | awk '/interface:/{print $2}'); sudo tcpdump -n -i "$U" -c 12 >"$WORK/tun.txt" 2>&1 & sleep 1; dig +time=2 +tries=1 example.com @198.18.0.2; curl -sv -m 4 https://1.1.1.1 2>&1 | head -5; sleep 1; sudo pkill tcpdump; cat "$WORK/tun.txt"; }
 sleep 2
 check "the traffic went through the pipes" test "$(field rx)" -gt "$((RX + 3000))"
+port() { field ports | python3 -c "import ast,sys; print(next(p['state'] for p in ast.literal_eval(sys.stdin.read()) if p['mimic']=='$1'))"; }
+check "a test of all ports starts" "$CLIENT" probe
+for _ in $(seq 20); do sleep 1; [ "$(field probing)" = True ] || break; done
+field ports
+check "the port nobody serves is shown as down" test "$(port smtps)" = down
+check "the other ports are shown as working" sh -c "echo $(port tls) $(port imaps) | grep -Ex '(up|ready) (up|ready)'"
+check "packets are counted" test "$(field tx_packets)" -gt 10
 check "system DNS works" sh -c 'dscacheutil -q host -a name example.com | grep ip_address'
 check "no IPv6 answers" sh -c '! dscacheutil -q host -a name www.cloudflare.com | grep ipv6_address'
 check "hard-coded resolver is intercepted" sh -c 'dig +time=5 +tries=1 +short A example.com @203.0.113.53 | grep -E "^[0-9]"'
@@ -97,7 +106,7 @@ sleep 1; for i in 1 2 3; do dscacheutil -q host -a name "leak$i.example.org" >/d
 sudo pkill tcpdump; wait $TD 2>/dev/null
 check "no DNS leak to the local network" sh -c "! grep . '$WORK/dns.pcap'"
 sudo tcpdump -n -l -i "$PHYS" 'port 53 and not host 1.1.1.1 and not host 8.8.8.8' >"$WORK/dns2.pcap" 2>/dev/null & TD=$!
-sleep 1; sudo -g _www dig +time=1 +tries=1 -b "$PHYSIP" probe.example.org "@$(route -n get default | awk '/gateway:/{print $2}')" >/dev/null; sleep 1; sudo pkill tcpdump; wait $TD 2>/dev/null
+sleep 1; as_www dig +time=1 +tries=1 -b "$PHYSIP" probe.example.org "@$(route -n get default | awk '/gateway:/{print $2}')" >/dev/null; sleep 1; sudo pkill tcpdump; wait $TD 2>/dev/null
 check "(the leak detector does see a deliberate leak)" grep -q probe "$WORK/dns2.pcap"
 echo "      download: $(curl -s -m 40 -o /dev/null -w '%{speed_download}' 'https://speed.cloudflare.com/__down?bytes=50000000' | awk '{printf "%.0f Mbit/s", $1*8/1e6}')"
 
@@ -118,6 +127,7 @@ echo "== direct exceptions =="
 check "exception saved" "$CLIENT" settings '{"direct":["9.9.9.9","one.one.one.one"],"bypass_iran":true}'
 check "reconnected" wait_state connected 60
 ( sleep 6 | nc 9.9.9.9 443 ) & sleep 3
+check "only the engine may go direct, not every root program" sh -c "! sudo curl -fsS -m 4 -o /dev/null --interface $PHYS https://1.1.1.1/"
 check "an excepted address leaves from the physical interface" sh -c "netstat -an -f inet | grep '$PHYSIP.*9.9.9.9.443.*ESTABLISHED'"
 check "web still works" web
 
@@ -136,7 +146,7 @@ check "frozen like sleep: same engine, TUN never dropped" test "$(pgrep -f 'hedi
 
 echo "== kill switch =="
 locked() { test "$(field locked)" = True; }
-around() { curl -fsS -m 4 -o /dev/null --interface "$PHYS" https://1.1.1.1/; }
+around() { sudo curl -fsS -m 4 -o /dev/null --interface "$PHYS" https://1.1.1.1/; }
 nothing_out() { ! around && ! web && ! dig +time=2 +tries=1 -b "$PHYSIP" example.com "@$(route -n get -ifscope "$PHYS" default | awk '/gateway:/{print $2}')" | grep 'status:'; }
 check "lock is on while connected" locked
 check "nothing gets around the tunnel" sh -c "! curl -fsS -m 4 -o /dev/null --interface $PHYS https://1.1.1.1/"
@@ -152,6 +162,7 @@ check "restarted service still holds the lock" locked
 server_up
 check "server back: reconnects by itself" wait_state connected 60
 check "server back: web works" web
+check "the drop was counted" test "$(field reconnects)" -ge 1
 check "down" "$CLIENT" down
 check "down opens the network" around
 check "down leaves no rules" sh -c "! sudo pfctl -a com.apple/hedioum -s rules 2>/dev/null | grep ."

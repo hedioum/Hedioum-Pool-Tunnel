@@ -37,8 +37,38 @@ struct T {
         case "unsupported_server": return self("This server is not supported. A fresh Ubuntu or Debian works.", "این سرور پشتیبانی نمی‌شود. یک اوبونتو یا دبیان تازه مناسب است.") + more
         case "ports_busy": return self("Other programs use ports the tunnel needs. Nothing was changed. Ports: ", "برنامه‌های دیگری از پورت‌های لازم استفاده می‌کنند. چیزی تغییر نکرد. پورت‌ها: ") + (e.error ?? "")
         case "server_is_hub": return self("This server is set up as an Iran hub, not as a foreign server.", "این سرور به عنوان هاب ایران تنظیم شده، نه سرور خارج.")
+        case "bad_domain": return self("This is not a domain. Example: panel.example.com", "این یک دامنه نیست. نمونه: panel.example.com")
+        case "domain_unset": return self("The domain has no address yet. At your domain provider, add an A record with the server's address, wait a few minutes and try again.",
+                                         "این دامنه هنوز به جایی وصل نیست. در پنل دامنه یک رکورد A با آی‌پی سرور بسازید، چند دقیقه صبر کنید و دوباره امتحان کنید.") + more
+        case "domain_elsewhere": return self("The domain points to another address. Its A record must be this server, with no AAAA record and no CDN proxy (in Cloudflare: gray cloud).",
+                                             "این دامنه به آدرس دیگری وصل است. رکورد A باید آی‌پی همین سرور باشد، رکورد AAAA نداشته باشد و پروکسی CDN خاموش باشد (در کلودفلر: ابر خاکستری).") + more
+        case "no_cert_port": return self("A certificate needs port 80 or 443, and Hedioum uses neither on this server.", "گرفتن گواهی پورت ۸۰ یا ۴۴۳ می‌خواهد و هدیوم روی این سرور از هیچ‌کدام استفاده نمی‌کند.")
         case "setup_reverted": return self("The setup did not pass its test, so it was undone.", "تنظیم سرور از تست رد نشد و تغییرات برگردانده شد.") + more
         default: return e.error ?? self("The setup failed.", "تنظیم سرور انجام نشد.")
+        }
+    }
+
+    /// The service a port poses as.
+    func mimic(_ m: String) -> String {
+        ["ssh": "SSH", "tls": "HTTPS", "https-alt": "HTTPS (alt)", "smtp": "SMTP", "smtps": "SMTPS", "imap": "IMAP", "imaps": "IMAPS",
+         "directadmin": "DirectAdmin", "docker": "Docker", "grafana": "Grafana", "prometheus": "Prometheus", "cpanel": "cPanel",
+         "whm": "WHM", "webmail": "Webmail", "postgres": "PostgreSQL", "mysql": "MySQL"][m] ?? m
+    }
+
+    func port(_ p: PortStatus) -> String {
+        let why: String
+        switch p.reason {
+        case "refused": why = self("closed on the server", "روی سرور بسته است")
+        case "silent": why = self("no answer, perhaps filtered", "جواب نمی‌دهد، شاید فیلتر است")
+        case "handshake": why = self("cut off, perhaps filtered", "وصل و قطع می‌شود، شاید فیلتر است")
+        default: why = self("not reachable", "در دسترس نیست")
+        }
+        switch p.state {
+        case "up": return self("\(p.pipes) in use", "\(p.pipes) اتصال") + (p.ping.map { $0 > 0 ? " · \($0) ms" : "" } ?? "")
+        case "ready": return self("works, not in use", "سالم، بدون اتصال")
+        case "unstable": return self("unstable: ", "ناپایدار: ") + why
+        case "down": return why
+        default: return self("not tried yet", "هنوز امتحان نشده")
         }
     }
 

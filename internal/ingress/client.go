@@ -42,14 +42,22 @@ type LocalHub struct {
 	node   config.ForeignNode
 	udpMin int
 	udpMax int
-	mgr    atomic.Pointer[pool.HubManager]
+	cur    atomic.Pointer[hubCore]
 	ln     net.Listener
+
+	probing atomic.Bool
+}
+
+// hubCore is what a Reset replaces as a whole.
+type hubCore struct {
+	mgr    *pool.HubManager
+	dialer *endpointDialer
 }
 
 // StartLocalHub starts the pool for node and serves SOCKS5 on ln.
 func StartLocalHub(node config.ForeignNode, udpMin, udpMax int, ln net.Listener) *LocalHub {
 	h := &LocalHub{node: node, udpMin: udpMin, udpMax: udpMax, ln: ln}
-	h.mgr.Store(h.newManager())
+	h.cur.Store(h.newCore())
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -60,18 +68,18 @@ func StartLocalHub(node config.ForeignNode, udpMin, udpMax int, ln net.Listener)
 				time.Sleep(50 * time.Millisecond) // transient, e.g. out of descriptors
 				continue
 			}
-			go handleClientTraffic(c, node.Alias, h.mgr.Load())
+			go handleClientTraffic(c, node.Alias, h.cur.Load().mgr)
 		}
 	}()
 	return h
 }
 
-func (h *LocalHub) newManager() *pool.HubManager {
+func (h *LocalHub) newCore() *hubCore {
 	m := pool.NewHubManager()
 	d := newEndpointDialer(h.node)
 	d.cfg = clientYamuxConfig()
 	m.RegisterNodeSized(h.node, d.dial, h.udpMin, h.udpMax)
-	return m
+	return &hubCore{m, d}
 }
 
 // clientYamuxConfig bounds what can queue inside one pipe. The hub's 16 MB window lets
@@ -87,16 +95,16 @@ func clientYamuxConfig() *yamux.Config {
 
 // Reset drops every pipe and dials fresh ones, forgetting endpoint cooldowns. Used
 // after a network change or wake, when the old pipes are dead but not yet timed out.
-func (h *LocalHub) Reset() { h.mgr.Swap(h.newManager()).Close() }
+func (h *LocalHub) Reset() { h.cur.Swap(h.newCore()).mgr.Close() }
 
 // Addr is the SOCKS5 listener address.
 func (h *LocalHub) Addr() string { return h.ln.Addr().String() }
 
 // Stats reports the pool's live connection counts.
-func (h *LocalHub) Stats() pool.PoolStats { return h.mgr.Load().GetStats(h.node.Alias) }
+func (h *LocalHub) Stats() pool.PoolStats { return h.cur.Load().mgr.GetStats(h.node.Alias) }
 
 // Close stops the listener and drops every pipe.
 func (h *LocalHub) Close() {
 	h.ln.Close()
-	h.mgr.Load().Close()
+	h.cur.Load().mgr.Close()
 }

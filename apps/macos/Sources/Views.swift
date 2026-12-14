@@ -55,6 +55,7 @@ struct MainPage: View {
     @ObservedObject var model: Model
     let t: T
     @Binding var page: Page
+    @AppStorage("details") private var details = false
 
     private var tint: Color {
         switch model.status.state {
@@ -154,6 +155,7 @@ struct MainPage: View {
                 }
                 .font(.callout)
             }
+            if let ports = model.status.ports, !ports.isEmpty { more(ports) }
 
             HStack {
                 Picker(t("Server", "سرور"), selection: Binding(
@@ -171,6 +173,64 @@ struct MainPage: View {
                  : t("Browsers and apps that use the system proxy", "مرورگرها و برنامه‌هایی که پروکسی سیستم را می‌خوانند"))
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private func color(_ state: String) -> Color {
+        switch state {
+        case "up": return .green
+        case "ready": return .blue
+        case "unstable": return .orange
+        case "down": return .red
+        default: return Color.secondary.opacity(0.4)
+        }
+    }
+
+    @ViewBuilder private func more(_ ports: [PortStatus]) -> some View {
+        Button { details.toggle() } label: {
+            HStack {
+                Text(t("Details", "جزئیات"))
+                Spacer()
+                let broken = ports.filter { $0.state == "down" }.count
+                if broken > 0 { Text(t("\(broken) ports down", "\(broken) پورت قطع")).foregroundStyle(.red) }
+                Image(systemName: details ? "chevron.up" : "chevron.down")
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).font(.callout.weight(.medium))
+        if details {
+            VStack(spacing: 6) {
+                row(t("Reconnected", "اتصال دوباره"), t("\(model.status.reconnects ?? 0) times", "\(model.status.reconnects ?? 0) بار"))
+                if let d = model.status.lastDrop { row(t("Last drop", "آخرین قطعی"), clock(d)) }
+                if let rx = model.status.rxPackets, let tx = model.status.txPackets {
+                    row(t("Packets", "پکت‌ها"), "↓ \(rx.formatted())   ↑ \(tx.formatted())")
+                }
+                Divider()
+                ForEach(ports) { p in
+                    HStack(spacing: 6) {
+                        Circle().fill(color(p.state)).frame(width: 8, height: 8)
+                        Text(t.mimic(p.mimic))
+                        Text(String(p.port)).foregroundStyle(.secondary).monospacedDigit()
+                        Spacer()
+                        Text(t.port(p)).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if ports.allSatisfy({ $0.state == "down" }) {
+                    Text(t("No port answers: this points to the server or your internet, not to one blocked port.",
+                           "هیچ پورتی جواب نمی‌دهد: مشکل از سرور یا اینترنت شماست، نه فیلتر شدن یک پورت."))
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Button { Task { await model.send(["probe"]) } } label: {
+                    Text(model.status.probing == true ? t("Testing…", "در حال تست…") : t("Test all ports", "تست همه‌ی پورت‌ها")).frame(maxWidth: .infinity)
+                }
+                .disabled(model.busy || model.status.probing == true)
+            }
+            .font(.caption)
+        }
+    }
+
+    private func clock(_ at: Int64) -> String {
+        Date(timeIntervalSince1970: Double(at)).formatted(date: .omitted, time: .shortened)
     }
 
     private func row(_ name: String, _ value: String) -> some View {
@@ -249,7 +309,7 @@ struct ServerPage: View {
             case .hostKey(let key): hostKey(key)
             case .confirm(let found): confirm(found)
             case .running(let step): working(t.step(step))
-            case .done(let closed): done(closed)
+            case .done(let result): done(result)
             }
         }
         .onDisappear { model.resetSetup() }
@@ -294,6 +354,16 @@ struct ServerPage: View {
             }
         }
         .textFieldStyle(.roundedBorder)
+        Toggle(t("I have a domain for this server", "برای این سرور دامنه دارم"), isOn: $model.form.hasDomain)
+        if model.form.hasDomain {
+            TextField("panel.example.com", text: $model.form.domain).textFieldStyle(.roundedBorder)
+                .environment(\.layoutDirection, .leftToRight).accessibilityLabel(t("Domain", "دامنه"))
+            text(t("First point the domain's A record to the server's address, without a CDN proxy. The server then gets a real certificate from Let's Encrypt and renews it by itself.",
+                   "اول رکورد A دامنه را به آی‌پی سرور وصل کنید، بدون پروکسی CDN. بعد سرور خودش گواهی واقعی از Let's Encrypt می‌گیرد و تمدید می‌کند."))
+        } else {
+            text(t("Without a domain the server uses a self-made certificate. It works, but is easier to recognise.",
+                   "بدون دامنه، سرور از گواهی خودساخته استفاده می‌کند. کار می‌کند، ولی راحت‌تر شناخته می‌شود."))
+        }
         if let e = model.setupFailure { Notice(text: t.setupProblem(e)) }
         HStack {
             Spacer()
@@ -312,7 +382,12 @@ struct ServerPage: View {
     }
 
     @ViewBuilder private func confirm(_ found: SetupEvent) -> some View {
-        if found.token != nil {
+        if found.setsDomain == true {
+            Text(t("Hedioum is already on this server", "هدیوم از قبل روی این سرور هست")).font(.headline)
+            text(t("It will get the domain \(model.form.domain). The tunnel restarts once, which takes a few seconds. If it does not come back, the server returns to its old settings by itself.",
+                   "دامنه‌ی \(model.form.domain) به آن اضافه می‌شود. تانل یک بار از نو شروع می‌شود و چند ثانیه طول می‌کشد. اگر برنگردد، سرور خودش به تنظیم قبلی برمی‌گردد."))
+            buttons(t("Set the domain", "تنظیم دامنه")) { model.finishServer(found) }
+        } else if found.token != nil {
             Text(t("Hedioum is already on this server", "هدیوم از قبل روی این سرور هست")).font(.headline)
             text(t("Nothing on the server will change. Its connection is added to this Mac.", "چیزی روی سرور تغییر نمی‌کند. فقط اتصالش به این مک اضافه می‌شود."))
             buttons(t("Add", "افزودن")) { model.finishServer(found) }
@@ -337,8 +412,15 @@ struct ServerPage: View {
         .frame(maxWidth: .infinity, minHeight: 110)
     }
 
-    @ViewBuilder private func done(_ closed: [String]) -> some View {
+    @ViewBuilder private func done(_ result: SetupEvent) -> some View {
+        let closed = result.closed ?? []
         Label(t("Your server is ready", "سرور شما آماده است"), systemImage: "checkmark.circle.fill").font(.headline).foregroundStyle(.green)
+        if result.cert == "ready" {
+            Label(t("The domain has a valid certificate", "دامنه گواهی معتبر گرفت"), systemImage: "lock.fill").font(.callout)
+        } else if result.cert == "pending" {
+            text(t("The certificate has not arrived yet. The tunnel works without it and the server keeps trying. If ports 80 and 443 are closed in your provider's firewall, open them.",
+                   "گواهی هنوز نرسیده است. تانل بدون آن هم کار می‌کند و سرور خودش دوباره تلاش می‌کند. اگر پورت ۸۰ و ۴۴۳ در فایروال فروشنده بسته است، بازشان کنید."))
+        }
         if !closed.isEmpty {
             text(t("It works, but these ports did not answer. Opening them in your provider's firewall makes the tunnel harder to block: ",
                    "کار می‌کند، ولی این پورت‌ها جواب ندادند. اگر در فایروال فروشنده بازشان کنید، بستن تانل سخت‌تر می‌شود: ") + closed.joined(separator: ", "))
@@ -380,7 +462,7 @@ struct SettingsPage: View {
                 }
                 if s.mode == "system" {
                     toggle(t("Block the internet if the tunnel drops", "اگر تانل قطع شد، اینترنت را ببند"), s.killSwitch, "kill_switch")
-                    note(t("Nothing leaves with your real address until you turn Hedioum off.", "تا وقتی هدیوم را خاموش نکنید، چیزی با آی‌پی واقعی شما بیرون نمی‌رود."))
+                    note(t("Until you turn Hedioum off, only the exceptions below leave with your real address.", "تا وقتی هدیوم را خاموش نکنید، فقط استثناهای پایین با آی‌پی واقعی شما بیرون می‌روند."))
                 }
                 toggle(t("Iranian sites without the tunnel", "سایت‌های ایرانی بدون تانل"), s.bypassIran, "bypass_iran")
                 note(t("Those sites will see your real address.", "این سایت‌ها آی‌پی واقعی شما را می‌بینند."))

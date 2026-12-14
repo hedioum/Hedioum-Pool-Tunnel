@@ -50,6 +50,11 @@ const (
 	CodePortsBusy   = "ports_busy"
 	CodeIsHub       = "server_is_hub"
 	CodeReverted    = "setup_reverted"
+
+	CodeBadDomain       = "bad_domain"
+	CodeDomainUnset     = "domain_unset"     // the domain has no address yet
+	CodeDomainElsewhere = "domain_elsewhere" // it points to another machine
+	CodeNoCertPort      = "no_cert_port"
 )
 
 // ServerLogin is what the user types to set up a server. It is used once and never
@@ -62,6 +67,7 @@ type ServerLogin struct {
 	UseKey   bool   `json:"use_key"`
 	KeyFile  string `json:"key_file"` // empty: the SSH agent and the usual files
 	HostKey  string `json:"host_key"` // fingerprint the user accepted
+	Domain   string `json:"domain"`   // optional; pointed at the server by the user
 }
 
 // SetupEvent is one line of the setup's output: a step that began, or the outcome.
@@ -72,7 +78,9 @@ type SetupEvent struct {
 	System      string   `json:"system,omitempty"`
 	MovesSSH    int      `json:"moves_ssh,omitempty"` // the port sshd would move to
 	Token       string   `json:"token,omitempty"`
-	Closed      []string `json:"closed,omitempty"` // ports that did not answer from here
+	SetsDomain  bool     `json:"sets_domain,omitempty"` // setup would give this existing server the domain
+	Cert        string   `json:"cert,omitempty"`        // ready or pending, with a domain
+	Closed      []string `json:"closed,omitempty"`      // ports that did not answer from here
 	Code        string   `json:"code,omitempty"`
 	Error       string   `json:"error,omitempty"`
 }
@@ -365,6 +373,7 @@ type plan struct {
 	decoyPort    int
 	movesSSH     bool
 	webDecoy     bool
+	domain       string
 }
 
 func (v survey) plan() (plan, error) {
@@ -439,6 +448,9 @@ func (p plan) script(arch, ip, part string) string {
 	if p.movesSSH {
 		flags += " --move-ssh"
 	}
+	if p.domain != "" {
+		flags += " --domain " + p.domain
+	}
 	if !p.webDecoy {
 		flags += " --http-decoy-port 0"
 	}
@@ -447,6 +459,10 @@ func (p plan) script(arch, ip, part string) string {
 
 // CheckServer logs in and reports what SetupServer would do. It changes nothing.
 func CheckServer(ctx context.Context, l ServerLogin) SetupEvent {
+	var err error
+	if l.Domain, err = cleanDomain(l.Domain); err != nil {
+		return failed(err)
+	}
 	s, seen, err := dialServer(ctx, l)
 	if errors.Is(err, errHostKeyUnknown) {
 		return SetupEvent{Done: true, Fingerprint: seen}
@@ -467,6 +483,19 @@ func CheckServer(ctx context.Context, l ServerLogin) SetupEvent {
 		if ev.Token, err = v.existingToken(s.ip); err != nil {
 			return failed(err)
 		}
+		ev.SetsDomain = l.Domain != "" && l.Domain != v.domain()
+		if ev.SetsDomain {
+			if _, err := withDomain(v.config, l.Domain); err != nil {
+				return failed(err)
+			}
+		}
+	}
+	if l.Domain != "" {
+		if err := s.checkDomain(l.Domain); err != nil {
+			return failed(err)
+		}
+	}
+	if v.config != nil {
 		return ev
 	}
 	p, err := v.plan()
@@ -481,6 +510,10 @@ func CheckServer(ctx context.Context, l ServerLogin) SetupEvent {
 
 // SetupServer turns a fresh Linux server into a foreign node and returns its token.
 func SetupServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) SetupEvent {
+	var err error
+	if l.Domain, err = cleanDomain(l.Domain); err != nil {
+		return failed(err)
+	}
 	emit(SetupEvent{Step: "connect"})
 	s, _, err := dialServer(ctx, l)
 	if err != nil {
@@ -494,6 +527,14 @@ func SetupServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Setu
 	if v.pending {
 		return failed(coded(CodeReverted, errors.New("an earlier setup is being undone; try again in 3 minutes")))
 	}
+	if l.Domain != "" && l.Domain != v.domain() {
+		if err := s.checkDomain(l.Domain); err != nil {
+			return failed(err)
+		}
+		if v.config != nil {
+			return s.setDomain(ctx, l, v, emit)
+		}
+	}
 	if v.config != nil { // finished earlier, perhaps by a run whose answer got lost
 		tok, err := v.existingToken(s.ip)
 		if err != nil {
@@ -505,6 +546,7 @@ func SetupServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Setu
 	if err != nil {
 		return failed(err)
 	}
+	p.domain = l.Domain
 	hide := func(out string, err error) error { return withOutput(err, out, p.key, l.Password) }
 
 	emit(SetupEvent{Step: "download"})
@@ -532,6 +574,7 @@ func SetupServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Setu
 // verify proves from here that a new SSH login and the tunnel both work, and only then
 // makes the change permanent.
 func verify(ctx context.Context, l ServerLogin, p plan) (SetupEvent, error) {
+	whole := ctx
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
 	var s *server
@@ -553,6 +596,9 @@ func verify(ctx context.Context, l ServerLogin, p plan) (SetupEvent, error) {
 	}
 	if v.config == nil {
 		return SetupEvent{}, errors.New("the server has no configuration")
+	}
+	if l.Domain != "" && v.domain() != l.Domain {
+		return SetupEvent{}, errors.New("the server did not take the domain")
 	}
 	tok, err := v.existingToken(s.ip)
 	if err != nil {
@@ -580,6 +626,13 @@ func verify(ctx context.Context, l ServerLogin, p plan) (SetupEvent, error) {
 	for _, ty := range slices.Sorted(maps.Keys(t.Endpoints)) {
 		if _, ok := open[ty]; !ok {
 			ev.Closed = append(ev.Closed, strconv.Itoa(t.Endpoints[ty]))
+		}
+	}
+	// The change is final by now: a certificate that takes longer must not undo it.
+	if port := t.Endpoints["tls"]; l.Domain != "" && port != 0 {
+		ev.Cert = CertPending
+		if _, ok := open["tls"]; ok {
+			ev.Cert = awaitCertificate(whole, s.ip, port, l.Domain, 60*time.Second)
 		}
 	}
 	return ev, nil

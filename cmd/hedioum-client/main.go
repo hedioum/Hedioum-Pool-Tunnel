@@ -27,9 +27,10 @@ const usage = `Hedioum desktop client
                                          an old 32-character token also needs --host ADDRESS
   hedioum-client server-check            log in to a Linux server and show what setup would do;
                                          the login is JSON on stdin: host, port, user, password,
-                                         use_key, key_file, host_key
+                                         use_key, key_file, host_key, domain
   hedioum-client server-setup            turn that server into a foreign node, print its token
   hedioum-client up | down               connect or disconnect
+  hedioum-client probe                   test every port of the server while connected
   hedioum-client use ID | remove ID      choose or delete a saved server
   hedioum-client settings [JSON]         show or change the settings
   hedioum-client diag                    print a report to send for support
@@ -106,7 +107,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		fmt.Print(resp.Text, resp.Error)
 		return nil
-	case "status", "up", "down":
+	case "status", "up", "down", "probe":
 		return call(client.Request{Cmd: cmd}, *asJSON)
 	case "use", "remove":
 		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)

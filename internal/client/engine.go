@@ -110,6 +110,8 @@ type EngineConfig struct {
 	StateDir string   `json:"state_dir"`
 	IranList string   `json:"iran_list,omitempty"` // updated list; empty = the embedded one
 	Server   string   `json:"server,omitempty"`    // known address; under the lock a name cannot be looked up
+
+	Probe <-chan struct{} `json:"-"` // each receive starts a test of all ports
 }
 
 // Event is the engine's report to whoever runs it.
@@ -122,6 +124,11 @@ type Event struct {
 	Pipes  int    `json:"pipes"`
 	Rx     uint64 `json:"rx"`
 	Tx     uint64 `json:"tx"`
+	// Packets the applications received and sent; system mode only.
+	RxPackets uint64               `json:"rx_packets,omitempty"`
+	TxPackets uint64               `json:"tx_packets,omitempty"`
+	Ports     []ingress.PortStatus `json:"ports,omitempty"`
+	Probing   bool                 `json:"probing,omitempty"` // a test of all ports is running
 }
 
 const (
@@ -141,6 +148,7 @@ type engine struct {
 	dns      *Resolver
 	network  Network
 	tunName  string
+	packets  func() (rx, tx uint64) // nil without a TUN
 	last     Event
 }
 
@@ -228,6 +236,10 @@ func (e *engine) run(ctx context.Context) (err error) {
 func (e *engine) set(ev Event) {
 	if e.hub != nil {
 		ev.Pipes = e.hub.Stats().ActiveConns
+		ev.Ports, ev.Probing = e.hub.Ports()
+	}
+	if e.packets != nil {
+		ev.RxPackets, ev.TxPackets = e.packets()
 	}
 	ev.Rx, ev.Tx = e.physical.Traffic()
 	e.last = ev
@@ -308,6 +320,10 @@ func (e *engine) startTUN() (func(), error) {
 		tnl.Close()
 		go st.Close()
 	}
+	e.packets = func() (rx, tx uint64) {
+		ip := st.Stats().IP // the stack's "received" is what applications sent
+		return ip.PacketsSent.Value(), ip.PacketsReceived.Value()
+	}
 	e.tunName = dev.Name()
 	if err := e.conf.EnableTunnel(e.tunName); err != nil {
 		closeAll()
@@ -343,6 +359,8 @@ func (e *engine) supervise(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-status.C:
+		case <-e.cfg.Probe:
+			go e.hub.Probe()
 		case <-routes:
 			check = true
 		case <-health.C:

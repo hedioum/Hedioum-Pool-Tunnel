@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -44,12 +45,15 @@ type Response struct {
 // Status is everything the app shows. It never contains a token.
 type Status struct {
 	Event
-	Version  string       `json:"version"`
-	Locked   bool         `json:"locked"`          // the kill switch holds the network
-	Since    int64        `json:"since,omitempty"` // unix seconds of the current connection
-	Active   string       `json:"active"`
-	Servers  []ServerInfo `json:"servers"`
-	Settings Settings     `json:"settings"`
+	Version string `json:"version"`
+	Locked  bool   `json:"locked"` // the kill switch holds the network
+	// Since the user connected: how often the tunnel came back, and when it last broke.
+	Reconnects int          `json:"reconnects"`
+	LastDrop   int64        `json:"last_drop,omitempty"` // unix seconds
+	Since      int64        `json:"since,omitempty"`     // unix seconds of the current connection
+	Active     string       `json:"active"`
+	Servers    []ServerInfo `json:"servers"`
+	Settings   Settings     `json:"settings"`
 }
 
 // ServerInfo is a server without its secret.
@@ -70,6 +74,10 @@ type Helper struct {
 	store  *Store
 	event  Event
 	since  time.Time
+	drops  int       // times the tunnel came back since then
+	broke  time.Time // when it last went down
+	broken bool
+	probe  func()             // asks the running engine to test every port
 	stop   context.CancelFunc // ends the current supervision; nil when down
 	done   chan struct{}      // closed when that supervision has cleaned up
 	opLock sync.Mutex         // serialises up/down/settings
@@ -198,6 +206,14 @@ func (h *Helper) handle(req Request) Response {
 	case "repair":
 		h.down()
 		err = errors.Join(h.conf.Repair(), h.lock.Open())
+	case "probe":
+		h.mu.Lock()
+		if h.probe == nil {
+			err = errors.New("not connected")
+		} else {
+			h.probe()
+		}
+		h.mu.Unlock()
 	case "diag":
 		text = h.diagnostics()
 	default:
@@ -300,6 +316,7 @@ func (h *Helper) start() error {
 	done := make(chan struct{})
 	h.stop, h.done = cancel, done
 	h.event, h.since = Event{State: StateConnecting}, time.Time{}
+	h.drops, h.broke, h.broken = 0, time.Time{}, false
 	go h.supervise(ctx, srv.ID, cfg, done)
 	return nil
 }
@@ -389,6 +406,14 @@ func (h *Helper) publish(ev Event) {
 			ev.State = StateReconnecting
 		}
 	}
+	switch {
+	case h.since.IsZero():
+	case ev.State != StateConnected && !h.broken:
+		h.broken, h.broke = true, time.Now()
+	case ev.State == StateConnected && h.broken:
+		h.broken = false
+		h.drops++
+	}
 	h.event = ev
 }
 
@@ -397,6 +422,10 @@ func (h *Helper) status() Status {
 	defer h.mu.Unlock()
 	_, locked := h.lock.State()
 	st := Status{Event: h.event, Locked: locked, Version: Version, Active: h.store.Active, Settings: h.store.Settings, Servers: []ServerInfo{}}
+	st.Reconnects = h.drops
+	if !h.broke.IsZero() {
+		st.LastDrop = h.broke.Unix()
+	}
 	if !h.since.IsZero() {
 		st.Since = h.since.Unix()
 	}
@@ -430,6 +459,9 @@ func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Eve
 		return err
 	}
 	cmd.Stderr = os.Stderr
+	if os.Geteuid() == 0 {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0, Gid: engineGroup}}
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -448,9 +480,18 @@ func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Eve
 			_ = cmd.Process.Kill()
 		}
 	}()
-	if err := json.NewEncoder(stdin).Encode(cfg); err != nil {
+	in := json.NewEncoder(stdin)
+	if err := in.Encode(cfg); err != nil {
 		_ = cmd.Process.Kill()
 	}
+	h.mu.Lock()
+	h.probe = func() { _ = in.Encode("probe") } // called with h.mu held
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		h.probe = nil
+		h.mu.Unlock()
+	}()
 	var last error
 	sc := bufio.NewScanner(stdout)
 	for sc.Scan() {
@@ -482,8 +523,16 @@ func EngineMain(in io.Reader, out io.Writer) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	probe := make(chan struct{}, 1)
+	cfg.Probe = probe
 	go func() {
-		_, _ = io.Copy(io.Discard, in) // returns when the helper closes its end or dies
+		// Ends when the helper closes its end or dies. The only message is "probe".
+		for msg := ""; dec.Decode(&msg) == nil; {
+			select {
+			case probe <- struct{}{}:
+			default:
+			}
+		}
 		cancel()
 	}()
 	enc := json.NewEncoder(out)

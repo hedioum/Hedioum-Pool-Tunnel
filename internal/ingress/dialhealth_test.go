@@ -40,8 +40,8 @@ func TestAttemptOrderCapAndPrimary(t *testing.T) {
 // port never stalls the connect-race ahead of a working one.
 func TestCooledPortIsDeprioritized(t *testing.T) {
 	d := threeEndpointDialer()
-	d.recordFailure("1.2.3.4:2200") // block ssh
-	d.recordFailure("1.2.3.4:2200")
+	d.recordFailure("1.2.3.4:2200", errHandshake) // block ssh
+	d.recordFailure("1.2.3.4:2200", errHandshake)
 
 	order := d.attemptOrder()
 	posTLS, posPG, posSSH := -1, -1, -1
@@ -83,11 +83,11 @@ func TestCooldownAndRecovery(t *testing.T) {
 	d := threeEndpointDialer()
 	tgt := "1.2.3.4:2200"
 
-	d.recordFailure(tgt) // 1 fail — not yet cooled
+	d.recordFailure(tgt, errHandshake) // 1 fail — not yet cooled
 	if d.health[tgt].cooldownUntil.After(time.Now()) {
 		t.Fatal("one failure should not cool down yet")
 	}
-	d.recordFailure(tgt) // 2 fails — cooled
+	d.recordFailure(tgt, errHandshake) // 2 fails — cooled
 	if !d.health[tgt].cooldownUntil.After(time.Now()) {
 		t.Fatal("threshold failures should cool the endpoint down")
 	}
@@ -102,8 +102,8 @@ func TestCooldownAndRecovery(t *testing.T) {
 func TestAllCooledStillTried(t *testing.T) {
 	d := threeEndpointDialer()
 	for _, tgt := range []string{"1.2.3.4:2200", "1.2.3.4:443", "1.2.3.4:5432"} {
-		d.recordFailure(tgt)
-		d.recordFailure(tgt)
+		d.recordFailure(tgt, errHandshake)
+		d.recordFailure(tgt, errHandshake)
 	}
 	if got := d.attemptOrder(); len(got) == 0 {
 		t.Fatal("attemptOrder must still return candidates when all are cooled down")

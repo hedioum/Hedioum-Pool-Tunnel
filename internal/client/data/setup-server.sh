@@ -46,8 +46,28 @@ UNDO_END
 	systemctl is-active hedioum.service || { journalctl -u hedioum.service -n 15 --no-pager; exit 1; }
 }
 
+# Replaces the configuration of a running server by CONFIG, with the same way back. The
+# restart waits until this session is over: it may run through the program itself.
+domain() {
+	F=/etc/hedioum/hedioum.json
+	rm -rf "$UNDO"
+	mkdir -m 700 "$UNDO" && cp -p "$F" "$UNDO/hedioum.json" || exit 1
+	cat >"$UNDO/undo.sh" <<'UNDO_END'
+cp -p /run/hedioum-undo/hedioum.json /etc/hedioum/hedioum.json || exit 1
+systemctl restart hedioum.service
+rm -rf /run/hedioum-undo
+UNDO_END
+	systemctl stop hedioum-undo.timer hedioum-undo.service 2>/dev/null
+	systemctl reset-failed hedioum-undo.service 2>/dev/null
+	systemd-run --unit=hedioum-undo --on-active=180 --timer-property=AccuracySec=1s /bin/sh "$UNDO/undo.sh" </dev/null || exit 1
+	(umask 077; echo "$CONFIG" | base64 -d >"$F.new") && chown --reference="$F" "$F.new" && mv "$F.new" "$F" || exit 1
+	systemctl reset-failed hedioum-restart.service 2>/dev/null
+	systemd-run --unit=hedioum-restart --on-active=2 --timer-property=AccuracySec=1s /bin/sh -c "systemctl restart hedioum.service && touch $UNDO/restarted" </dev/null || exit 1
+}
+
 # Keeps the change. Fails when the timer was faster.
 confirm() {
+	[ ! -e "$UNDO/hedioum.json" ] || [ -e "$UNDO/restarted" ] || { echo "the service did not restart"; exit 1; }
 	systemctl stop hedioum-undo.timer
 	[ -e "$UNDO/undo.sh" ] && ! systemctl is-active -q hedioum-undo.service || { echo "already undone"; exit 1; }
 	rm -rf "$UNDO"

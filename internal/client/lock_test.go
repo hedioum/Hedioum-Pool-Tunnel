@@ -47,13 +47,13 @@ func TestLock(t *testing.T) {
 	if err := l.Close("a", "203.0.113.1", false); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f.pfRules, "to 203.0.113.1 ") || strings.Contains(f.pfRules, "user root") {
+	if !strings.Contains(f.pfRules, "to 203.0.113.1 ") || strings.Contains(f.pfRules, "group 61953") {
 		t.Error(f.pfRules)
 	}
 	if err := l.Close("b", "203.0.113.2", true); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(f.pfRules, "203.0.113.1 ") || !strings.Contains(f.pfRules, "user root") {
+	if strings.Contains(f.pfRules, "203.0.113.1 ") || !strings.Contains(f.pfRules, "group 61953") {
 		t.Error(f.pfRules)
 	}
 	f.pfRules, f.pfToken = "", "" // a reboot
@@ -135,5 +135,53 @@ func TestHelperHoldsTheLock(t *testing.T) {
 	<-done
 	if _, err := os.Stat(h.lock.file); !os.IsNotExist(err) {
 		t.Error("lock file left", err)
+	}
+}
+
+// Settings saved by a version without the kill switch get it switched on.
+func TestUpgradeTurnsTheLockOn(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"owner_uid":501,"active":"","servers":[],"settings":{"mode":"system","bypass_iran":true,"direct":[],"block_quic":false,"auto_connect":false,"socks_port":10808,"max_pipes":12}}`
+	if err := os.WriteFile(dir+"/state.json", []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenStore(dir)
+	if err != nil || !s.Settings.KillSwitch || !s.Settings.BypassIran || s.Settings.MaxPipes != 12 {
+		t.Errorf("%+v %v", s, err)
+	}
+}
+
+// An orderly stop (shutdown, update, removal) must not leave the network blocked.
+func TestOrderlyStopOpensTheLock(t *testing.T) {
+	h, f := newTestHelper(t)
+	h.handle(Request{Cmd: "add", Token: testToken("203.0.113.1")})
+	h.spawn = func(ctx context.Context, _ EngineConfig, emit func(Event)) error {
+		emit(Event{State: StateConnected, Server: "203.0.113.1"})
+		<-ctx.Done()
+		return nil
+	}
+	ln, err := Listen(t.TempDir() + "/s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- h.Run(ctx, ln) }()
+	h.handle(Request{Cmd: "up"})
+	waitState(t, h, StateConnected)
+	cancel()
+	<-done
+	if _, held := h.lock.State(); held || f.pfRules != "" {
+		t.Error("still locked after an orderly stop")
+	}
+}
+
+func TestReconnectsAreCounted(t *testing.T) {
+	h, _ := newTestHelper(t)
+	for _, s := range []string{StateConnecting, StateConnected, StateConnected, StateReconnecting, StateReconnecting, StateConnected, StateConnecting, StateConnected} {
+		h.publish(Event{State: s})
+	}
+	if st := h.status(); st.Reconnects != 2 || st.LastDrop == 0 {
+		t.Errorf("%+v", st)
 	}
 }

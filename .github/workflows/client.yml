@@ -63,7 +63,7 @@ jobs:
       - name: Install from the disk image
         run: ./scripts/macos-dmg.sh out/*.dmg
       - name: Full-system test
-        timeout-minutes: 13
+        timeout-minutes: 20
         run: ./scripts/macos-e2e.sh /Applications/Hedioum.app/Contents/MacOS/hedioum-client out/hedioum-tunnel
       - name: Server setup pages
         timeout-minutes: 4
