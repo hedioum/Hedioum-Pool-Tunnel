@@ -1,12 +1,12 @@
 name: Linux client
 
-# Runs the client's service for real, in containers of the systems it supports.
+# Builds the packages on the oldest supported system and runs them for real in containers.
 
 on:
   push:
     branches: ['feature/linux-client']
   pull_request:
-    paths: ['cmd/hedioum-client/**', 'internal/**', 'scripts/linux-e2e.sh', 'go.mod', '.github/workflows/linux.yml']
+    paths: ['cmd/hedioum-client/**', 'internal/**', 'apps/mobile/lib/**', 'apps/mobile/linux/**', 'packaging/linux/**', 'scripts/*linux*', 'go.mod', '.github/workflows/linux.yml']
   workflow_dispatch:
 
 permissions:
@@ -17,47 +17,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  system:
+  packages:
     strategy:
-      fail-fast: false
       matrix:
-        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:13', 'fedora:latest']
-    runs-on: ubuntu-24.04
+        include:
+          - {arch: amd64, os: ubuntu-22.04}
+          - {arch: arm64, os: ubuntu-22.04-arm}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      - run: |
-          go test ./internal/client ./cmd/hedioum-client
-          CGO_ENABLED=0 go build -o /tmp/hedioum-client ./cmd/hedioum-client
-          CGO_ENABLED=0 go build -o /tmp/hedioum-tunnel ./cmd/hedioum
-      - run: ./scripts/linux-e2e.sh ${{ matrix.image }} /tmp/hedioum-client /tmp/hedioum-tunnel
-
-  window:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v5
       - name: Flutter
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev
+          sudo apt-get update -q
+          sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev xvfb at-spi2-core dbus metacity xdotool imagemagick fonts-noto-color-emoji libgl1-mesa-dri libegl1
           git clone -q --depth 1 -b 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - run: go test ./internal/client ./cmd/hedioum-client
       - working-directory: apps/mobile
         run: |
           flutter pub get --enforce-lockfile
           flutter analyze
           flutter test
-          flutter build linux --release
-      - uses: actions/setup-go@v6
-        with: {go-version-file: go.mod}
+      - run: GOTOOLCHAIN=auto ./scripts/build-linux.sh
       - name: Open the window
         timeout-minutes: 5
         run: |
-          sudo apt-get install -qy xvfb at-spi2-core dbus metacity xdotool imagemagick fonts-noto-color-emoji libgl1-mesa-dri libegl1
-          CGO_ENABLED=0 go build -o /tmp/hedioum-client ./cmd/hedioum-client
-          dbus-run-session -- ./scripts/linux-window.sh apps/mobile/build/linux/x64/release/bundle /tmp/hedioum-client shots
+          mkdir /tmp/p && tar -C /tmp/p --strip-components=1 -xzf out/*.tar.gz
+          dbus-run-session -- ./scripts/linux-window.sh /tmp/p/usr/lib/hedioum-app /tmp/p/usr/bin/hedioum-client shots
+      - uses: actions/upload-artifact@v5
+        with:
+          name: hedioum-linux-${{ matrix.arch }}
+          path: out/hedioum-client-*
       - uses: actions/upload-artifact@v5
         if: always()
-        with: {name: linux-window, path: shots}
+        with: {name: 'window-${{ matrix.arch }}', path: shots}
+
+  system:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:latest', 'archlinux:latest']
+        arch: [amd64]
+        include:
+          - {arch: arm64, image: 'ubuntu:24.04'}
+          - {arch: arm64, image: 'fedora:latest'}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - uses: actions/download-artifact@v6
+        with: {name: 'hedioum-linux-${{ matrix.arch }}', path: packages}
+      - run: CGO_ENABLED=0 go build -o /tmp/hedioum-tunnel ./cmd/hedioum
+      - run: ./scripts/linux-e2e.sh ${{ matrix.image }} packages /tmp/hedioum-tunnel shots
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: {name: 'shots-${{ matrix.arch }}-${{ strategy.job-index }}', path: shots}
