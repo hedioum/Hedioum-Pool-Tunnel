@@ -71,7 +71,8 @@ check "a shared server is locked" sh -c "! echo '$(shared share)' | '$CLIENT' ad
 check "its code opens it" sh -c "'$CLIENT' remove '$ID' && echo '$(shared share)' | '$CLIENT' add --code '$(shared passcode)' && '$CLIENT' status | grep ' ci\$'"
 check "the plain form is a token" sh -c "'$CLIENT' share --plain $(field active) | python3 -c \"import base64,sys; print(base64.urlsafe_b64decode(sys.stdin.read().strip()+'=='))\" | grep $KEY"
 cp "$CLIENT" /tmp/hc; chmod 755 /tmp/hc # the home folder is closed to others
-check "another user gets no token" sh -c "sudo perl -e '\$<=\$>=70; exec @ARGV' /tmp/hc share --plain $(field active) 2>&1 | grep 'not allowed'"
+sudo perl -MPOSIX -e 'setgid(70); setuid(70); die "still root" if $< != 70 || $> != 70; exec @ARGV or die' /tmp/hc share --plain "$(field active)" >"$WORK/other.txt" 2>&1
+check "another user gets no token" sh -c "cat '$WORK/other.txt'; grep -q 'not allowed' '$WORK/other.txt'"
 T0=$(date +%s)
 check "up" "$CLIENT" up
 check "connected" wait_state connected 60
