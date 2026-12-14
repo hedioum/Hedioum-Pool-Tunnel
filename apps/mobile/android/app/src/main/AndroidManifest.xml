@@ -59,6 +59,15 @@
                 android:value="true" />
         </service>
 
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false"
+            android:process=":vpn">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".TunnelTile"
             android:exported="true"

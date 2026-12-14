@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -96,7 +97,7 @@ func NewPhoneApp(dir string, key []byte, phone *Phone) (*PhoneApp, error) {
 	last := ""
 	h.notify = func(s Status) {
 		// The counters change every second; nobody redraws a notification for them.
-		if now := s.State + s.Code + s.Active + s.ExitIP; now != last {
+		if now := fmt.Sprint(s.State, s.Code, s.Active, s.ExitIP, s.Locked); now != last {
 			last = now
 			phone.show(s)
 		}

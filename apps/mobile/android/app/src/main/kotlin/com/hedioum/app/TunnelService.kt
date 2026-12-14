@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -22,6 +23,7 @@ import android.os.Parcel
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
+import java.io.File
 import kotlin.concurrent.thread
 
 /**
@@ -181,6 +183,7 @@ class TunnelService : VpnService() {
 
     private fun enterForeground() {
         foreground = true
+        wanted(this).createNewFile()
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTE, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
         } else {
@@ -190,6 +193,7 @@ class TunnelService : VpnService() {
 
     private fun leave() {
         foreground = false
+        wanted(this).delete()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -219,7 +223,10 @@ class TunnelService : VpnService() {
 
         /** As last reported by the library. */
         private var state = JSONObject()
-        val on get() = state.optString("state").let { it != "" && it != "disconnected" && it != "error" }
+        val on get() = state.optBoolean("locked") || state.optString("state").let { it != "" && it != "disconnected" && it != "error" }
+
+        /** Exists while the user wants the tunnel, so an update of the app can bring it back. */
+        fun wanted(context: Context): File = context.noBackupFilesDir.resolve("wanted")
 
         fun stateText() = when (state.optString("state")) {
             "connected" -> R.string.connected
