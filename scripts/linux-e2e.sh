@@ -147,7 +147,7 @@ on 'ip rule; ip route show table 26691; resolvectl status 2>/dev/null | head -20
 check "public addresses route into the tunnel" on 'ip route get 1.1.1.1 | grep "dev hdmclient0"'
 check "the local network stays direct" on 'ip route get 10.71.1.1 | grep "dev eth0" && ping -c 1 -W 2 10.71.1.1'
 check "UDP works" on 'dig +time=5 +tries=2 -p 443 +short A example.com @208.67.222.222 | grep -E "^[0-9]"'
-check "IPv6 is refused at once" on "! timeout 2 curl -6 -sS -m 5 -o /dev/null http://[$IP6]:8080/; ! ip -6 route get 2606:4700:4700::1111"
+check "IPv6 is refused at once" on "! timeout 2 curl -6 -sS -m 5 -o /dev/null http://[$IP6]:8080/ && ! ip -6 route get 2606:4700:4700::1111"
 check "the lock is on" [ "$(field locked)" = True ]
 on 'hedioum-client ping' >/dev/null; sleep 4; echo "      exit known: $([ -n "$(field exit_ip)" ] && echo yes || echo no), ping $(field ping)"
 speed with
@@ -202,7 +202,7 @@ on 'ip netns del guest; nft delete table ip guest; echo 0 >/proc/sys/net/ipv4/ip
 
 check "down" on 'hedioum-client down'
 check "down opens the network" web
-check "down leaves nothing" on '! nft list tables | grep hedioum; ! ip rule | grep "^900"; ! ip link show hdmclient0'
+check "down leaves nothing" on '! nft list tables | grep hedioum && ! ip rule | grep "^900" && ! ip link show hdmclient0'
 
 session "only IPv6" "nameserver fd71:1::1\n"
 on 'hedioum-client down' >/dev/null
@@ -246,7 +246,7 @@ on 'systemctl unmask --runtime hedioum-client; systemctl start hedioum-client' 2
 on 'hedioum-client up' >/dev/null; check "connected" wait_state connected 60
 check "removal" remove
 check "web works" web
-check "no service, no rules" on '! systemctl is-active hedioum-client; ! pgrep -f "hedioum-client (helper|engine)"; ! ip rule | grep "^900"; ! { command -v nft >/dev/null && nft list tables | grep hedioum; }'
+check "no service, no rules" on '! systemctl is-active hedioum-client && ! pgrep -f "hedioum-client (helper|engine)" && ! ip rule | grep "^900" && ! { command -v nft >/dev/null && nft list tables | grep hedioum; }'
 check "purge" purge
 check "nothing left" on '! ls -d /var/lib/hedioum-client /var/log/hedioum-client /usr/lib/hedioum-app /usr/bin/hedioum-client /run/hedioum-client.sock /usr/share/applications/com.hedioum.app.desktop 2>/dev/null | grep .'
 
