@@ -147,6 +147,7 @@ echo "== failures =="
 sudo pkill -9 -f 'hedioum-client engine'
 check "engine killed: back within 20 s" sh -c "sleep 2; for i in \$(seq 18); do curl -fsS -m 3 -o /dev/null https://www.apple.com/library/test/success.html && exit 0; sleep 1; done; exit 1"
 check "engine killed: reconnected" wait_state connected 60
+check "the drop was counted" test "$(field reconnects)" -ge 1
 ENG=$(pgrep -f 'hedioum-client engine')
 for n in 1 2 3; do
 	sudo kill -STOP $ENG; sleep 24; sudo kill -CONT $ENG; sleep 6
@@ -173,7 +174,6 @@ check "restarted service still holds the lock" locked
 server_up
 check "server back: reconnects by itself" wait_state connected 60
 check "server back: web works" web
-check "the drop was counted" test "$(field reconnects)" -ge 1
 check "down" "$CLIENT" down
 check "down opens the network" around
 check "down leaves no rules" sh -c "! sudo pfctl -a com.apple/hedioum -s rules 2>/dev/null | grep ."
