@@ -61,7 +61,8 @@ func (e *CodedError) Unwrap() error { return e.Err }
 
 func coded(code string, err error) error { return &CodedError{code, err} }
 
-func errorCode(err error) string {
+// ErrorCode is the stable code of err, for the app to translate.
+func ErrorCode(err error) string {
 	var c *CodedError
 	if errors.As(err, &c) {
 		return c.Code
@@ -132,6 +133,9 @@ type Event struct {
 	TxPackets uint64               `json:"tx_packets,omitempty"`
 	Ports     []ingress.PortStatus `json:"ports,omitempty"`
 	Probing   bool                 `json:"probing,omitempty"` // a test of all ports is running
+	// Cert tells whether the server's certificate is valid for its domain: "valid",
+	// "invalid", or "" while unknown or without a domain.
+	Cert string `json:"cert,omitempty"`
 }
 
 const (
@@ -262,6 +266,7 @@ func (e *engine) set(ev Event) {
 	if e.hub != nil {
 		ev.Pipes = e.hub.Stats().ActiveConns
 		ev.Ports, ev.Probing = e.hub.Ports()
+		ev.Cert = e.hub.Cert()
 	}
 	if e.packets != nil {
 		ev.RxPackets, ev.TxPackets = e.packets()
@@ -477,10 +482,10 @@ func (e *engine) reconnect(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if errorCode(err) == CodeOtherVPN || !e.cfg.Settings.KillSwitch {
+		if ErrorCode(err) == CodeOtherVPN || !e.cfg.Settings.KillSwitch {
 			return err
 		}
-		e.set(Event{State: StateReconnecting, Code: errorCode(err), Error: err.Error()})
+		e.set(Event{State: StateReconnecting, Code: ErrorCode(err), Error: err.Error()})
 		select {
 		case <-time.After(2 * time.Second):
 		case <-ctx.Done():

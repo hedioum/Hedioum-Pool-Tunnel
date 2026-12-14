@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Page: String { case main, add, server, settings }
+enum Page: String { case main, add, server, settings, share }
 
 private struct HeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
@@ -41,6 +41,7 @@ struct Panel: View {
             case .main: MainPage(model: model, t: t, page: $page)
             case .add: AddPage(model: model, t: t, page: $page)
             case .server: ServerPage(model: model, t: t, page: $page)
+            case .share: SharePage(model: model, t: t, page: $page)
             case .settings: SettingsPage(model: model, t: t, page: $page, language: $language)
             }
         }
@@ -187,6 +188,7 @@ struct MainPage: View {
                 }
                 VStack(spacing: 6) {
                     row(t("Exit address", "آی‌پی خروجی"), model.status.exitIp ?? "—")
+                    if let d = model.status.servers.first(where: { $0.id == model.status.active })?.domain { domain(d) }
                     row(t("Speed", "سرعت"), "↓ \(bytes(model.down))/s   ↑ \(bytes(model.up))/s")
                     row(t("Traffic", "مصرف"), "↓ \(bytes(Double(model.status.rx)))   ↑ \(bytes(Double(model.status.tx)))")
                     row(t("Connections", "اتصال‌ها"), "\(model.status.pipes)")
@@ -204,6 +206,8 @@ struct MainPage: View {
                     ForEach(model.status.servers) { Text($0.name).tag($0.id) }
                 }
                 Button { page = .add } label: { Image(systemName: "plus") }.accessibilityLabel(t("Add server", "افزودن سرور"))
+                Button { page = .share } label: { Image(systemName: "square.and.arrow.up") }
+                    .accessibilityLabel(t("Share this server", "اشتراک این سرور")).help(t("Share this server", "اشتراک این سرور"))
             }
             .disabled(model.busy)
 
@@ -211,6 +215,22 @@ struct MainPage: View {
                  ? t("All apps on this Mac", "همه‌ی برنامه‌های مک")
                  : t("Browsers and apps that use the system proxy", "مرورگرها و برنامه‌هایی که پروکسی سیستم را می‌خوانند"))
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func domain(_ name: String) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            HStack(spacing: 5) {
+                Text(t("Domain", "دامنه")).foregroundStyle(.secondary)
+                Spacer()
+                if model.status.cert == "valid" {
+                    Image(systemName: "lock.fill").foregroundStyle(.green).accessibilityLabel(t("Valid certificate", "گواهی معتبر"))
+                }
+                Text(name).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            }
+            if model.status.cert == "invalid" {
+                Text(t("No valid certificate yet", "هنوز گواهی معتبر ندارد")).font(.caption).foregroundStyle(.orange)
+            }
         }
     }
 
@@ -238,7 +258,7 @@ struct MainPage: View {
         .buttonStyle(.plain).font(.callout.weight(.medium))
         if details {
             VStack(spacing: 6) {
-                row(t("Reconnected", "اتصال دوباره"), t("\(model.status.reconnects ?? 0) times", "\(model.status.reconnects ?? 0) بار"))
+                row(t("Reconnected", "اتصال دوباره"), t(model.status.reconnects == 1 ? "once" : "\(model.status.reconnects ?? 0) times", "\(model.status.reconnects ?? 0) بار"))
                 if let d = model.status.lastDrop { row(t("Last drop", "آخرین قطعی"), clock(d)) }
                 if let rx = model.status.rxPackets, let tx = model.status.txPackets {
                     row(t("Packets", "پکت‌ها"), "↓ \(rx.formatted())   ↑ \(tx.formatted())")
@@ -293,6 +313,11 @@ struct AddPage: View {
     @State private var name = ""
     @State private var token = ""
     @State private var host = ""
+    @State private var code = ""
+    @State private var wrongCode = false
+
+    // A server shared from another device starts with a version byte; tokens start with "ey".
+    private var shared: Bool { let k = token.trimmingCharacters(in: .whitespacesAndNewlines); return k.hasPrefix("A") && k.count > 60 }
 
     // A key from before v0.9: it does not say where the server is.
     private var old: Bool {
@@ -304,33 +329,117 @@ struct AddPage: View {
         VStack(alignment: .leading, spacing: 10) {
             Header(title: t("Add server", "افزودن سرور"), page: $page)
             TextField(t("Name (optional)", "نام (اختیاری)"), text: $name).textFieldStyle(.roundedBorder)
-            Text(t("Pairing token", "توکن اتصال")).font(.callout)
+            Text(t("Token, or the text shared from another device", "توکن، یا متنی که از دستگاه دیگر گرفته‌اید")).font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
             TextEditor(text: $token)
                 .font(.system(.caption, design: .monospaced))
                 .environment(\.layoutDirection, .leftToRight)
                 .frame(height: 90)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.4)))
+            if shared {
+                TextField(t("Code", "کد"), text: $code).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                    .environment(\.layoutDirection, .leftToRight)
+                    .onChange(of: code) { _ in wrongCode = false }
+            }
             if old {
                 Text(t("This is an old token. Enter the server's address too.", "این توکن قدیمی است. آدرس سرور را هم وارد کنید."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 TextField(t("Server address", "آدرس سرور"), text: $host).textFieldStyle(.roundedBorder)
             }
-            if let m = model.message { Notice(text: m) }
+            if wrongCode {
+                Notice(text: t("The code does not open this text. Check both.", "این کد، این متن را باز نمی‌کند. هر دو را بررسی کنید."))
+            } else if let m = model.message { Notice(text: m) }
             if model.busy && old { ProgressView(t("Looking for the server's ports…", "پیدا کردن پورت‌های سرور…")).controlSize(.small) }
             HStack {
-                Button(t("Paste", "چسباندن")) { token = NSPasteboard.general.string(forType: .string) ?? token }
+                Button(t("Paste", "چسباندن")) { token = pasted() ?? token }
+                    .help(t("Also reads a copied picture of a QR code", "عکس کپی‌شده‌ی QR را هم می‌خواند"))
                 Spacer()
                 Button(t("Save", "ذخیره")) {
-                    Task { if await model.send(["add", "--name", name] + (old ? ["--host", host] : []), input: token) { page = .main } }
+                    Task {
+                        let r = await model.ask(["add", "--name", name] + (old ? ["--host", host] : []) + (shared ? ["--code", code] : []), input: token)
+                        wrongCode = r?.code == "bad_code"
+                        if r?.ok == true { page = .main }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(model.busy || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (old && host.isEmpty))
+                .disabled(model.busy || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (old && host.isEmpty) || (shared && code.isEmpty))
             }
-            Divider()
-            Button(t("No server yet? Set one up", "هنوز سرور ندارید؟ بسازید")) { page = .server }.buttonStyle(.link)
+            Group {
+                Divider()
+                Button(t("No server yet? Set one up", "هنوز سرور ندارید؟ بسازید")) { page = .server }.buttonStyle(.link)
+            }
         }
         .onAppear { model.message = nil }
+    }
+}
+
+/// Hands the active server to another device.
+struct SharePage: View {
+    @ObservedObject var model: Model
+    let t: T
+    @Binding var page: Page
+    @State private var locked = true
+    @State private var text = ""
+    @State private var code = ""
+    @State private var copied = ""
+
+    private var server: Server? { model.status.servers.first { $0.id == model.status.active } }
+
+    private func note(_ s: String) -> some View {
+        Text(s).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func load() async {
+        text = ""
+        code = ""
+        copied = ""
+        guard let id = server?.id else { return }
+        let want = locked
+        let r = await model.ask(["share"] + (want ? [] : ["--plain"]) + [id])
+        guard want == locked else { return }
+        text = r?.share ?? ""
+        code = r?.passcode ?? ""
+    }
+
+    private func copyButton(_ title: String, _ value: String) -> some View {
+        Button {
+            copy(value)
+            copied = value
+        } label: {
+            Label(copied == value ? t("Copied", "کپی شد") : title, systemImage: copied == value ? "checkmark" : "doc.on.doc").frame(maxWidth: .infinity)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Header(title: t("Share \(server?.name ?? "")", "اشتراک \(server?.name ?? "")"), page: $page)
+            note(t("On the other device choose “I have a Hedioum server” and paste this text.", "در دستگاه دیگر «سرور هدیوم دارم» را بزنید و این متن را بچسبانید."))
+            if !text.isEmpty {
+                if let q = QR.image(text) {
+                    Image(decorative: q, scale: 1).interpolation(.none).resizable().scaledToFit().frame(width: 190, height: 190)
+                        .clipShape(RoundedRectangle(cornerRadius: 6)).frame(maxWidth: .infinity)
+                        .accessibilityElement().accessibilityLabel("QR")
+                }
+                copyButton(t("Copy the text", "کپی متن"), text).controlSize(.large)
+                if !code.isEmpty {
+                    Text(code).font(.system(.title3, design: .monospaced).weight(.semibold)).textSelection(.enabled)
+                        .environment(\.layoutDirection, .leftToRight).frame(maxWidth: .infinity)
+                    copyButton(t("Copy the code", "کپی کد"), code)
+                    note(t("The text opens only with this code. Send the code another way, for example by phone.", "متن فقط با این کد باز می‌شود. کد را از راه دیگری بفرستید، مثلاً تلفنی."))
+                }
+            } else if model.busy {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 190)
+            }
+            Toggle(t("Lock with a code", "قفل با کد"), isOn: $locked)
+            if !locked {
+                Notice(text: t("Anyone who sees this text can use your server.", "هر کس این متن را ببیند می‌تواند از سرور شما استفاده کند."))
+            }
+            if let m = model.message { Notice(text: m) }
+            Text(t("Whoever adds this server keeps access until you change the server's token.", "هر کس این سرور را اضافه کند، تا وقتی توکن سرور را عوض نکنید دسترسی دارد."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .task(id: locked) { await load() }
     }
 }
 
@@ -532,7 +641,10 @@ struct SettingsPage: View {
             Divider()
             ForEach(model.status.servers) { srv in
                 HStack {
-                    Text(srv.name).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(srv.name).lineLimit(1)
+                        if let d = srv.domain { Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                    }
                     Spacer()
                     Button { Task { await model.send(["remove", srv.id]) } } label: { Image(systemName: "trash") }
                         .buttonStyle(.borderless)

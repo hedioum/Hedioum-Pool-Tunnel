@@ -52,7 +52,7 @@ func walk(_ out: String) async {
     model.status = Status(state: "connected", exitIp: "203.0.113.7", place: Place(country: "DE", city: "Frankfurt am Main", network: "Example Hosting GmbH"), pipes: 6, rx: 734_000_000, tx: 81_000_000, rxPackets: 612_345, txPackets: 301_222,
                           ports: ports.map { PortStatus(mimic: $0.0, port: $0.1, state: $0.2, pipes: $0.3, ping: $0.4, reason: $0.5) },
                           reconnects: 2, lastDrop: Int64(Date().timeIntervalSince1970) - 900, locked: true, since: Int64(Date().timeIntervalSince1970) - 4000,
-                          active: "a", servers: [Server(id: "a", name: "My server", address: "203.0.113.7")])
+                          active: "a", servers: [Server(id: "a", name: "My server", address: "203.0.113.7", domain: "panel.example.com")])
     UserDefaults.standard.set(true, forKey: "details")
     window.contentViewController = NSHostingController(rootView: Panel(model: model))
     for lang in ["fa", "en"] {
@@ -65,6 +65,17 @@ func walk(_ out: String) async {
     exit(0)
 }
 
+extension CGImage {
+    /// As a screenshot of it would look.
+    func enlarged(_ n: Int) -> CGImage {
+        let c = CGContext(data: nil, width: width * n, height: height * n, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        c.interpolationQuality = .none
+        c.draw(self, in: CGRect(x: 0, y: 0, width: width * n, height: height * n))
+        return c.makeImage()!
+    }
+}
+
 /// Pictures for the README: each page at double resolution, on its own, with made-up data.
 @MainActor
 func gallery(_ out: String) async {
@@ -75,12 +86,13 @@ func gallery(_ out: String) async {
                  ("smtp", 587, "down", 0, nil, "silent"), ("imaps", 993, "ready", 0, nil, nil), ("cpanel", 2083, "up", 1, 152, nil),
                  ("whm", 2087, "ready", 0, nil, nil), ("webmail", 2096, "ready", 0, nil, nil), ("https-alt", 8443, "up", 2, 147, nil)]
         as [(String, Int, String, Int, Int?, String?)]
-    let servers = [Server(id: "a", name: "My server", address: "203.0.113.7")]
+    let servers = [Server(id: "a", name: "My server", address: "203.0.113.7", domain: "panel.example.com")]
     var connected = Status(state: "connected", exitIp: "203.0.113.7", place: Place(country: "DE", city: "Frankfurt am Main", network: "Example Hosting GmbH"),
                            pipes: 8, rx: 734_000_000, tx: 81_000_000, rxPackets: 612_345, txPackets: 301_222,
                            ports: ports.map { PortStatus(mimic: $0.0, port: $0.1, state: $0.2, pipes: $0.3, ping: $0.4, reason: $0.5) },
                            reconnects: 1, lastDrop: now - 900, locked: true, since: now - 4000, active: "a", servers: servers)
     connected.settings.bypassIran = true
+    connected.cert = "valid"
     model.service = .ready
 
     func picture(_ name: String, _ page: Page, _ lang: String, dark: Bool = false) async {
@@ -107,18 +119,27 @@ func gallery(_ out: String) async {
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/\(name)-\(lang).png"))
         w.close()
     }
+    // A shared server survives the way through its QR code.
+    let r = await Tool.call(["share", "a"])
+    guard let text = r?.share, r?.passcode == "7KQ2-M9XT-4HBN", let code = QR.image(text), QR.read(code.enlarged(6)) == text else { print("FAIL  app: QR code"); exit(1) }
+    print("PASS  app: the QR code reads back as the shared text")
     for lang in ["en", "fa"] {
         model.status = Status()
         await picture("welcome", .main, lang)
         model.form = ServerForm(host: "203.0.113.7", password: "example-password", hasDomain: true, domain: "panel.example.com")
         await picture("server", .server, lang)
         model.status = connected
+        model.down = 6_200_000
+        model.up = 410_000
         UserDefaults.standard.set(false, forKey: "details")
         await picture("connected", .main, lang)
         await picture("connected-dark", .main, lang, dark: true)
         UserDefaults.standard.set(true, forKey: "details")
         await picture("details", .main, lang)
         await picture("settings", .settings, lang)
+        await picture("share", .share, lang)
+        guard model.status.servers == connected.servers else { print("FAIL  app: share changed the servers"); exit(1) }
+        await picture("add", .add, lang)
     }
     print("PASS  app: pictures for the README")
 }

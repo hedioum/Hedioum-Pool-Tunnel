@@ -47,7 +47,7 @@ func TestPlan(t *testing.T) {
 		for range 20 {
 			p, err := v.plan()
 			if c.code != "" {
-				if err == nil || errorCode(err) != c.code {
+				if err == nil || ErrorCode(err) != c.code {
 					t.Errorf("%s: %v", name, err)
 				}
 				continue
@@ -79,7 +79,7 @@ func TestExistingServer(t *testing.T) {
 		t.Error(got, err, derr)
 	}
 	v, _ = parseSurvey(cfg(`{"role":"iran"}`))
-	if _, err := v.existingToken("203.0.113.1"); errorCode(err) != CodeIsHub {
+	if _, err := v.existingToken("203.0.113.1"); ErrorCode(err) != CodeIsHub {
 		t.Error(err)
 	}
 }

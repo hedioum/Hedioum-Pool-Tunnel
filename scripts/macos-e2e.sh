@@ -64,6 +64,13 @@ check "installed program is not writable by the user" test ! -w "/Library/Applic
 check "saved state is private" sh -c '! cat "/Library/Application Support/Hedioum/state.json"'
 check "bad token refused" sh -c "! echo nonsense | '$CLIENT' add"
 check "token saved" sh -c "echo '$TOKEN' | '$CLIENT' add --name ci"
+ID=$(field active)
+"$CLIENT" share --json "$ID" >"$WORK/share.json"
+shared() { python3 -c "import json,sys; print(json.load(open('$WORK/share.json'))['$1'])"; }
+check "a shared server is locked" sh -c "! echo '$(shared share)' | '$CLIENT' add --code 0000-0000-0000"
+check "its code opens it" sh -c "'$CLIENT' remove '$ID' && echo '$(shared share)' | '$CLIENT' add --code '$(shared passcode)' && '$CLIENT' status | grep ' ci\$'"
+check "the plain form is a token" sh -c "'$CLIENT' share --plain $(field active) | python3 -c \"import base64,sys; print(base64.urlsafe_b64decode(sys.stdin.read().strip()+'=='))\" | grep $KEY"
+check "another user gets no token" sh -c "! sudo -u nobody '$CLIENT' share --plain $(field active) | grep ."
 T0=$(date +%s)
 check "up" "$CLIENT" up
 check "connected" wait_state connected 60

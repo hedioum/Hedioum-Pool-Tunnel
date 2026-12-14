@@ -24,7 +24,10 @@ const usage = `Hedioum desktop client
 
   hedioum-client status [--json]         show the connection
   hedioum-client add [--name NAME]       save a server; the pairing token is read from stdin;
-                                         an old 32-character token also needs --host ADDRESS
+                                         an old 32-character token also needs --host ADDRESS,
+                                         a shared text needs --code CODE
+  hedioum-client share [--plain] ID      print a saved server as locked text and its code, to add
+                                         it on another device; --plain prints the bare token
   hedioum-client server-check            log in to a Linux server and show what setup would do;
                                          the login is JSON on stdin: host, port, user, password,
                                          use_key, key_file, host_key, domain
@@ -60,6 +63,8 @@ func dispatch(cmd string, args []string) error {
 	asJSON := fs.Bool("json", false, "print the raw answer")
 	name := fs.String("name", "", "server name")
 	host := fs.String("host", "", "server address, needed with an old 32-character token")
+	code := fs.String("code", "", "code that opens a shared server")
+	plain := fs.Bool("plain", false, "share the token itself, readable by anyone")
 	uid := fs.Int("uid", 0, "user allowed to control the service")
 	mode := fs.String("mode", client.ModeSystem, "system or proxy")
 	iran := fs.Bool("bypass-iran", false, "reach Iranian addresses directly")
@@ -118,12 +123,22 @@ func dispatch(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if *host != "" {
+		if client.IsShare(tok) {
+			var shared string
+			if shared, tok, err = client.OpenShare(tok, *code); err != nil {
+				return answerError(err, *asJSON)
+			}
+			if strings.TrimSpace(*name) == "" {
+				*name = shared
+			}
+		} else if *host != "" {
 			if tok, err = client.UpgradeToken(context.Background(), tok, *host); err != nil {
 				return answerError(err, *asJSON)
 			}
 		}
 		return call(client.Request{Cmd: cmd, Name: *name, Token: tok}, *asJSON)
+	case "share":
+		return share(arg, *plain, *asJSON)
 	case "settings":
 		if arg == "" {
 			resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"})
@@ -281,6 +296,42 @@ func setupServer(change bool) error {
 	return nil
 }
 
+// share prints a saved server for another device.
+func share(id string, plain, asJSON bool) error {
+	resp, err := client.Call(client.SocketPath, client.Request{Cmd: "share", ID: id})
+	if err != nil {
+		return notRunning(err)
+	}
+	out := struct {
+		client.Response
+		Share    string `json:"share,omitempty"`
+		Passcode string `json:"passcode,omitempty"`
+	}{Response: resp, Share: resp.Text}
+	out.Text = ""
+	if resp.OK && !plain {
+		name := ""
+		for _, s := range resp.Status.Servers {
+			if s.ID == id {
+				name = s.Name
+			}
+		}
+		if out.Share, out.Passcode, err = client.SealShare(name, resp.Text); err != nil {
+			return answerError(err, asJSON)
+		}
+	}
+	if asJSON {
+		return json.NewEncoder(os.Stdout).Encode(out)
+	}
+	if !resp.OK {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	fmt.Println(out.Share)
+	if out.Passcode != "" {
+		fmt.Fprintln(os.Stderr, "code:", out.Passcode)
+	}
+	return nil
+}
+
 // answerError reports a failure that happened before the service was asked.
 func answerError(err error, asJSON bool) error {
 	if !asJSON {
@@ -290,7 +341,7 @@ func answerError(err error, asJSON bool) error {
 	if callErr != nil {
 		return notRunning(callErr)
 	}
-	resp.OK, resp.Error = false, err.Error()
+	resp.OK, resp.Error, resp.Code = false, err.Error(), client.ErrorCode(err)
 	return json.NewEncoder(os.Stdout).Encode(resp)
 }
 

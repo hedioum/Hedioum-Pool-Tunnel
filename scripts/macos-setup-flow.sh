@@ -19,6 +19,7 @@ server-setup)
 	cat >/dev/null
 	for s in connect download configure; do echo "{\"step\":\"$s\"}"; sleep 1; done; sleep 3
 	echo '{"done":true,"token":"good-token","cert":"pending","closed":["143","587"]}' ;;
+share) echo '{"ok":true,"share":"AfWxZSJKWLeR32rx2DA-Yc3Eu4bD0cQnEDw0TEGJ6y8ee9XUfkRvzsKj2BFzYRDleBvMzqaWdi5hFsbpyS2ZvzWMLgcYgizkfKjHQQfmbLDksrP01Y2CymOG0sludg6Bm4XJJMNZcWTEpgWKAFgaIrIt5QRyQz0uRP7Ytrg1fkTNMSmQOsHUVZeiQv3xH48rGjnzw-aTEUNR3L7UB-PmtgW5noMG3adIph4Cmoo_QVsCShRs8NmKmOHPmZZh-We9r98OczdCDBP49dQPbOB50bmHN28HvLgSh_3IwDiP6IHDoGYZcO8_bfAUje1-ijSIjTlsqzuA0n9Y3xEaOz3yRa2pCAI4mnjNwpSSqHX3SsbzqiAvStmJL-11WYAFusSKap6Ca9bwqJDqR8pzjrSMFOxTZ22kP56ZGYeNly-aRR2hMFMX_u1nQLkl3A","passcode":"7KQ2-M9XT-4HBN","status":{"state":"connected","cert":"valid","pipes":0,"rx":0,"tx":0,"version":"","active":"a","servers":[{"id":"a","name":"My server","address":"203.0.113.7","domain":"panel.example.com"}],"settings":{"mode":"system","bypass_iran":false,"direct":[],"block_quic":false,"auto_connect":false,"socks_port":10808,"max_pipes":20,"kill_switch":true}}}' ;;
 add) [ "$(cat)" = good-token ] && echo '{"ok":true,"status":{"state":"disconnected","pipes":0,"rx":0,"tx":0,"version":"","active":"a","servers":[{"id":"a","name":"203.0.113.7","address":"203.0.113.7"}],"settings":{"mode":"system","bypass_iran":false,"direct":[],"block_quic":false,"auto_connect":false,"socks_port":10808,"max_pipes":20,"kill_switch":true}}}' ;;
 esac
 T

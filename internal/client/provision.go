@@ -649,7 +649,7 @@ func withOutput(err error, out string, secrets ...string) error {
 }
 
 func failed(err error) SetupEvent {
-	return SetupEvent{Done: true, Code: errorCode(err), Error: err.Error()}
+	return SetupEvent{Done: true, Code: ErrorCode(err), Error: err.Error()}
 }
 
 // ReadServerLogin reads the login from stdin as JSON and checks it.

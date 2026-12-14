@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import Foundation
 
 struct Settings: Codable, Equatable {
@@ -16,6 +17,7 @@ struct Server: Codable, Identifiable, Equatable {
     var id: String
     var name: String
     var address: String
+    var domain: String?
 }
 
 /// One entry point of the server as seen from this Mac.
@@ -51,6 +53,7 @@ struct Status: Codable, Equatable {
     var txPackets: Int64?
     var ports: [PortStatus]?
     var probing: Bool?
+    var cert: String?
     var reconnects: Int?
     var lastDrop: Int64?
     var version = ""
@@ -64,7 +67,39 @@ struct Status: Codable, Equatable {
 struct Response: Codable {
     var ok: Bool
     var error: String?
+    var code: String?
     var status: Status?
+    var share: String?
+    var passcode: String?
+}
+
+enum QR {
+    /// One pixel per module with the white edge scanners need.
+    static func image(_ text: String) -> CGImage? {
+        guard let f = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        f.setValue(Data(text.utf8), forKey: "inputMessage")
+        f.setValue("L", forKey: "inputCorrectionLevel")
+        guard let code = f.outputImage else { return nil }
+        let edge = code.extent.insetBy(dx: -3, dy: -3)
+        return CIContext().createCGImage(code.composited(over: CIImage(color: .white).cropped(to: edge)), from: edge)
+    }
+
+    static func read(_ image: CGImage) -> String? {
+        let d = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        return d?.features(in: CIImage(cgImage: image)).lazy.compactMap { ($0 as? CIQRCodeFeature)?.messageString }.first
+    }
+}
+
+/// What was copied: text, or a picture of a QR code.
+func pasted() -> String? {
+    let p = NSPasteboard.general
+    if let s = p.string(forType: .string) { return s }
+    return NSImage(pasteboard: p)?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap(QR.read)
+}
+
+func copy(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
 }
 
 enum ServiceState { case unknown, missing, outdated, ready }
@@ -254,14 +289,16 @@ final class Model: ObservableObject {
     }
 
     @discardableResult
-    func send(_ args: [String], input: String? = nil) async -> Bool {
+    func send(_ args: [String], input: String? = nil) async -> Bool { await ask(args, input: input)?.ok ?? false }
+
+    func ask(_ args: [String], input: String? = nil) async -> Response? {
         busy = true
         message = nil
         defer { busy = false }
         let r = await Tool.call(args, input: input)
         apply(r)
         if let r, !r.ok { message = r.error }
-        return r?.ok ?? false
+        return r
     }
 
     // MARK: setting up a new server

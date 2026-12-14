@@ -30,8 +30,18 @@ func (s Server) ip() string {
 	return node.TargetIP
 }
 
+// serverDomain is the name the server presents itself with, or "".
+func serverDomain(n config.ForeignNode) string {
+	for _, ep := range n.Endpoints {
+		if ep.ServerName != "" && net.ParseIP(ep.ServerName) == nil {
+			return ep.ServerName
+		}
+	}
+	return ""
+}
+
 // Store is the helper's persistent state. It holds pairing secrets, so the file is
-// readable by root only and the token never leaves the helper again.
+// readable by root only; a token leaves the helper only when its owner shares the server.
 type Store struct {
 	path     string
 	OwnerUID int      `json:"owner_uid"`

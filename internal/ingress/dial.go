@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -44,11 +45,22 @@ var errHandshake = errors.New("mimic handshake failed")
 // DialEndpoint dials one endpoint: TCP connect, mimic handshake, Yamux client.
 // Shared by the pool dialer and the speedtest CLI.
 func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, error) {
+	return dialEndpoint(ep, token, cfg, nil)
+}
+
+func dialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*x509.Certificate)) (*yamux.Session, error) {
 	conn, err := dialPhysical(ep.Target, 8*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	secureConn, err := clientMimicFor(ep, token).Dial(conn)
+	m := clientMimicFor(ep, token)
+	switch c := m.(type) {
+	case *mimic.TLSClient:
+		c.Seen = seen
+	case *mimic.StartTLSClient:
+		c.TLS.Seen = seen
+	}
+	secureConn, err := m.Dial(conn)
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("%s %w: %w", ep.Mimic, errHandshake, err)
@@ -87,6 +99,7 @@ type endpointDialer struct {
 
 	mu     sync.Mutex
 	health map[string]*epHealth // keyed by endpoint.Target
+	cert   certState
 }
 
 type epHealth struct {
@@ -94,7 +107,7 @@ type epHealth struct {
 	cooldownUntil time.Time
 	worked        bool          // the last dial succeeded
 	reason        string        // why the last one did not, see failureReason
-	rtt           time.Duration // last heartbeat
+	rtt           time.Duration // quickest heartbeat: a busy pipe answers late
 }
 
 const (
@@ -207,7 +220,9 @@ func (d *endpointDialer) recordSuccess(target string) {
 
 func (d *endpointDialer) recordRTT(target string, rtt time.Duration) {
 	d.mu.Lock()
-	d.healthLocked(target).rtt = rtt
+	if h := d.healthLocked(target); h.rtt == 0 || rtt < h.rtt {
+		h.rtt = rtt
+	}
 	d.mu.Unlock()
 }
 
@@ -242,7 +257,7 @@ func (d *endpointDialer) recordFailure(target string, err error) {
 func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	var lastErr error
 	for _, ep := range d.attemptOrder() {
-		session, err := DialEndpoint(ep, d.node.AuthToken, d.cfg)
+		session, err := dialEndpoint(ep, d.node.AuthToken, d.cfg, d.certSeen(ep.ServerName))
 		if err != nil {
 			d.recordFailure(ep.Target, err)
 			slog.Warn("pipe dial failed", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target, "err", err)

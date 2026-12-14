@@ -17,7 +17,7 @@ func TestCleanDomain(t *testing.T) {
 		}
 	}
 	for _, in := range []string{"203.0.113.1", "localhost", "a b.com", "a.com'; reboot; '", "$(id).com", "-a.com", "a..com", "a.com/x", "a.com\nb.com", "سایت.com", "*.a.com", "a_b.com"} {
-		if got, err := cleanDomain(in); errorCode(err) != CodeBadDomain {
+		if got, err := cleanDomain(in); ErrorCode(err) != CodeBadDomain {
 			t.Errorf("%q accepted as %q", in, got)
 		}
 	}
@@ -33,7 +33,7 @@ func TestDomainPoints(t *testing.T) {
 		"a proxy":       {own + "points 198.51.100.7\n", CodeDomainElsewhere},
 		"old IPv6":      {own + "points 2001:db8::9\npoints 203.0.113.1\n", CodeDomainElsewhere},
 	} {
-		if err := domainPoints(c.out, "a.example.com", "203.0.113.1"); (err == nil) != (c.code == "") || err != nil && errorCode(err) != c.code {
+		if err := domainPoints(c.out, "a.example.com", "203.0.113.1"); (err == nil) != (c.code == "") || err != nil && ErrorCode(err) != c.code {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -52,7 +52,7 @@ func TestWithDomain(t *testing.T) {
 	if !strings.Contains(string(out), "12345678901234567") {
 		t.Error("an unknown field was changed")
 	}
-	if _, err := withDomain([]byte(strings.Replace(raw, "443", "4443", 1)), "a.example.com"); errorCode(err) != CodeNoCertPort {
+	if _, err := withDomain([]byte(strings.Replace(raw, "443", "4443", 1)), "a.example.com"); ErrorCode(err) != CodeNoCertPort {
 		t.Error(err)
 	}
 }

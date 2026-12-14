@@ -21,7 +21,7 @@ import (
 )
 
 // Version of the desktop client.
-const Version = "0.1.0-beta.4"
+const Version = "0.1.0-beta.5"
 
 const maxRequest = 64 << 10
 
@@ -38,6 +38,7 @@ type Request struct {
 type Response struct {
 	OK     bool    `json:"ok"`
 	Error  string  `json:"error,omitempty"`
+	Code   string  `json:"code,omitempty"`
 	Status *Status `json:"status,omitempty"`
 	Text   string  `json:"text,omitempty"`
 }
@@ -61,6 +62,7 @@ type ServerInfo struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Address string `json:"address"`
+	Domain  string `json:"domain,omitempty"`
 }
 
 // Helper is the root service: it owns the saved servers, runs one engine process per
@@ -212,6 +214,16 @@ func (h *Helper) handle(req Request) Response {
 			err = errors.New("not connected")
 		} else {
 			h.probe()
+		}
+		h.mu.Unlock()
+	case "share":
+		// The one way a token leaves the service: its owner hands the server on.
+		h.mu.Lock()
+		err = errors.New("unknown server")
+		for _, s := range h.store.Servers {
+			if s.ID == req.ID {
+				text, err = s.Token, nil
+			}
 		}
 		h.mu.Unlock()
 	case "diag":
@@ -369,7 +381,7 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 		if err == nil {
 			err = errors.New("the engine stopped unexpectedly")
 		}
-		slog.Warn("engine ended", "code", errorCode(err), "err", err)
+		slog.Warn("engine ended", "code", ErrorCode(err), "err", err)
 		h.mu.Lock()
 		wasUp := !h.since.IsZero()
 		h.mu.Unlock()
@@ -377,13 +389,13 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 		if wasUp {
 			state = StateReconnecting
 		}
-		switch errorCode(err) {
+		switch ErrorCode(err) {
 		case CodeBadToken, CodeOtherVPN, CodePermission: // retrying cannot help
-			h.publish(Event{State: StateError, Code: errorCode(err), Error: err.Error()})
+			h.publish(Event{State: StateError, Code: ErrorCode(err), Error: err.Error()})
 			<-ctx.Done()
 			return
 		}
-		h.publish(Event{State: state, Code: errorCode(err), Error: err.Error()})
+		h.publish(Event{State: state, Code: ErrorCode(err), Error: err.Error()})
 		delay := retryDelays[min(fails, len(retryDelays)-1)]
 		fails++
 		select {
@@ -433,7 +445,7 @@ func (h *Helper) status() Status {
 	for _, s := range h.store.Servers {
 		info := ServerInfo{ID: s.ID, Name: s.Name}
 		if n, err := ParseToken(s.Token); err == nil {
-			info.Address = n.TargetIP
+			info.Address, info.Domain = n.TargetIP, serverDomain(n)
 		}
 		st.Servers = append(st.Servers, info)
 	}
@@ -539,7 +551,7 @@ func EngineMain(in io.Reader, out io.Writer) error {
 	enc := json.NewEncoder(out)
 	err := RunEngine(ctx, cfg, func(ev Event) { _ = enc.Encode(engineLine{Event: &ev}) })
 	if err != nil {
-		_ = enc.Encode(engineLine{Fatal: err.Error(), Code: errorCode(err)})
+		_ = enc.Encode(engineLine{Fatal: err.Error(), Code: ErrorCode(err)})
 	}
 	return err
 }
