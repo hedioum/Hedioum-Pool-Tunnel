@@ -137,6 +137,7 @@ func (np *NodePool) probePipe(s *YamuxSession) {
 	}
 	slog.Info("closing a pipe that stopped answering", "node", np.Alias, "pool", np.label, "mimic", s.mimicType)
 	s.Close()
+	np.lost()
 }
 
 // pickAdaptive returns the pipe a new stream suits best: the one carrying the least

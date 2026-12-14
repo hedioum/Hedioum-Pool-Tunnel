@@ -76,6 +76,7 @@ type NodePool struct {
 	shutdown       chan struct{}
 	adaptive       bool         // see adaptive.go
 	dialing        atomic.Int32 // adaptive mode: dials in flight
+	lost           func()       // adaptive mode: a pipe stopped answering
 }
 
 // UDP sub-pool sizing. UDP rides a SEPARATE set of (still SSH-masked TCP)
@@ -108,7 +109,7 @@ func NewHubManager() *HubManager {
 }
 
 // newNodePool builds and starts a monitored connection pool.
-func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, dialer DialFunc, lifecycle LifecyclePolicy, adaptive bool) *NodePool {
+func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, dialer DialFunc, lifecycle LifecyclePolicy, lost func()) *NodePool {
 	pool := &NodePool{
 		Alias:          cfg.Alias,
 		label:          label,
@@ -121,7 +122,8 @@ func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, d
 		lifecycle:      lifecycle,
 		sessions:       make([]*YamuxSession, 0, maxConns),
 		shutdown:       make(chan struct{}),
-		adaptive:       adaptive,
+		adaptive:       lost != nil,
+		lost:           lost,
 	}
 	go pool.monitorAndScale() // dedicated watchdog for this pool
 	return pool
@@ -146,8 +148,8 @@ func (hm *HubManager) RegisterNode(cfg config.ForeignNode, dialer DialFunc) {
 	lifecycle := NewLifecyclePolicy(cfg.AuthToken)
 
 	hm.pools[cfg.Alias] = &nodePools{
-		tcp: newNodePool(cfg, "tcp", minConns, maxConns, dialer, lifecycle, false),
-		udp: newNodePool(cfg, "udp", udpMinConns, udpMaxConns, dialer, lifecycle, false),
+		tcp: newNodePool(cfg, "tcp", minConns, maxConns, dialer, lifecycle, nil),
+		udp: newNodePool(cfg, "udp", udpMinConns, udpMaxConns, dialer, lifecycle, nil),
 	}
 }
 
@@ -155,11 +157,14 @@ func (hm *HubManager) RegisterNode(cfg config.ForeignNode, dialer DialFunc) {
 // pools (see adaptive.go), for a client with a single user.
 func (hm *HubManager) RegisterNodeSized(cfg config.ForeignNode, dialer DialFunc, udpMin, udpMax int) {
 	lifecycle := NewLifecyclePolicy(cfg.AuthToken)
+	// The sub-pools share one server: an idle pipe of the other one would go on
+	// counting as a connection long after the server is gone.
+	lost := func() { hm.check(cfg.Alias, stallSuspect) }
 	hm.mu.Lock()
 	defer hm.mu.Unlock()
 	hm.pools[cfg.Alias] = &nodePools{
-		tcp: newNodePool(cfg, "tcp", cfg.MinConnections, cfg.MaxConnections, dialer, lifecycle, true),
-		udp: newNodePool(cfg, "udp", udpMin, udpMax, dialer, lifecycle, true),
+		tcp: newNodePool(cfg, "tcp", cfg.MinConnections, cfg.MaxConnections, dialer, lifecycle, lost),
+		udp: newNodePool(cfg, "udp", udpMin, udpMax, dialer, lifecycle, lost),
 	}
 }
 
@@ -501,7 +506,10 @@ func (hm *HubManager) PipesByMimic(nodeAlias string) map[string]int {
 }
 
 // Check tests every pipe of an adaptive node now and drops those that do not answer.
-func (hm *HubManager) Check(nodeAlias string) {
+func (hm *HubManager) Check(nodeAlias string) { hm.check(nodeAlias, 0) }
+
+// check tests the pipes that have been quiet for at least this long.
+func (hm *HubManager) check(nodeAlias string, quiet time.Duration) {
 	np, err := hm.lookup(nodeAlias)
 	if err != nil {
 		return
@@ -509,7 +517,7 @@ func (hm *HubManager) Check(nodeAlias string) {
 	for _, p := range []*NodePool{np.tcp, np.udp} {
 		p.mu.RLock()
 		for _, s := range p.sessions {
-			if !s.IsClosed() && s.probing.CompareAndSwap(false, true) {
+			if !s.IsClosed() && time.Since(time.Unix(0, s.lastHeard.Load())) >= quiet && s.probing.CompareAndSwap(false, true) {
 				go p.probePipe(s)
 			}
 		}
