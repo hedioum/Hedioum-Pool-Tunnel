@@ -32,7 +32,6 @@ docker network create --ipv6 --subnet 10.71.1.0/24 --subnet fd71:1::/64 -o com.d
 docker network create --subnet 10.71.2.0/24 -o com.docker.network.bridge.name=br-lan2 lan2 >/dev/null || exit 1
 sudo ip addr add $IP/32 dev lo; sudo ip -6 addr add $IP6/128 dev lo
 sudo iptables -I INPUT -i br-lan+ -j ACCEPT; sudo ip6tables -I INPUT -i br-lan+ -j ACCEPT
-sudo modprobe tun; sudo modprobe nf_tables
 
 # The home router's resolver, and a web server for IPv6.
 cat >"$W/dns.py" <<'P'
@@ -60,6 +59,7 @@ docker run -d --name client --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/
 sleep 4
 on 'systemctl stop firewalld nftables 2>/dev/null; umount /etc/resolv.conf; true'
 resolver() { # "stub": systemd-resolved; anything else: the lines of the file
+	if [ "$1" = keep ]; then return; fi
 	if [ "$1" = stub ]; then
 		on 'mkdir -p /etc/systemd/resolved.conf.d; printf "[Resolve]\nDNS=10.71.1.1\nFallbackDNS=\n" >/etc/systemd/resolved.conf.d/t.conf; systemctl restart systemd-resolved && rm -f /etc/resolv.conf && ln -s /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf'
 	else
@@ -212,6 +212,12 @@ if on 'command -v resolvectl && systemctl cat systemd-resolved' >/dev/null 2>&1;
 	on 'resolvectl status --no-pager' | sed 's/^/      /' | head -30
 	on 'hedioum-client down' >/dev/null
 	check "names resolve again without the tunnel" on 'getent ahostsv4 example.com'
+	# What NetworkManager does: the server belongs to the network card.
+	on 'printf "[Resolve]\nFallbackDNS=\n" >/etc/systemd/resolved.conf.d/t.conf; systemctl restart systemd-resolved; resolvectl dns eth0 10.71.1.1; resolvectl default-route eth0 true'
+	check "the card's own DNS works before" on 'getent ahostsv4 example.com'
+	session "systemd-resolved, per network card" keep
+	on 'hedioum-client down' >/dev/null
+	check "the card's own DNS works again" on 'getent ahostsv4 example.org'
 fi
 resolver "nameserver 10.71.1.1\n"
 
