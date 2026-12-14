@@ -47,6 +47,12 @@ type YamuxSession struct {
 
 	lastActivity time.Time
 	mu           sync.RWMutex
+
+	// Adaptive mode (see adaptive.go).
+	loadKbps  int64
+	askedAt   atomic.Int64
+	lastHeard atomic.Int64
+	probing   atomic.Bool
 }
 
 // NewYamuxSession initializes a monitored physical connection with a randomized
@@ -65,6 +71,7 @@ func NewYamuxSession(ys *yamux.Session, baseLimit, jitter int, mimicType string,
 		jitterMbps:    jitter,
 		lastActivity:  time.Now(),
 	}
+	s.lastHeard.Store(time.Now().UnixNano())
 	s.UpdateChaosLimit() // Initialize the first fluctuating cap and token bucket
 	return s
 }
@@ -100,6 +107,7 @@ func (m *monitoredStream) Close() error {
 func (m *monitoredStream) Read(b []byte) (int, error) {
 	n, err := m.Conn.Read(b)
 	if n > 0 {
+		m.parent.heard()
 		atomic.AddUint64(&m.parent.bytesTransferred, uint64(n))
 		atomic.AddUint64(&m.parent.cumulativeBytes, uint64(n))
 
@@ -129,6 +137,7 @@ func (m *monitoredStream) Write(b []byte) (int, error) {
 		_ = m.parent.limiter.WaitN(m.ctx, toWait)
 	}
 
+	m.parent.asked()
 	n, err := m.Conn.Write(b)
 	if n > 0 {
 		atomic.AddUint64(&m.parent.bytesTransferred, uint64(n))

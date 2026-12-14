@@ -139,6 +139,7 @@ struct MainPage: View {
                     row(t("Exit address", "آی‌پی خروجی"), model.status.exitIp ?? "—")
                     row(t("Speed", "سرعت"), "↓ \(bytes(model.down))/s   ↑ \(bytes(model.up))/s")
                     row(t("Traffic", "مصرف"), "↓ \(bytes(Double(model.status.rx)))   ↑ \(bytes(Double(model.status.tx)))")
+                    row(t("Connections", "اتصال‌ها"), "\(model.status.pipes)")
                     if let s = model.status.since { row(t("Time", "مدت"), duration(s)) }
                 }
                 .font(.callout)
@@ -382,6 +383,11 @@ struct SettingsPage: View {
                         .disabled(direct == s.direct.joined(separator: "\n"))
                 }
                 toggle(t("Block QUIC (try it if video is slow)", "بستن QUIC (اگر ویدیو کند است)"), s.blockQuic, "block_quic")
+                Picker(t("Most connections", "سقف اتصال‌ها"), selection: Binding(get: { s.maxPipes }, set: { model.change(["max_pipes": $0]) })) {
+                    ForEach(Array(Set([6, 12, 20, 25, s.maxPipes])).sorted(), id: \.self) { Text("\($0)").tag($0) }
+                }
+                note(t("Used only under load. Fewer draws less attention, more is faster on weak lines.",
+                       "فقط زیر بار زیاد می‌شود. کمتر، کم‌جلب‌توجه‌تر است و بیشتر، روی خط ضعیف سریع‌تر."))
                 toggle(t("Connect when the Mac starts", "اتصال خودکار با روشن شدن مک"), s.autoConnect, "auto_connect")
                 Toggle(t("Show in the menu bar after login", "نمایش در نوار بالا بعد از ورود"),
                        isOn: Binding(get: { model.loginItem }, set: { model.setLoginItem($0) }))

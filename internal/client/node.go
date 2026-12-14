@@ -14,12 +14,11 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 )
 
-// Pool size for one user on a home line. The hub defaults (10-20 pipes plus a UDP
-// pool of 2-6) suit a datacenter; from a home address that many parallel connections
-// to one host stand out.
+// Pool size for one user on a home line. It stays at the minimum until there is traffic
+// to spread; many parallel connections from a home address to one host stand out.
 const (
-	tcpMinPipes  = 3
-	tcpMaxPipes  = 6
+	tcpMinPipes  = 5
+	tcpMaxPipes  = 20 // unless the user sets MaxPipes
 	udpMinPipes  = 1
 	udpMaxPipes  = 2
 	pipeMbps     = 60

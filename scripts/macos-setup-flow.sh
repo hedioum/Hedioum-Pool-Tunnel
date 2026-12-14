@@ -19,7 +19,7 @@ server-setup)
 	cat >/dev/null
 	for s in connect download configure; do echo "{\"step\":\"$s\"}"; sleep 1; done; sleep 3
 	echo '{"done":true,"token":"good-token","closed":["143","587"]}' ;;
-add) [ "$(cat)" = good-token ] && echo '{"ok":true,"status":{"state":"disconnected","pipes":0,"rx":0,"tx":0,"version":"","active":"a","servers":[{"id":"a","name":"203.0.113.7","address":"203.0.113.7"}],"settings":{"mode":"system","bypass_iran":false,"direct":[],"block_quic":false,"auto_connect":false,"socks_port":10808}}}' ;;
+add) [ "$(cat)" = good-token ] && echo '{"ok":true,"status":{"state":"disconnected","pipes":0,"rx":0,"tx":0,"version":"","active":"a","servers":[{"id":"a","name":"203.0.113.7","address":"203.0.113.7"}],"settings":{"mode":"system","bypass_iran":false,"direct":[],"block_quic":false,"auto_connect":false,"socks_port":10808,"max_pipes":20}}}' ;;
 esac
 T
 chmod +x "$W/Contents/MacOS/hedioum-client"

@@ -8,6 +8,7 @@ struct Settings: Codable, Equatable {
     var blockQuic = false
     var autoConnect = false
     var socksPort = 10808
+    var maxPipes = 20
 }
 
 struct Server: Codable, Identifiable, Equatable {

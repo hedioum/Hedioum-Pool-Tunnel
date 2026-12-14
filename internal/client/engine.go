@@ -76,11 +76,12 @@ type Settings struct {
 	BlockQUIC   bool     `json:"block_quic"`
 	AutoConnect bool     `json:"auto_connect"`
 	SocksPort   int      `json:"socks_port"`
+	MaxPipes    int      `json:"max_pipes"` // most parallel connections to the server
 }
 
 // DefaultSettings are used until the user changes something.
 func DefaultSettings() Settings {
-	return Settings{Mode: ModeSystem, SocksPort: 10808, Direct: []string{}}
+	return Settings{Mode: ModeSystem, SocksPort: 10808, MaxPipes: tcpMaxPipes, Direct: []string{}}
 }
 
 // Validate rejects settings the engine cannot run with.
@@ -90,6 +91,9 @@ func (s *Settings) Validate() error {
 	}
 	if s.SocksPort < 1024 || s.SocksPort > 65535 {
 		return errors.New("the proxy port must be between 1024 and 65535")
+	}
+	if s.MaxPipes < tcpMinPipes || s.MaxPipes > 30 {
+		return fmt.Errorf("the connection limit must be between %d and 30", tcpMinPipes)
 	}
 	if len(s.Direct) > 500 {
 		return errors.New("too many exceptions (500 at most)")
@@ -151,6 +155,7 @@ func (e *engine) run(ctx context.Context) (err error) {
 	if err != nil {
 		return coded(CodeBadToken, err)
 	}
+	node.MaxConnections = e.cfg.Settings.MaxPipes
 	if err := e.conf.Repair(); err != nil {
 		slog.Warn("could not fully undo a previous run", "err", err)
 	}

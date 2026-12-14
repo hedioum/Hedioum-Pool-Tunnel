@@ -2,9 +2,12 @@ package ingress
 
 import (
 	"errors"
+	"io"
 	"net"
 	"sync/atomic"
 	"time"
+
+	"github.com/hashicorp/yamux"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
@@ -65,8 +68,21 @@ func StartLocalHub(node config.ForeignNode, udpMin, udpMax int, ln net.Listener)
 
 func (h *LocalHub) newManager() *pool.HubManager {
 	m := pool.NewHubManager()
-	m.RegisterNodeSized(h.node, newEndpointDialer(h.node).dial, h.udpMin, h.udpMax)
+	d := newEndpointDialer(h.node)
+	d.cfg = clientYamuxConfig()
+	m.RegisterNodeSized(h.node, d.dial, h.udpMin, h.udpMax)
 	return m
+}
+
+// clientYamuxConfig bounds what can queue inside one pipe. The hub's 16 MB window lets
+// a download park seconds of data on a slow line, ahead of everything else in the pipe;
+// 4 MB still fills a pipe at 250 ms.
+func clientYamuxConfig() *yamux.Config {
+	c := hubYamuxConfig()
+	c.MaxStreamWindowSize = 4 << 20
+	c.StreamOpenTimeout = 20 * time.Second
+	c.LogOutput = io.Discard
+	return c
 }
 
 // Reset drops every pipe and dials fresh ones, forgetting endpoint cooldowns. Used

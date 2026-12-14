@@ -1,0 +1,186 @@
+package pool
+
+import (
+	"log/slog"
+	"math/rand"
+	"sync/atomic"
+	"time"
+)
+
+// The adaptive mode is for one user on a home or mobile line (the desktop client). The
+// hub's rules suit a fast, steady link with many pipes; on a slow one a few pipes fill
+// up, and every new page then waits behind the downloads inside them. Adaptive mode
+// keeps two pipes quiet for whatever comes next, adds pipes only while there is traffic
+// to carry, and drops a pipe that died without a sign.
+const (
+	watchEvery    = time.Second
+	busyMbps      = 0.5             // a pipe carrying more than this is not quiet
+	stallSuspect  = 2 * time.Second // asked something and heard nothing: avoid the pipe, test it
+	probeLimit    = 4 * time.Second // an answer later than this from a quiet pipe is none
+	growPause     = 2 * time.Second // between two additions
+	spare         = 2               // quiet pipes to keep ready under load; running transfers cannot move to a new one
+	warmupStagger = 200 * time.Millisecond
+)
+
+// pipeLoad is what the watch remembers about one pipe between two looks.
+type pipeLoad struct {
+	seen uint64  // cumulativeBytes at the last look
+	mbps float64 // smoothed
+}
+
+func (np *NodePool) watchAdaptive() {
+	for range np.minConnections {
+		go np.addPipe()
+		time.Sleep(warmupStagger/2 + time.Duration(rand.Int63n(int64(warmupStagger))))
+	}
+	ticker := time.NewTicker(watchEvery)
+	defer ticker.Stop()
+	loads := map[*YamuxSession]*pipeLoad{}
+	last, grown := time.Now(), time.Time{}
+	for {
+		select {
+		case <-np.shutdown:
+			return
+		case <-ticker.C:
+		}
+		now := time.Now()
+		np.mu.RLock()
+		sessions := append([]*YamuxSession(nil), np.sessions...)
+		np.mu.RUnlock()
+
+		next := make(map[*YamuxSession]*pipeLoad, len(sessions))
+		active, quiet := 0, 0
+		// What silences one pipe (a lost mobile cell, an expired NAT entry) usually took
+		// the idle ones too. Test them together, not one by one as pages run into them.
+		stalled := false
+		for _, s := range sessions {
+			stalled = stalled || s.silentFor(now) > stallSuspect
+		}
+		for _, s := range sessions {
+			l := loads[s]
+			if l == nil {
+				l = &pipeLoad{seen: s.CumulativeBytes()}
+			}
+			next[s] = l
+			total := s.CumulativeBytes()
+			l.mbps = (l.mbps + float64(total-l.seen)*8/1e6/now.Sub(last).Seconds()) / 2
+			l.seen = total
+			s.setLoad(l.mbps)
+			if s.IsClosed() {
+				continue
+			}
+			silent := s.silentFor(now)
+			if stalled && now.Sub(time.Unix(0, s.lastHeard.Load())) > stallSuspect && s.probing.CompareAndSwap(false, true) {
+				go np.probePipe(s)
+			}
+			if s.IsActive() {
+				active++
+				if l.mbps < busyMbps && silent < stallSuspect {
+					quiet++
+				}
+			}
+		}
+		loads, last = next, now
+
+		dialing := int(np.dialing.Load())
+		switch {
+		case active+dialing < np.minConnections:
+			for range np.minConnections - active - dialing {
+				go np.addPipe()
+			}
+		case quiet < spare && quiet < active && dialing == 0 && active < np.maxConnections && now.Sub(grown) > growPause:
+			grown = now
+			go np.addPipe()
+			if active+1 < np.maxConnections && quiet == 0 {
+				go np.addPipe()
+			}
+		}
+	}
+}
+
+// addPipe dials one pipe; several run side by side, so a blocked port delays only one.
+func (np *NodePool) addPipe() {
+	np.dialing.Add(1)
+	defer np.dialing.Add(-1)
+	if !np.stopped() {
+		np.dialOne()
+	}
+}
+
+// probePipe closes s when it does not answer and delivered nothing meanwhile.
+func (np *NodePool) probePipe(s *YamuxSession) {
+	defer s.probing.Store(false)
+	started := time.Now()
+	s.asked()
+	answer := make(chan error, 1)
+	go func() { _, err := s.session.Ping(); answer <- err }()
+	limit := time.After(probeLimit)
+	for {
+		select {
+		case err := <-answer:
+			if err == nil {
+				s.heard()
+				return
+			}
+		case <-limit:
+			// A pipe busy sending answers late: its queue is ahead of the ping. It gets
+			// the ping's own, longer limit.
+			if s.getLoad() >= busyMbps {
+				limit = nil
+				continue
+			}
+		}
+		break
+	}
+	if s.IsClosed() || time.Unix(0, s.lastHeard.Load()).After(started) {
+		return
+	}
+	slog.Info("closing a pipe that stopped answering", "node", np.Alias, "pool", np.label, "mimic", s.mimicType)
+	s.Close()
+}
+
+// pickAdaptive returns the pipe a new stream suits best: the one carrying the least
+// now, avoiding any that has gone silent. Caller holds np.mu.
+func (np *NodePool) pickAdaptive() *YamuxSession {
+	var best *YamuxSession
+	var bestScore float64
+	now := time.Now()
+	for _, s := range np.sessions {
+		if s.IsClosed() || s.IsDraining() {
+			continue
+		}
+		// An open stream may be an idle one of a browser, so traffic weighs more; the
+		// count still spreads a burst of new streams.
+		score := s.getLoad() + 0.2*float64(s.ActiveStreams())
+		if s.silentFor(now) > stallSuspect {
+			score += 1e6
+		}
+		if best == nil || score < bestScore {
+			best, bestScore = s, score
+		}
+	}
+	return best
+}
+
+// asked and heard track whether a pipe answers. They see only real traffic, so watching
+// a pipe adds no regular packets an observer could recognise.
+func (ys *YamuxSession) asked() {
+	ys.askedAt.CompareAndSwap(0, time.Now().UnixNano())
+}
+
+func (ys *YamuxSession) heard() {
+	ys.lastHeard.Store(time.Now().UnixNano())
+	ys.askedAt.Store(0)
+}
+
+// silentFor is how long the pipe has owed an answer, 0 when it owes none.
+func (ys *YamuxSession) silentFor(now time.Time) time.Duration {
+	at := ys.askedAt.Load()
+	if at == 0 {
+		return 0
+	}
+	return now.Sub(time.Unix(0, at))
+}
+
+func (ys *YamuxSession) setLoad(mbps float64) { atomic.StoreInt64(&ys.loadKbps, int64(mbps*1000)) }
+func (ys *YamuxSession) getLoad() float64     { return float64(atomic.LoadInt64(&ys.loadKbps)) / 1000 }
