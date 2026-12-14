@@ -48,7 +48,9 @@ echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",
 # its own, which an extra rule, evaluated before the client's, lets out.
 echo "pass out quick on $PHYS proto { tcp udp } all group _www no state" | sudo pfctl -q -a com.apple/a-e2e -f - 2>/dev/null
 as_www() { sudo perl -e '$( = 70; $) = "70 70"; exec @ARGV or die' "$@"; } # sudo -g would ask for a password
-server_up() { as_www env HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >>"$WORK/server.log" 2>&1 & sleep 2; }
+# netdns=go: through the system's resolver its lookups would leave outside that group, and a
+# locked Mac rightly refuses them. A real server does not share the client's machine.
+server_up() { as_www env GODEBUG=netdns=go HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >>"$WORK/server.log" 2>&1 & sleep 2; }
 server_down() { sudo pkill -9 -f "$SERVER"; }
 server_up
 pgrep -f "$SERVER" >/dev/null || { echo "the test server did not start"; cat "$WORK/server.log"; exit 1; }
@@ -76,11 +78,12 @@ check "web works" web
 sleep 2
 check "the traffic went through the pipes" test "$(field rx)" -gt "$((RX + 3000))"
 port() { field ports | python3 -c "import ast,sys; print(next(p['state'] for p in ast.literal_eval(sys.stdin.read()) if p['mimic']=='$1'))"; }
-# A wrong lock also cuts the runner off and takes the log with it: stop early instead.
-if ! web || ! locked; then
+# A network that stays locked also cuts the runner off and takes the log with it: stop early.
+give_up() {
 	sudo pfctl -s info | head -3; sudo pfctl -a 'com.apple/*' -v -s rules 2>/dev/null; sudo tail -30 /Library/Logs/Hedioum/client.log
-	sudo "$CLIENT" uninstall; fail "the tunnel carries nothing under the lock"; exit 1
-fi
+	tail -20 "$WORK/server.log"; sudo "$CLIENT" uninstall; fail "stopped: $*"; exit 1
+}
+web && locked || give_up "the tunnel carries nothing under the lock"
 for _ in $(seq 30); do [ -n "$(field place)" ] && break; sleep 1; done
 check "the exit's country is known" sh -c "echo \"$(field place)\" | grep -E \"'country': '[A-Z]{2}'\""
 check "a test of all ports starts" "$CLIENT" probe
@@ -134,6 +137,7 @@ fi
 echo "== direct exceptions =="
 check "exception saved" "$CLIENT" settings '{"direct":["9.9.9.9","one.one.one.one"],"bypass_iran":true}'
 check "reconnected" wait_state connected 60
+[ $FAILED = 0 ] || give_up "no new connection under the lock"
 ( sleep 6 | nc 9.9.9.9 443 ) & sleep 3
 check "only the engine may go direct, not every root program" sh -c "! sudo curl -fsS -m 4 -o /dev/null --interface $PHYS https://1.1.1.1/"
 check "an excepted address leaves from the physical interface" sh -c "netstat -an -f inet | grep '$PHYSIP.*9.9.9.9.443.*ESTABLISHED'"
