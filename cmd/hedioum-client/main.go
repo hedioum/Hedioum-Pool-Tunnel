@@ -23,7 +23,12 @@ import (
 const usage = `Hedioum desktop client
 
   hedioum-client status [--json]         show the connection
-  hedioum-client add [--name NAME]       save a server; the pairing token is read from stdin
+  hedioum-client add [--name NAME]       save a server; the pairing token is read from stdin;
+                                         an old 32-character token also needs --host ADDRESS
+  hedioum-client server-check            log in to a Linux server and show what setup would do;
+                                         the login is JSON on stdin: host, port, user, password,
+                                         use_key, key_file, host_key
+  hedioum-client server-setup            turn that server into a foreign node, print its token
   hedioum-client up | down               connect or disconnect
   hedioum-client use ID | remove ID      choose or delete a saved server
   hedioum-client settings [JSON]         show or change the settings
@@ -53,6 +58,7 @@ func dispatch(cmd string, args []string) error {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "print the raw answer")
 	name := fs.String("name", "", "server name")
+	host := fs.String("host", "", "server address, needed with an old 32-character token")
 	uid := fs.Int("uid", 0, "user allowed to control the service")
 	mode := fs.String("mode", client.ModeSystem, "system or proxy")
 	iran := fs.Bool("bypass-iran", false, "reach Iranian addresses directly")
@@ -104,10 +110,17 @@ func dispatch(cmd string, args []string) error {
 		return call(client.Request{Cmd: cmd}, *asJSON)
 	case "use", "remove":
 		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)
+	case "server-check", "server-setup":
+		return setupServer(cmd == "server-setup")
 	case "add":
 		tok, err := readToken()
 		if err != nil {
 			return err
+		}
+		if *host != "" {
+			if tok, err = client.UpgradeToken(context.Background(), tok, *host); err != nil {
+				return answerError(err, *asJSON)
+			}
 		}
 		return call(client.Request{Cmd: cmd, Name: *name, Token: tok}, *asJSON)
 	case "settings":
@@ -238,6 +251,42 @@ func repair() error {
 	}
 	fmt.Println("network settings restored")
 	return nil
+}
+
+// setupServer prints one JSON line per step and a last one with the outcome.
+func setupServer(change bool) error {
+	l, err := client.ReadServerLogin(os.Stdin)
+	if err != nil {
+		return err
+	}
+	out := json.NewEncoder(os.Stdout)
+	ctx := context.Background()
+	var ev client.SetupEvent
+	if change {
+		ev = client.SetupServer(ctx, l, func(step client.SetupEvent) { _ = out.Encode(step) })
+	} else {
+		ev = client.CheckServer(ctx, l)
+	}
+	if err := out.Encode(ev); err != nil {
+		return err
+	}
+	if ev.Error != "" {
+		os.Exit(1)
+	}
+	return nil
+}
+
+// answerError reports a failure that happened before the service was asked.
+func answerError(err error, asJSON bool) error {
+	if !asJSON {
+		return err
+	}
+	resp, callErr := client.Call(client.SocketPath, client.Request{Cmd: "status"})
+	if callErr != nil {
+		return notRunning(callErr)
+	}
+	resp.OK, resp.Error = false, err.Error()
+	return json.NewEncoder(os.Stdout).Encode(resp)
 }
 
 func notRunning(err error) error {

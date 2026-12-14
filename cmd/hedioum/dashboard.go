@@ -123,7 +123,7 @@ func runInteractiveDashboard(cfg *config.AppConfig) {
 				fmt.Printf(" ├─ Persona     : %s (%d mimics)\n", personaLabel, len(cfg.Mimics))
 				fmt.Printf(" ├─ Listen Port : %d\n", cfg.ForeignListenPort)
 				fmt.Printf(" └─ Auth Token  : %s\n", color.HiYellowString(cfg.AuthToken))
-				color.HiBlack("    (Use this token when configuring your Iran Hub)")
+				color.HiBlack("    (For the full pairing token, run: hedioum-tunnel show-token)")
 			}
 
 		case strings.Contains(action, "View Real-time Logs"):

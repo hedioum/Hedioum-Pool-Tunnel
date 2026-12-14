@@ -16,7 +16,7 @@ shot() { # name page language
 FAILED=0
 for l in en fa; do shot 1-setup main $l; done
 sudo "$CLI" install --uid "$(id -u)"
-for l in en fa; do shot 2-welcome main $l; shot 3-add add $l; done
+for l in en fa; do shot 2-welcome main $l; shot 3-add add $l; shot 3-server server $l; done
 # An address from the documentation range: never answers, so this shows "connecting".
 python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps({'v':2,'ip':'192.0.2.1','auth':'0'*32,'eps':{'tls':443}}).encode()).decode().rstrip('='))" | "$CLI" add --name "My server"
 for l in en fa; do shot 4-idle main $l; shot 5-settings settings $l; done

@@ -28,13 +28,26 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
 
+  # Sets up real servers over SSH: this disposable machine itself, and two other systems.
+  server-setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: go build -o /tmp/hedioum-client ./cmd/hedioum-client && go test -c -o /tmp/client.test ./internal/client
+      - run: ./scripts/server-setup-e2e.sh debian:12
+      - run: ./scripts/server-setup-e2e.sh ubuntu:22.04
+      - run: ./scripts/server-setup-e2e.sh host
+
   macos:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-15, macos-26, macos-15-intel, macos-26-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6

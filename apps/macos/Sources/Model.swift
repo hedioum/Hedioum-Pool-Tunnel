@@ -73,6 +73,32 @@ enum Tool {
         }
     }
 
+    /// Runs the tool and hands over each line of JSON as it arrives; returns the last one.
+    static func events(_ args: [String], input: String, each: @escaping @MainActor (SetupEvent) -> Void) async -> SetupEvent? {
+        let p = Process(), out = Pipe(), inp = Pipe()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = inp
+        do {
+            try p.run()
+            try inp.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+            try inp.fileHandleForWriting.close()
+        } catch { return nil }
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        var last: SetupEvent?
+        do {
+            for try await line in out.fileHandleForReading.bytes.lines {
+                guard let ev = try? d.decode(SetupEvent.self, from: Data(line.utf8)) else { continue }
+                last = ev
+                await each(ev)
+            }
+        } catch { return nil }
+        return last?.done == true ? last : nil
+    }
+
     static func call(_ args: [String], input: String? = nil) async -> Response? {
         let o = await run([args[0], "--json"] + args.dropFirst(), input: input)
         let d = JSONDecoder()
@@ -80,6 +106,40 @@ enum Tool {
         return try? d.decode(Response.self, from: o.out)
     }
 }
+
+/// One line of "server-check" and "server-setup".
+struct SetupEvent: Codable, Equatable {
+    var step: String?
+    var done: Bool?
+    var fingerprint: String?
+    var system: String?
+    var movesSsh: Int?
+    var token: String?
+    var closed: [String]?
+    var code: String?
+    var error: String?
+}
+
+/// What the user types about a new server. Kept in memory only until the setup ends.
+struct ServerForm {
+    var host = ""
+    var port = "22"
+    var user = "root"
+    var useKey = false
+    var password = ""
+    var keyFile = ""
+    var hostKey = ""
+
+    var ready: Bool { !host.trimmingCharacters(in: .whitespaces).isEmpty && !user.isEmpty && Int(port) != nil && (useKey || !password.isEmpty) }
+
+    var json: String {
+        let v: [String: Any] = ["host": host, "port": Int(port) ?? 22, "user": user, "password": password,
+                                "use_key": useKey, "key_file": useKey ? keyFile : "", "host_key": hostKey]
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: v)) ?? Data(), as: UTF8.self)
+    }
+}
+
+enum SetupStage: Equatable { case form, checking, hostKey(String), confirm(SetupEvent), running(String), done([String]) }
 
 @MainActor
 final class Model: ObservableObject {
@@ -91,6 +151,11 @@ final class Model: ObservableObject {
     @Published var up: Double = 0
     @Published var loginItem = FileManager.default.fileExists(atPath: Model.loginPlist)
 
+    @Published var form = ServerForm()
+    @Published var stage = SetupStage.form
+    @Published var setupFailure: SetupEvent?
+
+    var show: (() -> Void)?
     var visible = false { didSet { if visible { poll() } } }
     var onChange: (() -> Void)?
 
@@ -160,6 +225,68 @@ final class Model: ObservableObject {
         if let r, !r.ok { message = r.error }
         return r?.ok ?? false
     }
+
+    // MARK: setting up a new server
+
+    var settingUp: Bool {
+        switch stage {
+        case .checking, .running: return true
+        default: return false
+        }
+    }
+
+    func resetSetup() {
+        guard !settingUp else { return }
+        stage = .form
+        setupFailure = nil
+        form.password = ""
+        form.hostKey = ""
+    }
+
+    /// First call: shows the server's key. After the user accepts it: logs in and looks.
+    func checkServer(accept key: String = "") {
+        form.hostKey = key
+        stage = .checking
+        setupFailure = nil
+        Task {
+            let ev = await Tool.events(["server-check"], input: form.json) { _ in }
+            if let fp = ev?.fingerprint { stage = .hostKey(fp) } else if let ev, ev.error == nil { stage = .confirm(ev) } else { fail(ev) }
+        }
+    }
+
+    /// Adds a server that is already set up, or sets up a fresh one and adds it.
+    func finishServer(_ found: SetupEvent) {
+        stage = .running("connect")
+        Task {
+            var ev: SetupEvent? = found
+            if found.token == nil {
+                ev = await Tool.events(["server-setup"], input: form.json) { e in
+                    if let s = e.step { self.stage = .running(s) }
+                }
+            }
+            guard let ev, let token = ev.token else { return fail(ev) }
+            guard await send(["add", "--name", form.host], input: token) else {
+                return fail(SetupEvent(error: message))
+            }
+            form = ServerForm()
+            stage = .done(ev.closed ?? [])
+        }
+    }
+
+    private func fail(_ ev: SetupEvent?) {
+        setupFailure = ev ?? SetupEvent(code: "internal", error: "the setup ended unexpectedly")
+        stage = .form
+    }
+
+    func chooseKey() {
+        let p = NSOpenPanel()
+        p.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
+        p.showsHiddenFiles = true
+        if p.runModal() == .OK, let u = p.url { form.keyFile = u.path }
+        show?()  // the dialog closed the panel
+    }
+
+    func toggleIfOff() { if !isOn { toggle() } }
 
     func toggle() { Task { await send([isOn ? "down" : "up"]) } }
 

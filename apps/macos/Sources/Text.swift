@@ -17,6 +17,31 @@ struct T {
         }
     }
 
+    func step(_ s: String) -> String {
+        switch s {
+        case "download": return self("Downloading Hedioum on the server…", "دانلود هدیوم روی سرور…")
+        case "configure": return self("Setting up the server…", "تنظیم سرور…")
+        case "verify": return self("Testing the login and the tunnel…", "تست ورود و تانل…")
+        default: return self("Connecting to the server…", "اتصال به سرور…")
+        }
+    }
+
+    func setupProblem(_ e: SetupEvent) -> String {
+        let more = e.error.map { "\n\n" + $0 } ?? ""
+        switch e.code {
+        case "unreachable": return self("The server does not answer at this address and port.", "سرور روی این آدرس و پورت جواب نمی‌دهد.")
+        case "login_failed": return self("The server did not accept this user and password or key.", "سرور این نام کاربری و رمز یا کلید را قبول نکرد.") + (e.error?.contains("unable to authenticate") == true ? "" : more)
+        case "host_key_changed": return self("The server's key changed since you accepted it. Stop if you did not expect this.", "کلید سرور نسبت به چیزی که تأیید کردید عوض شده است. اگر انتظارش را نداشتید ادامه ندهید.")
+        case "not_root": return self("This user cannot run commands as root without a password. Use root.", "این کاربر بدون رمز دسترسی root ندارد. با root وارد شوید.")
+        case "password_expired": return self("The server wants a new password. Log in once in Terminal, change it, then come back.", "سرور رمز تازه می‌خواهد. یک بار از ترمینال وارد شوید، رمز را عوض کنید و برگردید.")
+        case "unsupported_server": return self("This server is not supported. A fresh Ubuntu or Debian works.", "این سرور پشتیبانی نمی‌شود. یک اوبونتو یا دبیان تازه مناسب است.") + more
+        case "ports_busy": return self("Other programs use ports the tunnel needs. Nothing was changed. Ports: ", "برنامه‌های دیگری از پورت‌های لازم استفاده می‌کنند. چیزی تغییر نکرد. پورت‌ها: ") + (e.error ?? "")
+        case "server_is_hub": return self("This server is set up as an Iran hub, not as a foreign server.", "این سرور به عنوان هاب ایران تنظیم شده، نه سرور خارج.")
+        case "setup_reverted": return self("The setup did not pass its test, so it was undone.", "تنظیم سرور از تست رد نشد و تغییرات برگردانده شد.") + more
+        default: return e.error ?? self("The setup failed.", "تنظیم سرور انجام نشد.")
+        }
+    }
+
     func problem(_ code: String?, _ text: String?) -> String? {
         switch code {
         case nil, "": return text

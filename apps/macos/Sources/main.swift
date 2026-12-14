@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
         model.onChange = { [weak self] in self?.updateIcon() }
+        model.show = { [weak self] in if self?.window == nil { self?.show() } }
         updateIcon()
         model.start()
 

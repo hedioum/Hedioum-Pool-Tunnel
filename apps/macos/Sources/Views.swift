@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Page: String { case main, add, settings }
+enum Page: String { case main, add, server, settings }
 
 struct Panel: View {
     @ObservedObject var model: Model
@@ -14,6 +14,7 @@ struct Panel: View {
             switch page {
             case .main: MainPage(model: model, t: t, page: $page)
             case .add: AddPage(model: model, t: t, page: $page)
+            case .server: ServerPage(model: model, t: t, page: $page)
             case .settings: SettingsPage(model: model, t: t, page: $page, language: $language)
             }
         }
@@ -107,11 +108,13 @@ struct MainPage: View {
     private var welcome: some View {
         VStack(spacing: 10) {
             Image(systemName: "server.rack").font(.system(size: 34)).foregroundStyle(.tint)
-            Text(t("Add your server", "سرورتان را اضافه کنید")).font(.headline)
-            Text(t("Paste the pairing token your foreign server printed.", "توکن اتصالی را که سرور خارج نشان داده وارد کنید."))
+            Text(t("Connect to your server", "اتصال به سرور شما")).font(.headline)
+            Text(t("You need a server outside Iran.", "به یک سرور خارج از ایران نیاز دارید."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button { page = .add } label: { Text(t("Add server", "افزودن سرور")).frame(maxWidth: .infinity) }
+            Button { page = .add } label: { Text(t("I have a Hedioum server", "سرور هدیوم دارم")).frame(maxWidth: .infinity) }
                 .controlSize(.large).buttonStyle(.borderedProminent)
+            Button { page = .server } label: { Text(t("Set up a new server", "سرور جدید بساز")).frame(maxWidth: .infinity) }
+                .controlSize(.large)
         }
     }
 
@@ -179,6 +182,13 @@ struct AddPage: View {
     @Binding var page: Page
     @State private var name = ""
     @State private var token = ""
+    @State private var host = ""
+
+    // A key from before v0.9: it does not say where the server is.
+    private var old: Bool {
+        let k = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        return k.count == 32 && k.allSatisfy(\.isHexDigit)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -190,19 +200,140 @@ struct AddPage: View {
                 .environment(\.layoutDirection, .leftToRight)
                 .frame(height: 90)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.4)))
+            if old {
+                Text(t("This is an old token. Enter the server's address too.", "این توکن قدیمی است. آدرس سرور را هم وارد کنید."))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TextField(t("Server address", "آدرس سرور"), text: $host).textFieldStyle(.roundedBorder)
+            }
             if let m = model.message { Notice(text: m) }
+            if model.busy && old { ProgressView(t("Looking for the server's ports…", "پیدا کردن پورت‌های سرور…")).controlSize(.small) }
             HStack {
                 Button(t("Paste", "چسباندن")) { token = NSPasteboard.general.string(forType: .string) ?? token }
                 Spacer()
                 Button(t("Save", "ذخیره")) {
-                    Task { if await model.send(["add", "--name", name], input: token) { page = .main } }
+                    Task { if await model.send(["add", "--name", name] + (old ? ["--host", host] : []), input: token) { page = .main } }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(model.busy || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(model.busy || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (old && host.isEmpty))
             }
+            Divider()
+            Button(t("No server yet? Set one up", "هنوز سرور ندارید؟ بسازید")) { page = .server }.buttonStyle(.link)
         }
         .onAppear { model.message = nil }
+    }
+}
+
+struct ServerPage: View {
+    @ObservedObject var model: Model
+    let t: T
+    @Binding var page: Page
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Header(title: t("Set up a server", "ساخت سرور"), page: $page).disabled(model.settingUp)
+            switch model.stage {
+            case .form: form
+            case .checking: working(t("Connecting to the server…", "اتصال به سرور…"))
+            case .hostKey(let key): hostKey(key)
+            case .confirm(let found): confirm(found)
+            case .running(let step): working(t.step(step))
+            case .done(let closed): done(closed)
+            }
+        }
+        .onDisappear { model.resetSetup() }
+    }
+
+    private func text(_ s: String) -> some View {
+        Text(s).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func buttons(_ go: String, _ action: @escaping () -> Void) -> some View {
+        HStack {
+            Button(t("Cancel", "انصراف")) { model.resetSetup() }
+            Spacer()
+            Button(go, action: action).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+        }
+    }
+
+    @ViewBuilder private var form: some View {
+        text(t("Use a fresh Ubuntu or Debian server outside Iran. Enter the login your provider gave you; it is not saved.",
+               "یک سرور تازه‌ی اوبونتو یا دبیان خارج از ایران لازم است. مشخصات ورودی را که از فروشنده گرفته‌اید وارد کنید؛ ذخیره نمی‌شود."))
+        Group {
+            HStack {
+                TextField(t("Server address", "آدرس سرور"), text: $model.form.host)
+                TextField("22", text: $model.form.port).frame(width: 52).accessibilityLabel(t("SSH port", "پورت SSH"))
+            }
+            TextField(t("User", "نام کاربری"), text: $model.form.user)
+            Picker("", selection: $model.form.useKey) {
+                Text(t("Password", "رمز")).tag(false)
+                Text(t("SSH key", "کلید SSH")).tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            if model.form.useKey {
+                HStack {
+                    Text(model.form.keyFile.isEmpty ? t("This Mac's usual keys", "کلیدهای معمول این مک") : (model.form.keyFile as NSString).lastPathComponent)
+                        .font(.callout).lineLimit(1)
+                    Spacer()
+                    Button(t("Choose…", "انتخاب…")) { model.chooseKey() }
+                }
+                SecureField(t("Key passphrase, if it has one", "رمز کلید، اگر دارد"), text: $model.form.password)
+            } else {
+                SecureField(t("Password", "رمز"), text: $model.form.password)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        if let e = model.setupFailure { Notice(text: t.setupProblem(e)) }
+        HStack {
+            Spacer()
+            Button(t("Continue", "ادامه")) { model.checkServer() }
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!model.form.ready)
+        }
+    }
+
+    @ViewBuilder private func hostKey(_ key: String) -> some View {
+        Text(t("Is this your server?", "این سرور شماست؟")).font(.headline)
+        text(t("This is the server's key. If your provider shows one, compare them. Your password is sent only after you continue.",
+               "این کلید سرور است. اگر فروشنده کلید را نشان می‌دهد مقایسه کنید. رمز شما فقط بعد از زدن ادامه فرستاده می‌شود."))
+        Text(key).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            .environment(\.layoutDirection, .leftToRight).fixedSize(horizontal: false, vertical: true)
+        buttons(t("Continue", "ادامه")) { model.checkServer(accept: key) }
+    }
+
+    @ViewBuilder private func confirm(_ found: SetupEvent) -> some View {
+        if found.token != nil {
+            Text(t("Hedioum is already on this server", "هدیوم از قبل روی این سرور هست")).font(.headline)
+            text(t("Nothing on the server will change. Its connection is added to this Mac.", "چیزی روی سرور تغییر نمی‌کند. فقط اتصالش به این مک اضافه می‌شود."))
+            buttons(t("Add", "افزودن")) { model.finishServer(found) }
+        } else {
+            Text(t("Ready to install", "آماده‌ی نصب")).font(.headline)
+            if let s = found.system { Text(s).font(.callout).environment(\.layoutDirection, .leftToRight) }
+            text(t("Hedioum will be installed on this server and run there from now on.", "هدیوم روی این سرور نصب می‌شود و از این به بعد آنجا اجرا می‌ماند."))
+            if let p = found.movesSsh {
+                text(t("The server's own SSH moves to port \(p). Logging in on port 22 keeps working. If the new login fails, the server takes the change back by itself.",
+                       "سرویس SSH سرور به پورت \(p) می‌رود. ورود از پورت ۲۲ مثل قبل کار می‌کند. اگر ورود دوباره موفق نشود، سرور خودش تغییر را برمی‌گرداند."))
+            }
+            buttons(t("Install", "نصب")) { model.finishServer(found) }
+        }
+    }
+
+    private func working(_ what: String) -> some View {
+        VStack(spacing: 10) {
+            ProgressView()
+            Text(what).font(.callout)
+            text(t("This can take a few minutes.", "ممکن است چند دقیقه طول بکشد."))
+        }
+        .frame(maxWidth: .infinity, minHeight: 110)
+    }
+
+    @ViewBuilder private func done(_ closed: [String]) -> some View {
+        Label(t("Your server is ready", "سرور شما آماده است"), systemImage: "checkmark.circle.fill").font(.headline).foregroundStyle(.green)
+        if !closed.isEmpty {
+            text(t("It works, but these ports did not answer. Opening them in your provider's firewall makes the tunnel harder to block: ",
+                   "کار می‌کند، ولی این پورت‌ها جواب ندادند. اگر در فایروال فروشنده بازشان کنید، بستن تانل سخت‌تر می‌شود: ") + closed.joined(separator: ", "))
+        }
+        Button { page = .main; model.toggleIfOff() } label: { Text(t("Connect", "اتصال")).frame(maxWidth: .infinity) }
+            .controlSize(.large).buttonStyle(.borderedProminent)
     }
 }
 

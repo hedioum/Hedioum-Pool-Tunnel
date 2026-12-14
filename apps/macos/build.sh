@@ -1,14 +1,21 @@
 #!/bin/bash
-# Builds Hedioum.app and Hedioum-<version>-arm64.dmg into out/. Needs macOS with the
-# Xcode command line tools and Go; no Apple developer account: the signature is ad-hoc.
+# Builds Hedioum.app and Hedioum-<version>.dmg into out/. Needs macOS with the
+# Xcode command line tools and Go; one app for Apple Silicon
+# and Intel; no Apple developer account: the signature is ad-hoc.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 VERSION=$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/client/helper.go)
 APP=out/Hedioum.app
 rm -rf "$APP" out/dmg && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$APP/Contents/MacOS/hedioum-client" ./cmd/hedioum-client
-swiftc -O -swift-version 5 -target arm64-apple-macos13.0 -o "$APP/Contents/MacOS/Hedioum" apps/macos/Sources/*.swift
+PARTS=$(mktemp -d)
+for arch in arm64 x86_64; do
+	CGO_ENABLED=0 GOOS=darwin GOARCH=${arch/x86_64/amd64} go build -trimpath -ldflags="-s -w" -o "$PARTS/client-$arch" ./cmd/hedioum-client
+	swiftc -O -swift-version 5 -target $arch-apple-macos13.0 -o "$PARTS/app-$arch" apps/macos/Sources/*.swift
+done
+lipo -create -output "$APP/Contents/MacOS/hedioum-client" "$PARTS"/client-*
+lipo -create -output "$APP/Contents/MacOS/Hedioum" "$PARTS"/app-*
+for f in "$APP"/Contents/MacOS/*; do lipo "$f" -verify_arch arm64 x86_64; done
 sed -e "s/@VERSION@/$VERSION/" -e "s/@SHORT@/${VERSION%%-*}/" apps/macos/Info.plist >"$APP/Contents/Info.plist"
 
 SET=$(mktemp -d)/AppIcon.iconset
@@ -27,7 +34,7 @@ mkdir out/dmg
 cp -R "$APP" out/dmg/
 cp apps/macos/README-FIRST.txt out/dmg/
 ln -s /Applications out/dmg/Applications
-DMG="out/Hedioum-$VERSION-arm64.dmg"
+DMG="out/Hedioum-$VERSION.dmg"
 hdiutil create -quiet -volname Hedioum -srcfolder out/dmg -fs HFS+ -format UDZO -ov "$DMG"
 (cd out && shasum -a 256 "$(basename "$DMG")" >"$(basename "$DMG").sha256")
 ls -la out
