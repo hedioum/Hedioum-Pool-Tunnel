@@ -64,7 +64,7 @@ resolver() { # "stub": systemd-resolved; anything else: the lines of the file
 	fi
 }
 # Stands in for the system's service manager: starts the service again whenever it dies.
-helper_up() { docker exec -d client bash -c 'echo $$ >/run/loop.pid; while :; do hedioum-client helper; sleep 2; done'; sleep 2; }
+helper_up() { docker exec -d client bash -c 'echo $$ >/run/loop.pid; install -d -m 700 /var/lib/hedioum-client /var/log/hedioum-client; while :; do hedioum-client helper 2>>/run/helper.txt; sleep 2; done'; sleep 3; }
 snapshot() { on 'ip rule; ip -6 rule; ip route show table all | grep -v "cache\|fe80"; nft list ruleset; ls -l /etc/resolv.conf | cut -c1-10; cat /etc/resolv.conf; cat /proc/sys/net/ipv4/conf/eth0/rp_filter'; }
 
 # What may cross the bridge: the server, the local network without DNS, and DHCP.
@@ -85,6 +85,7 @@ sudo timeout 6 tcpdump -n -l -i br-lan1 "src net 10.71.1.0/24 and not src host 1
 check "(the leak detector sees what leaves without a tunnel)" grep -q 'leak.*example.org' "$W/leaks"
 snapshot >"$W/before"
 helper_up
+[ "$(field state)" = disconnected ] || { echo "the service does not run"; on 'cat /run/helper.txt /var/log/hedioum-client/*'; exit 1; }
 check "bad token refused" no on 'echo nonsense | hedioum-client add'
 check "token saved" on "echo '$TOKEN' | hedioum-client add --name ci"
 check "the state is private" on '[ "$(stat -c %a /var/lib/hedioum-client/state.json)" = 600 ]'
