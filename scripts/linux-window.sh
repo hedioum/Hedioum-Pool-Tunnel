@@ -8,7 +8,7 @@ APP=$(realpath "$1")/hedioum; mkdir -p "$3"; OUT=$(realpath "$3"); FAILED=0
 check() { local n=$1; shift; if "$@" >/tmp/out 2>&1; then echo "PASS  $n"; else echo "FAIL  $n"; FAILED=1; tail -5 /tmp/out; fi; }
 sudo install -m 755 "$2" /usr/bin/hedioum-client
 sudo install -d -m 700 /var/lib/hedioum-client /var/log/hedioum-client
-export DISPLAY=:7 LIBGL_ALWAYS_SOFTWARE=1 GTK_A11Y=none
+export DISPLAY=:7 LIBGL_ALWAYS_SOFTWARE=1
 Xvfb :7 -screen 0 900x900x24 +extension GLX >/dev/null 2>&1 & sleep 2
 metacity --sm-disable >/dev/null 2>&1 & sleep 1
 language() { mkdir -p ~/.config/hedioum; echo "$1" >~/.config/hedioum/language; }
