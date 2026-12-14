@@ -202,7 +202,11 @@ func rules(family int) []*netlink.Rule {
 	return out
 }
 
-func ours(r netlink.Rule) bool { return r.Priority >= rulePrio && r.Priority <= rulePrio+3 }
+// ours leaves another program's rule alone, even at one of our priorities.
+func ours(r netlink.Rule) bool {
+	return r.Priority >= rulePrio && r.Priority <= rulePrio+3 &&
+		(r.Table == routeTable || r.Mark == pipeMark || r.Table == unix.RT_TABLE_MAIN && r.SuppressPrefixlen == 0)
+}
 
 func (c *linuxNet) addRules() error {
 	for _, f := range families() {

@@ -2,7 +2,7 @@ name: hedioum-client
 arch: ${ARCH}
 version: ${VERSION}
 section: net
-maintainer: Hedioum <noreply@hedioum.com>
+maintainer: Hedioum <10974828+mhrezaei@users.noreply.github.com>
 description: |
   Sends the traffic of this computer through your own Hedioum server.
   With a kill switch, a window in English and Persian, and a command line tool.

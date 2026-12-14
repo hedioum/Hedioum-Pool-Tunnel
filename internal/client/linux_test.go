@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -129,6 +130,11 @@ func TestLinuxRoutingRules(t *testing.T) {
 				t.Errorf("%+v goes %s", p, got)
 			}
 		}
+	}
+	foreign := *netlink.NewRule()
+	foreign.Priority, foreign.Table = rulePrio, 100
+	if ours(foreign) {
+		t.Error("another program's rule would be removed")
 	}
 	if strings.HasPrefix(tunDevice, "hedioum") || routeTable >= 0x6864 {
 		t.Error("collides with the hub's gateway")
