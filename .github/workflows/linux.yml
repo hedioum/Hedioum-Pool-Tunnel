@@ -50,3 +50,14 @@ jobs:
           flutter analyze
           flutter test
           flutter build linux --release
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: Open the window
+        timeout-minutes: 5
+        run: |
+          sudo apt-get install -qy xvfb metacity xdotool imagemagick fonts-noto-color-emoji libgl1-mesa-dri libegl1
+          CGO_ENABLED=0 go build -o /tmp/hedioum-client ./cmd/hedioum-client
+          ./scripts/linux-window.sh apps/mobile/build/linux/x64/release/bundle /tmp/hedioum-client shots
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: {name: linux-window, path: shots}
