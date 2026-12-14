@@ -144,18 +144,18 @@ func (h *Helper) Run(ctx context.Context, ln net.Listener) error {
 func (h *Helper) serve(c net.Conn) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	// Read first, even from a stranger: closing on an unread request would look like a
+	// service that is not running.
+	var req Request
 	var resp Response
+	bad := json.NewDecoder(io.LimitReader(c, maxRequest)).Decode(&req)
 	if uid, err := peerUID(c); err != nil || (uid != 0 && uid != h.store.OwnerUID) {
 		slog.Warn("refused a request from another user", "uid", uid, "err", err)
 		resp.Error = "not allowed for this user"
+	} else if bad != nil {
+		resp.Error = "bad request"
 	} else {
-		var req Request
-		r := bufio.NewReader(io.LimitReader(c, maxRequest))
-		if err := json.NewDecoder(r).Decode(&req); err != nil {
-			resp.Error = "bad request"
-		} else {
-			resp = h.handle(req)
-		}
+		resp = h.handle(req)
 	}
 	_ = json.NewEncoder(c).Encode(resp)
 }
