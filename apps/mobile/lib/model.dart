@@ -316,6 +316,7 @@ class Model extends ChangeNotifier {
       final f = File('$dir/$name');
       if (await f.exists()) out.write('\n== $name ==\n${await f.readAsString()}');
     }
+    out.write('\n== android ==\n${await Android.call<String>('crash')}');
     return out.toString();
   }
 

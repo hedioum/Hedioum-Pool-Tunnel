@@ -79,11 +79,25 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** The phone, and what Android logged when the service died. An app sees only its own log. */
+    private fun crash(): String {
+        val log = ProcessBuilder(
+            "logcat", "-d", "-v", "time", "-b", "main,crash",
+            "DEBUG:V", "libc:F", "AndroidRuntime:E", "linker:W", "*:S",
+        ).redirectErrorStream(true).start()
+        return "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.SUPPORTED_ABIS.joinToString()}\n" +
+            log.inputStream.bufferedReader().readText().takeLast(20_000)
+    }
+
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "socket" -> result.success(noBackupFilesDir.resolve("state/service.sock").path)
             "connect" -> connect(result)
             "system" -> result.success(system())
+            "crash" -> thread {
+                val text = runCatching(::crash).getOrElse { it.toString() }
+                runOnUiThread { result.success(text) }
+            }
             "language" -> {
                 getSharedPreferences("app", MODE_PRIVATE).edit().putString("language", call.arguments as String).apply()
                 result.success(null)
