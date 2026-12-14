@@ -5,7 +5,7 @@ name: Desktop client
 
 on:
   push:
-    branches: ['feature/macos-client']
+    branches: ['feature/macos-client', 'feature/linux-client']
   pull_request:
   workflow_dispatch:
 
