@@ -88,7 +88,7 @@ Xvfb :7 -screen 0 440x780x24 +extension GLX >/dev/null 2>&1 & X=\$!; sleep 2
 xdotool search --name '^Hedioum\$' >/tmp/window.id; import -window root /tmp/shot.png; kill \$A; sleep 1; kill \$X; grep -q . /tmp/window.id
 P
 	check "the window opens ($1)" on 'timeout 60 runuser -u tester -- bash /tmp/window.sh || { cat /tmp/window.log; exit 1; }'
-	[ -n "$SHOTS" ] && mkdir -p "$SHOTS" && docker cp -q client:/tmp/shot.png "$SHOTS/$(echo "$IMAGE" | tr ':/' '--')-$1.png"
+	[ -n "$SHOTS" ] && mkdir -p "$SHOTS" && on "cat /tmp/shot.png" >"$SHOTS/$(echo "$IMAGE" | tr ':/' '--')-$1.png"
 }
 snapshot() { on 'ip rule; ip -6 rule; ip route show table all | grep -v "cache\|fe80"; nft list tables | grep -v "ip nat"; ls -l /etc/resolv.conf | cut -c1-10; cat /etc/resolv.conf; cat /proc/sys/net/ipv4/conf/eth0/rp_filter'; }
 
