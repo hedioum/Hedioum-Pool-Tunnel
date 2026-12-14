@@ -37,6 +37,8 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter analyze
           flutter test
+      - name: Engine on 32-bit phones
+        run: CGO_ENABLED=0 GOARCH=386 go test ./internal/...
       - name: Build
         run: ./apps/mobile/build-apk.sh
       - uses: actions/upload-artifact@v5

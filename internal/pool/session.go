@@ -25,8 +25,9 @@ type YamuxSession struct {
 	// Atomic counters for real-time bandwidth calculation (Bytes). bytesTransferred
 	// is reset every health interval for the Mbps gauge; cumulativeBytes is never
 	// reset and drives the lifecycle transfer budget.
-	bytesTransferred uint64
-	cumulativeBytes  uint64
+	// The atomic types keep them aligned on 32-bit phones and routers.
+	bytesTransferred atomic.Uint64
+	cumulativeBytes  atomic.Uint64
 
 	// Protocol-aware lifecycle (see lifecycle.go). A non-SSH pipe retires after
 	// retireAfter OR byteBudget, whichever comes first; SSH retires on the long
@@ -49,7 +50,7 @@ type YamuxSession struct {
 	mu           sync.RWMutex
 
 	// Adaptive mode (see adaptive.go).
-	loadKbps  int64
+	loadKbps  atomic.Int64
 	askedAt   atomic.Int64
 	lastHeard atomic.Int64
 	probing   atomic.Bool
@@ -83,7 +84,7 @@ func (ys *YamuxSession) ShouldRetire() bool {
 	if ys.retireAfter > 0 && time.Since(ys.bornAt) >= ys.retireAfter {
 		return true
 	}
-	if ys.byteBudget > 0 && atomic.LoadUint64(&ys.cumulativeBytes) >= ys.byteBudget {
+	if ys.byteBudget > 0 && ys.cumulativeBytes.Load() >= ys.byteBudget {
 		return true
 	}
 	return false
@@ -108,8 +109,8 @@ func (m *monitoredStream) Read(b []byte) (int, error) {
 	n, err := m.Conn.Read(b)
 	if n > 0 {
 		m.parent.heard()
-		atomic.AddUint64(&m.parent.bytesTransferred, uint64(n))
-		atomic.AddUint64(&m.parent.cumulativeBytes, uint64(n))
+		m.parent.bytesTransferred.Add(uint64(n))
+		m.parent.cumulativeBytes.Add(uint64(n))
 
 		// Enforce Hard Rate Limit (Token Bucket) AFTER reading.
 		// This forces the app to consume data slowly, filling up the OS socket buffer.
@@ -140,8 +141,8 @@ func (m *monitoredStream) Write(b []byte) (int, error) {
 	m.parent.asked()
 	n, err := m.Conn.Write(b)
 	if n > 0 {
-		atomic.AddUint64(&m.parent.bytesTransferred, uint64(n))
-		atomic.AddUint64(&m.parent.cumulativeBytes, uint64(n))
+		m.parent.bytesTransferred.Add(uint64(n))
+		m.parent.cumulativeBytes.Add(uint64(n))
 	}
 	return n, err
 }
@@ -162,7 +163,7 @@ func (ys *YamuxSession) OpenStream() (net.Conn, error) {
 
 // GetAndResetBytes atomically fetches the total transferred bytes since the last check, and resets the counter to 0.
 func (ys *YamuxSession) GetAndResetBytes() uint64 {
-	return atomic.SwapUint64(&ys.bytesTransferred, 0)
+	return ys.bytesTransferred.Swap(0)
 }
 
 // UpdateChaosLimit shifts the bandwidth cap randomly and updates the Hard Rate Limiter.
@@ -262,7 +263,7 @@ func (ys *YamuxSession) Age() time.Duration {
 // CumulativeBytes reports total bytes moved over this connection's whole lifetime
 // (never reset), used for the transfer-budget retirement.
 func (ys *YamuxSession) CumulativeBytes() uint64 {
-	return atomic.LoadUint64(&ys.cumulativeBytes)
+	return ys.cumulativeBytes.Load()
 }
 
 func (ys *YamuxSession) IdleTime() time.Duration {

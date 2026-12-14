@@ -3,7 +3,6 @@ package pool
 import (
 	"log/slog"
 	"math/rand"
-	"sync/atomic"
 	"time"
 )
 
@@ -183,5 +182,5 @@ func (ys *YamuxSession) silentFor(now time.Time) time.Duration {
 	return now.Sub(time.Unix(0, at))
 }
 
-func (ys *YamuxSession) setLoad(mbps float64) { atomic.StoreInt64(&ys.loadKbps, int64(mbps*1000)) }
-func (ys *YamuxSession) getLoad() float64     { return float64(atomic.LoadInt64(&ys.loadKbps)) / 1000 }
+func (ys *YamuxSession) setLoad(mbps float64) { ys.loadKbps.Store(int64(mbps * 1000)) }
+func (ys *YamuxSession) getLoad() float64     { return float64(ys.loadKbps.Load()) / 1000 }
