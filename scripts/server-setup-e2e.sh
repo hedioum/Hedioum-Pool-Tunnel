@@ -78,7 +78,10 @@ check "and on 2022" ssh_in 2022
 check "the service survives a restart" on "systemctl restart hedioum && sleep 3 && systemctl is-active hedioum && systemctl is-enabled hedioum"
 check "no leftovers" on "! ls -d /root/.hedioum-setup* /run/hedioum-undo 2>/dev/null && ! systemctl is-active -q hedioum-undo.timer"
 KEY=$(on "sed -n 's/.*\"auth_token\": *\"\([^\"]*\)\".*/\1/p' /etc/hedioum/hedioum.json")
-check "the key is in no log" on "! journalctl --no-pager | grep -qF $KEY"
+# Searched outside "on": its sudo would log the search, key included.
+on "journalctl --no-pager" >"$W/journal"
+check "the log was read" grep -q hedioum "$W/journal"
+check "the key is in no log" sh -c "[ -n '$KEY' ] && ! grep -F '$KEY' '$W/journal'"
 check "an existing server gives the same token" [ "$(root | $C server-check | field token)" = "$TOKEN" ]
 check "the old-style key finds the same ports" env HEDIOUM_LIVE_TOKEN="$TOKEN" /tmp/client.test -test.run TestUpgradeTokenLive -test.v
 [ "$1" = host ] || docker rm -f vps >/dev/null
