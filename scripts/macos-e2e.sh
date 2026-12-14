@@ -70,7 +70,8 @@ shared() { python3 -c "import json,sys; print(json.load(open('$WORK/share.json')
 check "a shared server is locked" sh -c "! echo '$(shared share)' | '$CLIENT' add --code 0000-0000-0000"
 check "its code opens it" sh -c "'$CLIENT' remove '$ID' && echo '$(shared share)' | '$CLIENT' add --code '$(shared passcode)' && '$CLIENT' status | grep ' ci\$'"
 check "the plain form is a token" sh -c "'$CLIENT' share --plain $(field active) | python3 -c \"import base64,sys; print(base64.urlsafe_b64decode(sys.stdin.read().strip()+'=='))\" | grep $KEY"
-check "another user gets no token" sh -c "! sudo -u nobody '$CLIENT' share --plain $(field active) | grep ."
+cp "$CLIENT" /tmp/hc; chmod 755 /tmp/hc # the home folder is closed to others
+check "another user gets no token" sh -c "sudo perl -e '\$<=\$>=70; exec @ARGV' /tmp/hc share --plain $(field active) 2>&1 | grep 'not allowed'"
 T0=$(date +%s)
 check "up" "$CLIENT" up
 check "connected" wait_state connected 60

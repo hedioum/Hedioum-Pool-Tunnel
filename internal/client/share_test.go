@@ -54,7 +54,7 @@ func TestHelperShareAndDomain(t *testing.T) {
 	if r := h.handle(Request{Cmd: "share", ID: id}); !r.OK || r.Text != token {
 		t.Errorf("%+v", r)
 	}
-	if d := h.status().Servers[0].Domain; d != "" {
+	if d := h.status().Servers[0].Domain; d != "sni.example" {
 		t.Errorf("domain %q", d)
 	}
 	h.handle(Request{Cmd: "add", Token: pairing.Encode(pairing.Token{ExitIP: "203.0.113.1", AuthKey: strings.Repeat("a", 32),
