@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Hedioum
+Name[fa]=هدیوم
+Comment=Connect this computer through your own server
+Comment[fa]=اتصال این کامپیوتر از راه سرور خودتان
+Exec=/usr/lib/hedioum-app/hedioum
+Icon=com.hedioum.app
+Terminal=false
+Categories=Network;
+Keywords=VPN;tunnel;proxy;
+StartupNotify=true
+StartupWMClass=com.hedioum.app

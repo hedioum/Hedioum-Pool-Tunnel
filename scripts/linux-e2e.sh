@@ -1,12 +1,12 @@
 #!/bin/bash
-# Full-system test of the desktop client's service on Linux. The client lives in a
-# container, so its kill switch cannot cut this machine off; the foreign node runs here, at
+# Full-system test of the Linux packages: installation, the service, the window, upgrade
+# and removal. The client lives in a container, so its kill switch cannot cut this machine off; the foreign node runs here, at
 # an address the container reaches only through its gateway. Everything the container
 # sends crosses a bridge of this machine, which is where leaks are looked for.
-# Usage: linux-e2e.sh IMAGE CLIENT_BINARY SERVER_BINARY (static binaries)
+# Usage: linux-e2e.sh IMAGE PACKAGE_DIR SERVER_BINARY [PICTURE_DIR]
 set -uo pipefail
 [ "$(uname)" = Linux ] && [ -n "${CI:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ] || { echo "only for a disposable CI machine" >&2; exit 1; }
-IMAGE=$1 CLIENT=$(realpath "$2") SERVER=$(realpath "$3")
+IMAGE=$1 PACKAGES=$(realpath "$2") SERVER=$(realpath "$3") SHOTS=${4:-}
 KEY=0123456789abcdef0123456789abcdef IP=203.0.113.10 IP6=2001:db8:1::10
 W=$(mktemp -d); chmod 755 "$W"; FAILED=0
 pass() { echo "PASS  $*"; }
@@ -22,7 +22,7 @@ set_to() { on "hedioum-client settings '$1'" >/dev/null; wait_state "${2:-connec
 
 docker build -q -t client-image - >/dev/null <<D || exit 1
 FROM $IMAGE
-RUN if command -v apt-get; then apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -qy systemd systemd-sysv dbus iproute2 iputils-ping nftables curl ca-certificates dnsutils procps && (DEBIAN_FRONTEND=noninteractive apt-get install -qy systemd-resolved || true); else dnf install -qy systemd systemd-resolved dbus iproute iputils nftables curl bind-utils procps-ng; fi
+RUN if command -v apt-get; then export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -qy systemd systemd-sysv dbus iproute2 iputils-ping curl ca-certificates dnsutils procps xvfb xdotool imagemagick && (apt-get install -qy systemd-resolved || true); elif command -v dnf; then dnf install -qy systemd systemd-resolved dbus iproute iputils curl bind-utils procps-ng xorg-x11-server-Xvfb xdotool ImageMagick; else pacman -Syu --noconfirm --needed systemd iproute2 iputils curl bind procps-ng nftables gtk3 libepoxy mesa xorg-server-xvfb xdotool imagemagick; fi
 CMD ["/sbin/init"]
 D
 docker rm -f client >/dev/null 2>&1; docker network rm lan1 lan2 >/dev/null 2>&1
@@ -54,7 +54,7 @@ server_down() { sudo pkill -9 -f "^$SERVER"; }
 server_up; pgrep -f "^$SERVER" >/dev/null || { cat "$W/server.log"; exit 1; }
 TOKEN=$(python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps({'v':2,'ip':'$IP','auth':'$KEY','eps':{'tls':18443,'imaps':18993,'smtps':18465}}).encode()).decode().rstrip('='))")
 
-docker run -d --name client --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /tmp --network lan1 -v "$CLIENT:/usr/bin/hedioum-client:ro" client-image >/dev/null || exit 1
+docker run -d --name client --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /tmp --network lan1 -v "$PACKAGES:/packages:ro" client-image >/dev/null || exit 1
 sleep 4
 on 'systemctl stop firewalld nftables 2>/dev/null; umount /etc/resolv.conf; true'
 resolver() { # "stub": systemd-resolved; anything else: the lines of the file
@@ -64,13 +64,30 @@ resolver() { # "stub": systemd-resolved; anything else: the lines of the file
 		on "systemctl stop systemd-resolved 2>/dev/null; rm -f /etc/resolv.conf; printf '$1' >/etc/resolv.conf"
 	fi
 }
-# Stands in for the system's service manager: starts the service again whenever it dies.
-helper_up() { on 'cat >/run/loop.sh' <<'L'
-echo $$ >/run/loop.pid
-install -d -m 700 /var/lib/hedioum-client /var/log/hedioum-client
-while :; do hedioum-client helper 2>>/run/helper.txt; sleep 2; done
-L
-docker exec -d client bash /run/loop.sh; sleep 3; }
+if on 'command -v apt-get' >/dev/null; then
+	add() { on 'DEBIAN_FRONTEND=noninteractive apt-get install -qy --reinstall --allow-downgrades /packages/*.deb'; }
+	remove() { on 'DEBIAN_FRONTEND=noninteractive apt-get remove -qy hedioum-client'; }
+	purge() { on 'DEBIAN_FRONTEND=noninteractive apt-get purge -qy hedioum-client'; }
+elif on 'command -v dnf' >/dev/null; then
+	add() { on 'rpm -q hedioum-client >/dev/null && exec dnf reinstall -qy /packages/*.rpm; dnf install -qy /packages/*.rpm'; }
+	remove() { on 'dnf remove -qy hedioum-client'; }
+	purge() { true; }
+else
+	add() { on 'rm -rf /opt/h; mkdir /opt/h && tar -C /opt/h --strip-components=1 -xzf /packages/*.tar.gz && /opt/h/install.sh'; }
+	remove() { on '/opt/h/uninstall.sh'; }
+	purge() { true; }
+fi
+wait_up() { for _ in $(seq 30); do on 'systemctl is-active hedioum-client && hedioum-client status' >/dev/null 2>&1 && return; sleep 1; done; on 'systemctl status --no-pager hedioum-client; journalctl -u hedioum-client --no-pager | tail'; return 1; }
+picture() { # NAME LANGUAGE: the real window, opened by the service's owner
+	on "cat >/tmp/window.sh" <<P
+export DISPLAY=:7 HOME=/home/tester LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1; mkdir -p ~/.config/hedioum; echo $2 >~/.config/hedioum/language
+Xvfb :7 -screen 0 440x780x24 +extension GLX >/dev/null 2>&1 & X=\$!; sleep 2
+/usr/lib/hedioum-app/hedioum >/tmp/window.log 2>&1 & A=\$!; sleep 12
+xdotool search --name '^Hedioum\$' >/tmp/window.id; import -window root /tmp/shot.png; kill \$A; sleep 1; kill \$X; grep -q . /tmp/window.id
+P
+	check "the window opens ($1)" on 'timeout 60 runuser -u tester -- bash /tmp/window.sh || { cat /tmp/window.log; exit 1; }'
+	[ -n "$SHOTS" ] && mkdir -p "$SHOTS" && docker cp -q client:/tmp/shot.png "$SHOTS/$(echo "$IMAGE" | tr ':/' '--')-$1.png"
+}
 snapshot() { on 'ip rule; ip -6 rule; ip route show table all | grep -v "cache\|fe80"; nft list ruleset; ls -l /etc/resolv.conf | cut -c1-10; cat /etc/resolv.conf; cat /proc/sys/net/ipv4/conf/eth0/rp_filter'; }
 
 # What may cross the bridge: the server, the local network without DNS, and DHCP.
@@ -81,6 +98,7 @@ leaks() { # NAME SECONDS COMMAND...: no packet may leave around the tunnel meanw
 	sleep 1; "$@" >/dev/null 2>&1; wait $t
 	check "$n" no grep . "$W/leaks"
 }
+on 'useradd -m tester; useradd -m other'
 try_out() { on 'for i in 1 2; do curl -4 -m 2 -s -o /dev/null https://1.1.1.1/; dig +time=1 +tries=1 leak$RANDOM.example.org @10.71.1.1; dig +time=1 +tries=1 leak$RANDOM.example.org @8.8.8.8; getent ahostsv4 leak$RANDOM.example.org; curl -m 2 -s -o /dev/null --interface eth0 https://1.1.1.1/; ping -c 1 -W 1 1.1.1.1; done'; }
 
 speed() { # one download, then four at once
@@ -93,9 +111,16 @@ check "before: IPv6 works" on "curl -6 -fsS -m 5 -o /dev/null http://[$IP6]:8080
 sudo timeout 6 tcpdump -n -l -i br-lan1 "src net 10.71.1.0/24 and not src host 10.71.1.1 and not ($ALLOWED)" >"$W/leaks" 2>/dev/null & T=$!; sleep 1; try_out >/dev/null 2>&1; wait $T
 check "(the leak detector sees what leaves without a tunnel)" grep -q 'leak.*example.org' "$W/leaks"
 speed without
+add >"$W/add" 2>&1 || { tail -20 "$W/add"; fail "installation"; exit 1; }
+grep -i 'did not start\|error\|warn' "$W/add" | head
+check "the service runs after the installation" wait_up || exit 1
+[ $FAILED = 0 ] || { tail "$W/add"; exit 1; }
+check "and starts with the system" on 'systemctl is-enabled hedioum-client'
+check "the window finds its libraries" on '! ldd /usr/lib/hedioum-app/hedioum /usr/lib/hedioum-app/lib/*.so | grep "not found"'
+check "the first user owns the service" on 'runuser -u tester -- hedioum-client settings "{}"'
+check "another one gets nothing" on '! runuser -u other -- hedioum-client settings "{}"'
+picture welcome en
 snapshot >"$W/before"
-helper_up
-[ "$(field state)" = disconnected ] || { echo "the service does not run"; on 'cat /run/helper.txt /var/log/hedioum-client/*'; exit 1; }
 check "bad token refused" no on 'echo nonsense | hedioum-client add'
 check "token saved" on "echo '$TOKEN' | hedioum-client add --name ci"
 check "the state is private" on '[ "$(stat -c %a /var/lib/hedioum-client/state.json)" = 600 ]'
@@ -124,6 +149,7 @@ check "IPv6 is refused at once" on "! timeout 2 curl -6 -sS -m 5 -o /dev/null ht
 check "the lock is on" [ "$(field locked)" = True ]
 on 'hedioum-client ping' >/dev/null; sleep 4; echo "      exit known: $([ -n "$(field exit_ip)" ] && echo yes || echo no), ping $(field ping)"
 speed with
+picture connected en; picture connected-fa fa
 
 echo "== failures under the lock =="
 on 'ip rule del prio 9001; ip rule del prio 9001; ip rule del prio 9003'
@@ -134,12 +160,26 @@ leaks "engine killed: nothing leaves" 8 try_out
 check "engine killed: back" web_soon
 server_down; sleep 6
 leaks "server lost: nothing leaves" 14 try_out
-on 'pkill -9 -f "^[^ ]*hedioum-client (engine|helper)"'
+on 'systemctl kill -s KILL hedioum-client'
 leaks "service killed too: nothing leaves" 14 try_out
-check "the restarted service still holds the lock" [ "$(field locked)" = True ]
+check "the service was restarted" wait_up
+check "and still holds the lock" [ "$(field locked)" = True ]
 server_up
 check "server back: reconnects by itself" wait_state connected 60
 check "server back: web works" web_soon
+
+echo "== upgrade while connected =="
+leaks "nothing leaves meanwhile" 25 add
+check "connected again" wait_state connected 60
+check "web works" web_soon
+check "the server is still there" on 'hedioum-client status | grep ci'
+
+echo "== a restart of the computer =="
+docker restart -t 3 client >/dev/null; sleep 1
+on 'umount /etc/resolv.conf'; leaks "nothing leaves while it starts" 14 try_out
+resolver "nameserver 10.71.1.1\n"
+check "connected again by itself" wait_state connected 60
+check "web works" web_soon
 
 echo "== another network =="
 docker network connect lan2 client; docker network disconnect lan1 client; sleep 3
@@ -192,13 +232,22 @@ on 'hedioum-client down' >/dev/null
 echo "== repair =="
 check "connected" set_to '{"mode":"system","kill_switch":true}' disconnected
 on 'hedioum-client up' >/dev/null; wait_state connected 60
-on 'kill -9 $(cat /run/loop.pid); pkill -9 -f "^[^ ]*hedioum-client (engine|helper)"'; sleep 1
+on 'systemctl kill -s KILL hedioum-client; systemctl stop hedioum-client; systemctl mask --runtime hedioum-client' 2>/dev/null; sleep 1
 check "everything killed: still closed" no web
 check "repair" on 'hedioum-client repair'
 check "repair opens the network" web
 snapshot >"$W/after"
 check "the network is exactly as before" diff "$W/before" "$W/after"
 
-if [ $FAILED != 0 ]; then echo "--- client"; on 'tail -60 /var/log/hedioum-client/client.log'; echo "--- server"; tail -15 "$W/server.log"; fi
+echo "== removal while connected =="
+on 'systemctl unmask --runtime hedioum-client; systemctl start hedioum-client' 2>/dev/null; wait_up
+on 'hedioum-client up' >/dev/null; check "connected" wait_state connected 60
+check "removal" remove
+check "web works" web
+check "no service, no rules" on '! systemctl is-active hedioum-client; ! pgrep -f "hedioum-client (helper|engine)"; ! ip rule | grep "^900"; ! { command -v nft >/dev/null && nft list tables | grep hedioum; }'
+check "purge" purge
+check "nothing left" on '! ls -d /var/lib/hedioum-client /var/log/hedioum-client /usr/lib/hedioum-app /usr/bin/hedioum-client /run/hedioum-client.sock /usr/share/applications/com.hedioum.app.desktop 2>/dev/null | grep .'
+
+if [ $FAILED != 0 ]; then echo "--- client"; on 'tail -60 /var/log/hedioum-client/client.log; journalctl -u hedioum-client --no-pager | tail -20'; echo "--- server"; tail -15 "$W/server.log"; fi
 [ $FAILED = 0 ] && echo "ALL PASSED"
 exit $FAILED

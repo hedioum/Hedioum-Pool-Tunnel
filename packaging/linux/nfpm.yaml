@@ -1,0 +1,26 @@
+name: hedioum-client
+arch: ${ARCH}
+version: ${VERSION}
+section: net
+maintainer: Hedioum <noreply@hedioum.com>
+description: |
+  Sends the traffic of this computer through your own Hedioum server.
+  With a kill switch, a window in English and Persian, and a command line tool.
+homepage: https://github.com/hedioum/Hedioum-Pool-Tunnel
+license: GPL-3.0-only
+contents:
+  - src: ${TREE}/
+    dst: /
+    type: tree
+    expand: true
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+  preremove: packaging/linux/preremove.sh
+  postremove: packaging/linux/postremove.sh
+overrides:
+  deb:
+    depends: [nftables, systemd, libc6, libstdc++6, 'libgtk-3-0t64 | libgtk-3-0', libepoxy0, libegl1, libgl1]
+    recommends: ['pkexec | policykit-1', fonts-noto-color-emoji]
+  rpm:
+    depends: [nftables, systemd, gtk3, libepoxy, libglvnd-egl, libglvnd-glx]
+    recommends: [polkit, google-noto-color-emoji-fonts]
