@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../common.dart';
+import '../desktop.dart';
 import '../model.dart';
 import 'server.dart';
 
@@ -76,18 +77,20 @@ class _AddPageState extends State<AddPage> {
     children: (context, t) => [
       Row(
         children: [
-          Expanded(
-            child: FilledButton.tonalIcon(
-              icon: const Icon(Icons.qr_code_scanner),
-              label: Text(t('Scan QR', 'اسکن QR')),
-              onPressed: () => _read('scan', t('Point the camera at the QR code', 'دوربین را روی کد QR بگیرید')),
+          if (!Desktop.on) ...[
+            Expanded(
+              child: FilledButton.tonalIcon(
+                icon: const Icon(Icons.qr_code_scanner),
+                label: Text(t('Scan QR', 'اسکن QR')),
+                onPressed: () => _read('scan', t('Point the camera at the QR code', 'دوربین را روی کد QR بگیرید')),
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
+            const SizedBox(width: 10),
+          ],
           Expanded(
             child: OutlinedButton.icon(
               icon: const Icon(Icons.image_outlined),
-              label: Text(t('From a picture', 'از روی عکس')),
+              label: Text(Desktop.on ? t('QR code from a picture', 'کد QR از روی عکس') : t('From a picture', 'از روی عکس')),
               onPressed: () => _read('picture'),
             ),
           ),

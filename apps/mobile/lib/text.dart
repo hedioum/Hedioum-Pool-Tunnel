@@ -108,7 +108,7 @@ class T {
 
   String? problem(String? code, String? text) => switch (code) {
     null || '' => text,
-    'offline' => this('This phone has no internet connection.', 'گوشی به اینترنت وصل نیست.'),
+    'offline' => this('This device has no internet connection.', 'این دستگاه به اینترنت وصل نیست.'),
     'unreachable' => this(
       'The server does not answer. Check that it is running. On a public Wi-Fi, disconnect here and sign in to the network first.',
       'سرور جواب نمی‌دهد. روشن بودن سرور را بررسی کنید. اگر وای‌فای عمومی است، اول اینجا قطع کنید و وارد صفحه‌ی ورود وای‌فای شوید.',

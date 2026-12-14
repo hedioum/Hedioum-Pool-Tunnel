@@ -285,8 +285,8 @@ class _ServerPageState extends State<ServerPage> {
         _head(t('Hedioum is already on this server', 'هدیوم از قبل روی این سرور هست')),
         Text(
           t(
-            'Nothing on the server will change. Its connection is added to this phone.',
-            'چیزی روی سرور تغییر نمی‌کند. فقط اتصالش به این گوشی اضافه می‌شود.',
+            'Nothing on the server will change. Its connection is added to this device.',
+            'چیزی روی سرور تغییر نمی‌کند. فقط اتصالش به این دستگاه اضافه می‌شود.',
           ),
         ),
         _buttons(t, t('Add', 'افزودن'), _install),

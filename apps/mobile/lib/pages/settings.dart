@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../common.dart';
+import '../desktop.dart';
 import '../model.dart';
 import '../text.dart';
 import 'apps.dart';
@@ -82,13 +83,14 @@ class _SettingsPageState extends State<SettingsPage> {
         s.killSwitch,
         'kill_switch',
       ),
-      _link(
-        t('Full protection by Android', 'محافظت کامل با خود اندروید'),
-        model.phone.lockdown
-            ? t('On', 'روشن')
-            : t('Also covers restarts and crashes', 'بعد از روشن شدن گوشی و بسته شدن برنامه هم برقرار می‌ماند'),
-        () => goTo(context, ProtectionPage(model)),
-      ),
+      if (!Desktop.on)
+        _link(
+          t('Full protection by Android', 'محافظت کامل با خود اندروید'),
+          model.phone.lockdown
+              ? t('On', 'روشن')
+              : t('Also covers restarts and crashes', 'بعد از روشن شدن گوشی و بسته شدن برنامه هم برقرار می‌ماند'),
+          () => goTo(context, ProtectionPage(model)),
+        ),
       const Divider(),
       _switch(
         t('Iranian sites without the tunnel', 'سایت‌های ایرانی بدون تانل'),
@@ -96,11 +98,12 @@ class _SettingsPageState extends State<SettingsPage> {
         s.bypassIran,
         'bypass_iran',
       ),
-      _link(t('Apps', 'برنامه‌ها'), switch (s.appsMode) {
-        'only' => t('Only ${s.apps.length} use the tunnel', 'فقط ${s.apps.length} برنامه از تانل می‌روند'),
-        'except' => t('All except ${s.apps.length} use the tunnel', 'همه به جز ${s.apps.length} برنامه از تانل می‌روند'),
-        _ => t('All apps use the tunnel', 'همه‌ی برنامه‌ها از تانل می‌روند'),
-      }, () => goTo(context, AppsPage(model))),
+      if (!Desktop.on)
+        _link(t('Apps', 'برنامه‌ها'), switch (s.appsMode) {
+          'only' => t('Only ${s.apps.length} use the tunnel', 'فقط ${s.apps.length} برنامه از تانل می‌روند'),
+          'except' => t('All except ${s.apps.length} use the tunnel', 'همه به جز ${s.apps.length} برنامه از تانل می‌روند'),
+          _ => t('All apps use the tunnel', 'همه‌ی برنامه‌ها از تانل می‌روند'),
+        }, () => goTo(context, AppsPage(model))),
       const SizedBox(height: 8),
       Text(t('Always without the tunnel', 'همیشه بدون تانل'), style: Theme.of(context).textTheme.bodyLarge),
       Note(t('A domain or address per line', 'هر خط یک دامنه یا آی‌پی')),

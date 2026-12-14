@@ -3,39 +3,44 @@ package main
 import (
 	"errors"
 	"image"
-	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
-	"image/png"
+	_ "image/png"
 	"io"
 
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/qrcode"
 )
 
-// qrCode draws the text from in as a PNG.
+// qrCode prints the text from in as a QR code: a line of 0 and 1 per row of modules.
 func qrCode(in io.Reader, out io.Writer) error {
 	text, err := io.ReadAll(io.LimitReader(in, 4096))
 	if err != nil {
 		return err
 	}
-	m, err := qrcode.NewQRCodeWriter().Encode(string(text), gozxing.BarcodeFormat_QR_CODE, 640, 640,
-		map[gozxing.EncodeHintType]any{gozxing.EncodeHintType_MARGIN: 2})
+	m, err := qrcode.NewQRCodeWriter().Encode(string(text), gozxing.BarcodeFormat_QR_CODE, 0, 0,
+		map[gozxing.EncodeHintType]any{gozxing.EncodeHintType_MARGIN: 0})
 	if err != nil {
 		return err
 	}
-	img := image.NewPaletted(image.Rect(0, 0, m.GetWidth(), m.GetHeight()), color.Palette{color.White, color.Black})
+	var b []byte
 	for y := range m.GetHeight() {
+		if y > 0 {
+			b = append(b, '\n')
+		}
 		for x := range m.GetWidth() {
 			if m.Get(x, y) {
-				img.SetColorIndex(x, y, 1)
+				b = append(b, '1')
+			} else {
+				b = append(b, '0')
 			}
 		}
 	}
-	return png.Encode(out, img)
+	_, err = out.Write(b)
+	return err
 }
 
-// readQR prints the text of the QR code in the picture from in.
+// readQR prints the text of the QR code in the picture from in, or nothing without one.
 func readQR(in io.Reader, out io.Writer) error {
 	img, _, err := image.Decode(io.LimitReader(in, 32<<20))
 	if err != nil {
@@ -45,10 +50,9 @@ func readQR(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	r, err := qrcode.NewQRCodeReader().Decode(b, map[gozxing.DecodeHintType]any{gozxing.DecodeHintType_TRY_HARDER: true})
-	if err != nil {
-		return errors.New("no QR code in this picture")
+	if r, err := qrcode.NewQRCodeReader().Decode(b, map[gozxing.DecodeHintType]any{gozxing.DecodeHintType_TRY_HARDER: true}); err == nil {
+		_, err = io.WriteString(out, r.GetText())
+		return err
 	}
-	_, err = io.WriteString(out, r.GetText())
-	return err
+	return nil
 }

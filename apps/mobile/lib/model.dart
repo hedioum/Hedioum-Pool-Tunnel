@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'desktop.dart';
 import 'text.dart';
 
 class Server {
@@ -117,10 +118,15 @@ abstract class Link {
 }
 
 class SocketLink implements Link {
-  String? _path;
+  String? _path = Desktop.on ? Desktop.socket : null;
 
   @override
   Stream<Map<String, dynamic>> ask(Map<String, dynamic> request) async* {
+    // The service on a desktop leaves the steps around it to the command line tool.
+    if (Desktop.on && const {'add', 'share', 'server-check', 'server-setup', 'diag'}.contains(request['cmd'])) {
+      yield* Desktop.ask(request);
+      return;
+    }
     _path ??= await Android.call<String>('socket');
     final s = await Socket.connect(InternetAddress(_path!, type: InternetAddressType.unix), 0);
     try {
@@ -135,15 +141,17 @@ class SocketLink implements Link {
   }
 }
 
-/// What only Android can do; see MainActivity.kt.
+/// What only the system can do; see MainActivity.kt, and desktop.dart for Linux.
 class Android {
   static const _channel = MethodChannel('hedioum');
-  static Future<R?> call<R>(String name, [Object? arguments]) => _channel.invokeMethod<R>(name, arguments);
+  static Future<R?> call<R>(String name, [Object? arguments]) async =>
+      Desktop.on ? await Desktop.call(name, arguments) as R? : await _channel.invokeMethod<R>(name, arguments);
 
   static Future<void> copy(String text) => call('copy', text);
   static Future<void> window({bool secret = false, bool awake = false}) => call('window', {'secret': secret, 'awake': awake});
 
   static Future<PhoneState> state() async {
+    if (Desktop.on) return Desktop.state();
     final m = await _channel.invokeMapMethod<String, dynamic>('system') ?? {};
     return PhoneState(
       language: m['language'],
@@ -166,6 +174,7 @@ class Model extends ChangeNotifier {
   PhoneState phone;
   bool ready; // the service has answered
   bool stuck = false; // and should have by now
+  bool denied = false; // another user of this computer owns the service
   bool busy = false;
   String? message;
   String lang;
@@ -211,7 +220,12 @@ class Model extends ChangeNotifier {
     final r = await _ask({'cmd': look ? 'ping' : 'status'});
     _polling = false;
     if (!busy) _apply(r);
-    if (!ready && !stuck && DateTime.now().difference(_shown).inSeconds > 15) {
+    if (r != null && r['status'] == null && !denied) {
+      denied = true;
+      ready = false;
+      notifyListeners();
+    }
+    if (!ready && !stuck && DateTime.now().difference(_shown).inSeconds > (Desktop.on ? 4 : 15)) {
       stuck = true;
       notifyListeners();
     }
@@ -231,6 +245,7 @@ class Model extends ChangeNotifier {
     final j = r?['status'];
     if (j == null) return;
     ready = true;
+    denied = false;
     final s = Status(j);
     final now = DateTime.now();
     final l = _last;
@@ -272,6 +287,10 @@ class Model extends ChangeNotifier {
   Future<void> toggle() async {
     if (isOn) {
       await send({'cmd': 'down'});
+      return;
+    }
+    if (Desktop.on) {
+      await send({'cmd': 'up'});
       return;
     }
     busy = true;

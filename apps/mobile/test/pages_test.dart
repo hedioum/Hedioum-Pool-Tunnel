@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -185,5 +186,30 @@ void main() {
     expect(bytes(6200000), '6.2 MB');
     expect(grouped(1234567), '1,234,567');
     expect(Status(status('connected')).place!.flag, '🇩🇪');
+  });
+
+  testWidgets('the desktop window shows nothing that only a phone has', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    final link = FakeLink({
+      'up': [
+        {'ok': true, 'status': status('connecting')},
+      ],
+    });
+    final m = Model(link: link, status: Status(status('disconnected')), language: 'en');
+    await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: AddPage(m)));
+    expect(find.text('Scan QR'), findsNothing);
+    expect(find.text('QR code from a picture'), findsOneWidget);
+    await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: SettingsPage(m)));
+    expect(find.text('Full protection by Android'), findsNothing);
+    expect(find.text('Apps'), findsNothing);
+    await m.toggle();
+    expect(link.asked.last['cmd'], 'up');
+    expect(m.status.state, 'connecting');
+    m
+      ..ready = false
+      ..denied = true;
+    await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: HomePage(m)));
+    expect(find.text('Use it as this user'), findsOneWidget);
+    debugDefaultTargetPlatformOverride = null;
   });
 }

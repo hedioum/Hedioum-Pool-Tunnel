@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../common.dart';
 import '../countries.dart';
+import '../desktop.dart';
 import '../model.dart';
 import '../text.dart';
 import 'add.dart';
@@ -36,7 +37,7 @@ class HomePage extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 520),
               child: !model.ready
-                  ? (model.stuck ? _Stuck(model, t) : const CircularProgressIndicator())
+                  ? (model.stuck || model.denied ? _Stuck(model, t) : const CircularProgressIndicator())
                   : s.servers.isEmpty
                   ? _Welcome(model, t)
                   : _Connection(model, t, details),
@@ -60,12 +61,24 @@ class _Stuck extends StatelessWidget {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Notice(
-          t(
-            'Hedioum could not start. Restart the phone. If that does not help, save a report and send it.',
-            'هدیوم بالا نیامد. گوشی را از نو روشن کنید. اگر درست نشد، گزارش را ذخیره کنید و بفرستید.',
+        if (Desktop.on) ...[
+          Notice(
+            model.denied
+                ? t('Hedioum on this computer belongs to another user.', 'هدیوم این کامپیوتر مال یک کاربر دیگر است.')
+                : t('The Hedioum service is not running.', 'سرویس هدیوم روشن نیست.'),
           ),
-        ),
+          const SizedBox(height: 12),
+          FilledButton(
+            onPressed: Desktop.takeOver,
+            child: Text(model.denied ? t('Use it as this user', 'استفاده با این کاربر') : t('Start the service', 'روشن کردن سرویس')),
+          ),
+        ] else
+          Notice(
+            t(
+              'Hedioum could not start. Restart the phone. If that does not help, save a report and send it.',
+              'هدیوم بالا نیامد. گوشی را از نو روشن کنید. اگر درست نشد، گزارش را ذخیره کنید و بفرستید.',
+            ),
+          ),
         const SizedBox(height: 12),
         OutlinedButton(onPressed: model.saveReport, child: Text(t('Save report', 'ذخیره‌ی گزارش'))),
       ],
