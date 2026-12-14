@@ -26,6 +26,12 @@ android {
         versionName = flutter.versionName
     }
 
+    packaging {
+        // The app is passed around as a file, so a small download matters more than the copy
+        // Android then unpacks at install time.
+        jniLibs.useLegacyPackaging = true
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
