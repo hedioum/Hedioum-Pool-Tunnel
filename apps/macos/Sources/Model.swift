@@ -9,6 +9,7 @@ struct Settings: Codable, Equatable {
     var autoConnect = false
     var socksPort = 10808
     var maxPipes = 20
+    var killSwitch = true
 }
 
 struct Server: Codable, Identifiable, Equatable {
@@ -26,6 +27,7 @@ struct Status: Codable, Equatable {
     var rx: Int64 = 0
     var tx: Int64 = 0
     var version = ""
+    var locked: Bool?
     var since: Int64?
     var active = ""
     var servers: [Server] = []
@@ -166,7 +168,9 @@ final class Model: ObservableObject {
     private var timer: Timer?
     private var polling = false
 
-    var isOn: Bool { status.state != "disconnected" && status.state != "error" }
+    var locked: Bool { status.locked ?? false }
+    // While the kill switch holds the network the button must turn it off, error or not.
+    var isOn: Bool { locked || (status.state != "disconnected" && status.state != "error") }
 
     func start() { poll() }
 

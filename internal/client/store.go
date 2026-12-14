@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,15 @@ type Server struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Token string `json:"token"`
+}
+
+// ip is the server's address, or "" when the token names it by a host name.
+func (s Server) ip() string {
+	node, err := ParseToken(s.Token)
+	if err != nil || net.ParseIP(node.TargetIP) == nil {
+		return ""
+	}
+	return node.TargetIP
 }
 
 // Store is the helper's persistent state. It holds pairing secrets, so the file is

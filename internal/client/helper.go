@@ -20,7 +20,7 @@ import (
 )
 
 // Version of the desktop client.
-const Version = "0.1.0-beta.3"
+const Version = "0.1.0-beta.4"
 
 const maxRequest = 64 << 10
 
@@ -45,6 +45,7 @@ type Response struct {
 type Status struct {
 	Event
 	Version  string       `json:"version"`
+	Locked   bool         `json:"locked"`          // the kill switch holds the network
 	Since    int64        `json:"since,omitempty"` // unix seconds of the current connection
 	Active   string       `json:"active"`
 	Servers  []ServerInfo `json:"servers"`
@@ -74,6 +75,7 @@ type Helper struct {
 	opLock sync.Mutex         // serialises up/down/settings
 
 	conf  *NetConf
+	lock  *Lock
 	spawn func(ctx context.Context, cfg EngineConfig, emit func(Event)) error
 }
 
@@ -83,7 +85,7 @@ func NewHelper(dir, logs, exe string) (*Helper, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewNetConf(dir), event: Event{State: StateDisconnected}}
+	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewNetConf(dir), lock: NewLock(dir), event: Event{State: StateDisconnected}}
 	h.spawn = h.runProcess
 	return h, nil
 }
@@ -93,9 +95,21 @@ func (h *Helper) Run(ctx context.Context, ln net.Listener) error {
 	if err := h.conf.Repair(); err != nil {
 		slog.Warn("could not fully undo a previous run", "err", err)
 	}
-	if h.store.Settings.AutoConnect {
+	// A lock left behind means the service died while connected: hold on to it and
+	// connect again, as the user last wanted.
+	held, locked := h.lock.State()
+	if s := h.store.Settings; locked || s.AutoConnect {
+		if srv, _, ok := h.store.active(); ok && s.locks() {
+			if held.ServerID != srv.ID {
+				held.Server = srv.ip()
+			}
+			if held.Server != "" {
+				h.close(srv.ID, held.Server, s)
+			}
+		}
 		if err := h.up(); err != nil {
 			slog.Warn("auto-connect", "err", err)
+			h.down()
 		}
 	}
 	go h.refreshIranList(ctx)
@@ -183,7 +197,7 @@ func (h *Helper) handle(req Request) Response {
 		err = h.change(restart, func(s *Store) error { s.Settings = n; return nil })
 	case "repair":
 		h.down()
-		err = h.conf.Repair()
+		err = errors.Join(h.conf.Repair(), h.lock.Open())
 	case "diag":
 		text = h.diagnostics()
 	default:
@@ -220,7 +234,7 @@ func (h *Helper) change(restart bool, edit func(*Store) error) error {
 	}
 	h.halt()
 	if !has {
-		return nil
+		return h.lock.Open()
 	}
 	return h.start()
 }
@@ -242,6 +256,18 @@ func (h *Helper) down() {
 	h.opLock.Lock()
 	defer h.opLock.Unlock()
 	h.halt()
+	if err := h.lock.Open(); err != nil {
+		slog.Error("could not release the kill switch", "err", err)
+	}
+}
+
+// locks reports whether these settings call for the kill switch.
+func (s Settings) locks() bool { return s.KillSwitch && s.Mode == ModeSystem }
+
+func (h *Helper) close(id, server string, s Settings) {
+	if err := h.lock.Close(id, server, s.BypassIran || len(s.Direct) > 0); err != nil {
+		slog.Error("the kill switch is not active", "err", err)
+	}
 }
 
 func (h *Helper) start() error {
@@ -255,11 +281,26 @@ func (h *Helper) start() error {
 	if b, err := os.ReadFile(h.iranListPath()); err == nil {
 		cfg.IranList = string(b)
 	}
+	if held, locked := h.lock.State(); locked {
+		// Still holding from before this restart: move the lock to what applies now.
+		server := held.Server
+		if held.ServerID != srv.ID {
+			server = srv.ip()
+		}
+		if !cfg.Settings.locks() || server == "" {
+			if err := h.lock.Open(); err != nil {
+				return err
+			}
+		} else {
+			h.close(srv.ID, server, cfg.Settings)
+			cfg.Server = server
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	h.stop, h.done = cancel, done
 	h.event, h.since = Event{State: StateConnecting}, time.Time{}
-	go h.supervise(ctx, cfg, done)
+	go h.supervise(ctx, srv.ID, cfg, done)
 	return nil
 }
 
@@ -283,12 +324,21 @@ var retryDelays = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second
 
 // supervise keeps an engine running until ctx ends, repairing the network after every
 // exit, clean or not.
-func (h *Helper) supervise(ctx context.Context, cfg EngineConfig, done chan struct{}) {
+func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, done chan struct{}) {
 	defer close(done)
 	for fails := 0; ; {
 		err := h.spawn(ctx, cfg, func(ev Event) {
 			if ev.State == StateConnected {
 				fails = 0
+			}
+			if ev.Server != "" {
+				// The engine sends this right after its routes are in place, so there is
+				// no moment without one or the other.
+				if cfg.Settings.locks() {
+					h.close(id, ev.Server, cfg.Settings)
+					cfg.Server = ev.Server
+				}
+				ev.Server = ""
 			}
 			h.publish(ev)
 		})
@@ -345,7 +395,8 @@ func (h *Helper) publish(ev Event) {
 func (h *Helper) status() Status {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	st := Status{Event: h.event, Version: Version, Active: h.store.Active, Settings: h.store.Settings, Servers: []ServerInfo{}}
+	_, locked := h.lock.State()
+	st := Status{Event: h.event, Locked: locked, Version: Version, Active: h.store.Active, Settings: h.store.Settings, Servers: []ServerInfo{}}
 	if !h.since.IsZero() {
 		st.Since = h.since.Unix()
 	}
@@ -595,6 +646,7 @@ func systemReport(b *strings.Builder) {
 		{"/usr/sbin/scutil", "--dns"}, {"/usr/sbin/scutil", "--proxy"}, {"/usr/sbin/scutil", "--nwi"},
 		{"/usr/sbin/netstat", "-rn"}, {"/sbin/ifconfig", "-a"},
 		{"/sbin/route", "-n", "get", "1.1.1.1"},
+		{pfctl, "-s", "info"}, {pfctl, "-a", pfAnchor, "-s", "rules"},
 	} {
 		out, err := runCommand("", c[0], c[1:]...)
 		fmt.Fprintf(b, "\n== %s ==\n%s", strings.Join(c, " "), out)

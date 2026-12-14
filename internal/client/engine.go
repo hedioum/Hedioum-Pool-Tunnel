@@ -76,12 +76,13 @@ type Settings struct {
 	BlockQUIC   bool     `json:"block_quic"`
 	AutoConnect bool     `json:"auto_connect"`
 	SocksPort   int      `json:"socks_port"`
-	MaxPipes    int      `json:"max_pipes"` // most parallel connections to the server
+	KillSwitch  bool     `json:"kill_switch"` // nothing leaves outside the tunnel until the user disconnects
+	MaxPipes    int      `json:"max_pipes"`   // most parallel connections to the server
 }
 
 // DefaultSettings are used until the user changes something.
 func DefaultSettings() Settings {
-	return Settings{Mode: ModeSystem, SocksPort: 10808, MaxPipes: tcpMaxPipes, Direct: []string{}}
+	return Settings{Mode: ModeSystem, SocksPort: 10808, MaxPipes: tcpMaxPipes, KillSwitch: true, Direct: []string{}}
 }
 
 // Validate rejects settings the engine cannot run with.
@@ -108,6 +109,7 @@ type EngineConfig struct {
 	Settings Settings `json:"settings"`
 	StateDir string   `json:"state_dir"`
 	IranList string   `json:"iran_list,omitempty"` // updated list; empty = the embedded one
+	Server   string   `json:"server,omitempty"`    // known address; under the lock a name cannot be looked up
 }
 
 // Event is the engine's report to whoever runs it.
@@ -116,6 +118,7 @@ type Event struct {
 	Code   string `json:"code,omitempty"`
 	Error  string `json:"error,omitempty"`
 	ExitIP string `json:"exit_ip,omitempty"`
+	Server string `json:"server,omitempty"` // address the pipes go to; for the helper only
 	Pipes  int    `json:"pipes"`
 	Rx     uint64 `json:"rx"`
 	Tx     uint64 `json:"tx"`
@@ -126,6 +129,7 @@ const (
 	statusPeriod   = time.Second
 	healthPeriod   = 30 * time.Second
 	wakeGap        = 20 * time.Second
+	lostLimit      = 12 * time.Second // without the kill switch: how long a lost server may hold the network
 )
 
 type engine struct {
@@ -165,6 +169,13 @@ func (e *engine) run(ctx context.Context) (err error) {
 		return err
 	}
 	// Look the server up now, while the system's own DNS still works outside the tunnel.
+	if e.cfg.Server != "" {
+		for i, ep := range node.Endpoints {
+			if _, port, err := net.SplitHostPort(ep.Target); err == nil {
+				node.Endpoints[i].Target = net.JoinHostPort(e.cfg.Server, port)
+			}
+		}
+	}
 	if err := resolveTargets(ctx, node.Endpoints); err != nil {
 		return coded(CodeUnreachable, err)
 	}
@@ -208,7 +219,8 @@ func (e *engine) run(ctx context.Context) (err error) {
 		}
 	}
 	slog.Info("connected", "mode", e.cfg.Settings.Mode, "exit", exit)
-	e.set(Event{State: StateConnected, ExitIP: exit})
+	server, _, _ := net.SplitHostPort(node.Endpoints[0].Target)
+	e.set(Event{State: StateConnected, ExitIP: exit, Server: server})
 	return e.supervise(ctx)
 }
 
@@ -324,6 +336,7 @@ func (e *engine) supervise(ctx context.Context) error {
 	health := time.NewTicker(healthPeriod)
 	defer health.Stop()
 	clock := wakeClock{time.Now().Round(0)}
+	alive := time.Now()
 	for {
 		check := false
 		select {
@@ -342,6 +355,7 @@ func (e *engine) supervise(ctx context.Context) error {
 			if err := e.reconnect(ctx); err != nil {
 				return err
 			}
+			alive = time.Now()
 			clock.slept(time.Now()) // reconnecting may itself have taken long
 			continue
 		}
@@ -362,6 +376,7 @@ func (e *engine) supervise(ctx context.Context) error {
 			if err := e.reconnect(ctx); err != nil {
 				return err
 			}
+			alive = time.Now()
 			clock.slept(time.Now())
 			continue
 		}
@@ -370,6 +385,13 @@ func (e *engine) supervise(ctx context.Context) error {
 		ev.State = StateConnected
 		if e.hub.Stats().ActiveConns == 0 {
 			ev.State = StateReconnecting
+			if !e.cfg.Settings.KillSwitch && time.Since(alive) > lostLimit {
+				// Ending the engine gives the network back; the helper starts a new one,
+				// which touches it again only once the server answers.
+				return coded(CodeUnreachable, errors.New("the server stopped answering"))
+			}
+		} else {
+			alive = time.Now()
 		}
 		e.set(ev)
 	}
@@ -408,7 +430,7 @@ func (e *engine) reconnect(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if errorCode(err) == CodeOtherVPN {
+		if errorCode(err) == CodeOtherVPN || !e.cfg.Settings.KillSwitch {
 			return err
 		}
 		e.set(Event{State: StateReconnecting, Code: errorCode(err), Error: err.Error()})

@@ -225,6 +225,7 @@ func runForeground(mode string, bypassIran bool) error {
 	}
 	s := client.DefaultSettings()
 	s.Mode, s.BypassIran = mode, bypassIran
+	// Only the service owns the firewall lock; here a lost server keeps the routes.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
 	defer stop()
 	last := ""
@@ -248,6 +249,9 @@ func repair() error {
 		if err := client.NewNetConf(d).Repair(); err != nil {
 			return err
 		}
+	}
+	if err := client.NewLock(client.InstallDir).Open(); err != nil {
+		return err
 	}
 	fmt.Println("network settings restored")
 	return nil

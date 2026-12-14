@@ -134,6 +134,16 @@ struct MainPage: View {
             Text(t.state(model.status.state)).font(.title3.weight(.semibold))
             if let p = t.problem(model.status.code, model.status.error) { Notice(text: p) }
 
+            if model.locked && model.status.state != "connected" {
+                Notice(text: t("The internet is blocked until the tunnel is back. To go online without it, turn Hedioum off.",
+                               "اینترنت تا برگشتن تانل بسته است. برای اینترنت بدون تانل، هدیوم را خاموش کنید."))
+            } else if model.status.state == "reconnecting" && !model.status.settings.killSwitch {
+                Notice(text: t("Until the tunnel is back, traffic may leave with your real address.",
+                               "تا برگشتن تانل، ممکن است ترافیک با آی‌پی واقعی شما بیرون برود."))
+            } else if model.status.state == "connected" && !model.locked && model.status.settings.killSwitch && model.status.settings.mode == "system" {
+                Notice(text: t("The kill switch could not start. Save a report and send it.", "قطع خودکار اینترنت فعال نشد. گزارش را ذخیره کنید و بفرستید."))
+            }
+
             if model.status.state == "connected" {
                 VStack(spacing: 6) {
                     row(t("Exit address", "آی‌پی خروجی"), model.status.exitIp ?? "—")
@@ -367,6 +377,10 @@ struct SettingsPage: View {
                 .pickerStyle(.segmented)
                 if s.mode == "proxy" {
                     note("SOCKS5  127.0.0.1:" + String(s.socksPort))
+                }
+                if s.mode == "system" {
+                    toggle(t("Block the internet if the tunnel drops", "اگر تانل قطع شد، اینترنت را ببند"), s.killSwitch, "kill_switch")
+                    note(t("Nothing leaves with your real address until you turn Hedioum off.", "تا وقتی هدیوم را خاموش نکنید، چیزی با آی‌پی واقعی شما بیرون نمی‌رود."))
                 }
                 toggle(t("Iranian sites without the tunnel", "سایت‌های ایرانی بدون تانل"), s.bypassIran, "bypass_iran")
                 note(t("Those sites will see your real address.", "این سایت‌ها آی‌پی واقعی شما را می‌بینند."))

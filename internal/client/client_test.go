@@ -251,9 +251,10 @@ func TestSplitProxyInterceptsDNS(t *testing.T) {
 
 // fakeMac records commands and answers like macOS.
 type fakeMac struct {
-	calls []string
-	fail  string // a command containing this fails
-	iface string
+	pfRules, pfToken string
+	calls            []string
+	fail             string // a command containing this fails
+	iface            string
 }
 
 func (f *fakeMac) run(stdin, name string, args ...string) (string, error) {
@@ -265,6 +266,8 @@ func (f *fakeMac) run(stdin, name string, args ...string) (string, error) {
 	switch {
 	case f.fail != "" && strings.Contains(line, f.fail):
 		return "", errors.New("refused")
+	case name == pfctl:
+		return f.pf(stdin, strings.Join(args, " ")), nil
 	case strings.Contains(line, "get 1.1.1.1"):
 		return "  interface: " + f.iface + "\n", nil
 	case strings.Contains(line, "-listallnetworkservices"):
@@ -440,6 +443,7 @@ func newTestHelper(t *testing.T) (*Helper, *fakeMac) {
 	}
 	f := &fakeMac{}
 	h.conf.run = f.run
+	h.lock.run = f.run
 	h.store.OwnerUID = os.Getuid()
 	retryDelays = []time.Duration{time.Millisecond}
 	return h, f

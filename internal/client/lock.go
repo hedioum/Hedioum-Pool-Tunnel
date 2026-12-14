@@ -1,0 +1,154 @@
+package client
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Lock is the kill switch: firewall rules that let nothing but the tunnel itself leave
+// the machine. The rules live in the kernel, so they hold while the engine restarts and
+// even while the service is dead. A reboot clears them; the file tells the restarted
+// service that they were, or still are, in force.
+type Lock struct {
+	run  runFunc
+	file string
+}
+
+// lockState is what it takes to restore the lock and to take it back.
+type lockState struct {
+	ServerID string `json:"server_id"`
+	Server   string `json:"server"`             // address of the foreign server
+	Direct   bool   `json:"direct,omitempty"`   // the user wants some traffic outside the tunnel
+	PFToken  string `json:"pf_token,omitempty"` // our reference on the enabled firewall
+}
+
+const (
+	pfctl = "/sbin/pfctl"
+	// macOS evaluates every anchor below com.apple, so /etc/pf.conf stays untouched.
+	pfAnchor = "com.apple/hedioum"
+)
+
+// NewLock keeps its state in dir.
+func NewLock(dir string) *Lock {
+	return &Lock{run: runCommand, file: filepath.Join(dir, "lock.json")}
+}
+
+// State returns the lock in force, if any.
+func (l *Lock) State() (lockState, bool) {
+	var s lockState
+	b, err := os.ReadFile(l.file)
+	if err != nil {
+		return s, false
+	}
+	_ = json.Unmarshal(b, &s) // damaged: still locked, with nothing known about it
+	return s, true
+}
+
+// rules is the firewall ruleset. "no state" makes each packet stand for itself, so the
+// tunnel's connections opened before the lock keep working.
+func (s lockState) rules() string {
+	var b strings.Builder
+	b.WriteString(`pass out quick on lo0 all no state
+pass out quick on utun all no state
+pass out quick inet proto udp from any port 68 to any port 67 no state
+`)
+	fmt.Fprintf(&b, "pass out quick inet proto tcp from any to %s no state\n", s.Server)
+	if s.Direct { // the engine, running as root, makes these connections itself
+		b.WriteString("pass out quick inet proto { tcp udp } all user root no state\n")
+	}
+	// The home router usually answers DNS; asking it would tell the provider every name.
+	b.WriteString(`block return out quick proto { tcp udp } from any to any port { 53 853 }
+pass out quick inet from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 224.0.0.0/4 255.255.255.255 } no state
+pass out quick inet6 from any to { fe80::/10 fc00::/7 ff00::/8 } no state
+block return out quick all
+`)
+	return b.String()
+}
+
+// Close blocks everything but the tunnel to server. Calling it again replaces the rules
+// without a gap.
+func (l *Lock) Close(serverID, server string, direct bool) error {
+	if a, err := netip.ParseAddr(server); err != nil || !a.Is4() {
+		return fmt.Errorf("no usable server address for the lock: %q", server)
+	}
+	old, held := l.State()
+	s := lockState{ServerID: serverID, Server: server, Direct: direct, PFToken: old.PFToken}
+	if held && s == old && l.active() {
+		return nil
+	}
+	main, err := l.run("", pfctl, "-s", "rules")
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(main, `anchor "com.apple/*"`) {
+		return errors.New("this Mac's firewall has a custom configuration without Apple's anchor")
+	}
+	// Written first: a crash from here on leaves a file that gets the rules removed.
+	if err := l.save(s); err != nil {
+		return err
+	}
+	if _, err := l.run(s.rules(), pfctl, "-a", pfAnchor, "-f", "-"); err != nil {
+		return errors.Join(err, l.Open())
+	}
+	if refs, err := l.run("", pfctl, "-s", "References"); s.PFToken == "" || err != nil || !strings.Contains(refs, s.PFToken) {
+		out, err := l.run("", pfctl, "-E")
+		if err != nil {
+			return errors.Join(err, l.Open())
+		}
+		s.PFToken = pfToken(out)
+		if err := l.save(s); err != nil {
+			return errors.Join(err, l.Open())
+		}
+	}
+	if !l.active() {
+		return errors.Join(errors.New("the firewall did not take the rules"), l.Open())
+	}
+	return nil
+}
+
+func (l *Lock) save(s lockState) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(l.file, b, 0o600)
+}
+
+// active reports whether the firewall is on and holds our rules.
+func (l *Lock) active() bool {
+	info, err := l.run("", pfctl, "-s", "info")
+	if err != nil || !strings.Contains(info, "Status: Enabled") {
+		return false
+	}
+	rules, err := l.run("", pfctl, "-a", pfAnchor, "-s", "rules")
+	return err == nil && strings.Contains(rules, "block return out quick all")
+}
+
+func pfToken(out string) string {
+	for line := range strings.Lines(out) {
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "Token" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// Open removes the lock; without one it does nothing.
+func (l *Lock) Open() error {
+	s, held := l.State()
+	if !held {
+		return nil
+	}
+	if _, err := l.run("", pfctl, "-a", pfAnchor, "-F", "rules"); err != nil {
+		return err // keep the file, so the next attempt tries again
+	}
+	if s.PFToken != "" {
+		_, _ = l.run("", pfctl, "-X", s.PFToken) // unknown after a reboot
+	}
+	return removeIfExists(l.file)
+}

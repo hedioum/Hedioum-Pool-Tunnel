@@ -43,8 +43,12 @@ sudo mkdir -p /etc/hedioum
 echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",\"http_decoy_port\":-1,\"decoy_style\":\"apache\",\"mimics\":[{\"type\":\"tls\",\"port\":18443},{\"type\":\"imaps\",\"port\":18993}]}" | sudo tee /etc/hedioum/hedioum.json >/dev/null
 # If anything wedges the network, undo it so the runner can still report.
 ( sleep "${E2E_LIMIT:-600}"; echo "TIME LIMIT"; sudo "$CLIENT" uninstall; sudo pkill -9 -f hedioum ) & GUARD=$!
-sudo HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >"$WORK/server.log" 2>&1 &
-sleep 2
+# The kill switch would also block the server on this same machine. It runs in a group of
+# its own, which an extra rule, evaluated before the client's, lets out.
+echo "pass out quick on $PHYS proto { tcp udp } all group _www no state" | sudo pfctl -q -a com.apple/a-e2e -f - 2>/dev/null
+server_up() { sudo -g _www HEDIOUM_E2E_IFACE="$PHYS" "$SERVER" --foreground >>"$WORK/server.log" 2>&1 & sleep 2; }
+server_down() { sudo pkill -9 -f "$SERVER"; }
+server_up
 snapshot >"$WORK/before"
 echo "macOS $(sw_vers -productVersion); IPv6 before connecting: $(route -n get -inet6 2606:4700:4700::1111 2>&1 | awk '/interface:|not in table/' | tr -s ' ')"
 udp_targets >"$WORK/udp-before"
@@ -93,7 +97,7 @@ sleep 1; for i in 1 2 3; do dscacheutil -q host -a name "leak$i.example.org" >/d
 sudo pkill tcpdump; wait $TD 2>/dev/null
 check "no DNS leak to the local network" sh -c "! grep . '$WORK/dns.pcap'"
 sudo tcpdump -n -l -i "$PHYS" 'port 53 and not host 1.1.1.1 and not host 8.8.8.8' >"$WORK/dns2.pcap" 2>/dev/null & TD=$!
-sleep 1; dig +time=1 +tries=1 -b "$PHYSIP" probe.example.org "@$(route -n get default | awk '/gateway:/{print $2}')" >/dev/null; sleep 1; sudo pkill tcpdump; wait $TD 2>/dev/null
+sleep 1; sudo -g _www dig +time=1 +tries=1 -b "$PHYSIP" probe.example.org "@$(route -n get default | awk '/gateway:/{print $2}')" >/dev/null; sleep 1; sudo pkill tcpdump; wait $TD 2>/dev/null
 check "(the leak detector does see a deliberate leak)" grep -q probe "$WORK/dns2.pcap"
 echo "      download: $(curl -s -m 40 -o /dev/null -w '%{speed_download}' 'https://speed.cloudflare.com/__down?bytes=50000000' | awk '{printf "%.0f Mbit/s", $1*8/1e6}')"
 
@@ -129,6 +133,39 @@ done
 check "frozen like sleep: reconnected" wait_state connected 60
 check "frozen like sleep: web works" web
 check "frozen like sleep: same engine, TUN never dropped" test "$(pgrep -f 'hedioum-client engine')" = "$ENG"
+
+echo "== kill switch =="
+locked() { test "$(field locked)" = True; }
+around() { curl -fsS -m 4 -o /dev/null --interface "$PHYS" https://1.1.1.1/; }
+nothing_out() { ! around && ! web && ! dig +time=2 +tries=1 -b "$PHYSIP" example.com "@$(route -n get -ifscope "$PHYS" default | awk '/gateway:/{print $2}')" | grep 'status:'; }
+check "lock is on while connected" locked
+check "nothing gets around the tunnel" sh -c "! curl -fsS -m 4 -o /dev/null --interface $PHYS https://1.1.1.1/"
+server_down; sleep 8
+check "server lost: nothing leaves" nothing_out
+check "server lost: shown as reconnecting" wait_state reconnecting 5
+sudo pkill -9 -f 'hedioum-client engine'; sleep 2
+check "engine dead too: nothing leaves" nothing_out
+sudo pkill -9 -f 'hedioum-client helper'; sleep 1
+check "service dead too: nothing leaves" nothing_out
+sleep 6
+check "restarted service still holds the lock" locked
+server_up
+check "server back: reconnects by itself" wait_state connected 60
+check "server back: web works" web
+check "down" "$CLIENT" down
+check "down opens the network" around
+check "down leaves no rules" sh -c "! sudo pfctl -a com.apple/hedioum -s rules 2>/dev/null | grep ."
+
+echo "== kill switch off =="
+check "switch" "$CLIENT" settings '{"kill_switch":false}'
+"$CLIENT" up >/dev/null; check "connected" wait_state connected 60
+check "no lock" sh -c "! sudo pfctl -a com.apple/hedioum -s rules 2>/dev/null | grep ."
+server_down
+check "server lost: direct internet comes back" sh -c "for i in \$(seq 30); do curl -fsS -m 3 -o /dev/null https://www.apple.com/library/test/success.html && route -n get 1.1.1.1 | grep -q 'interface: $PHYS' && exit 0; sleep 1; done; exit 1"
+server_up
+check "server back: tunnel returns" wait_state connected 60
+check "web works" web
+
 sudo pkill -9 -f 'hedioum-client helper'; sleep 10
 check "service killed: network restored" sh -c '! scutil --dns | grep 198.18 && ! netstat -rn -f inet | grep "198.18"'
 check "service killed: web works" web
@@ -138,6 +175,7 @@ echo "== proxy mode =="
 check "switch" "$CLIENT" settings '{"mode":"proxy","direct":[]}'
 "$CLIENT" up >/dev/null
 check "connected" wait_state connected 60
+"$CLIENT" settings '{"kill_switch":true}' >/dev/null; check "connected again" wait_state connected 60
 check "system proxy set" sh -c 'scutil --proxy | grep "SOCKSEnable : 1"'
 check "routes untouched" sh -c "route -n get 1.1.1.1 | grep 'interface: $PHYS'"
 check "web through the proxy" curl -fsS -m 15 -o /dev/null --socks5-hostname 127.0.0.1:10808 https://www.apple.com/
@@ -156,6 +194,7 @@ check "web works" web
 
 echo "== removal =="
 check "uninstall" sudo "$CLIENT" uninstall
+check "no firewall rules left" sh -c "! sudo pfctl -a com.apple/hedioum -s rules 2>/dev/null | grep ."
 check "nothing left" sh -c '! ls -d "/Library/Application Support/Hedioum" /Library/LaunchDaemons/com.hedioum.client.plist /var/run/com.hedioum.client.sock 2>/dev/null | grep .'
 snapshot >"$WORK/after"
 check "network settings are exactly as before" diff "$WORK/before" "$WORK/after"

@@ -145,7 +145,7 @@ func Uninstall() error {
 		return errors.New("removal needs administrator rights")
 	}
 	stopService()
-	err := NewNetConf(InstallDir).Repair()
+	err := errors.Join(NewNetConf(InstallDir).Repair(), NewLock(InstallDir).Open())
 	if err != nil {
 		return fmt.Errorf("the network settings could not be restored, nothing was removed: %w", err)
 	}
