@@ -116,9 +116,9 @@ on 'hedioum-client ping' >/dev/null; sleep 4; echo "      exit known: $([ -n "$(
 echo "      download: $(on 'curl -4 -s -m 40 -o /dev/null -w "%{speed_download}" "https://speed.cloudflare.com/__down?bytes=100000000"' | awk '{printf "%.0f Mbit/s", $1*8/1e6}')"
 
 echo "== failures under the lock =="
-on 'ip rule del prio 9000; ip rule del prio 9000; ip rule del prio 9002'
+on 'ip rule del prio 9001; ip rule del prio 9001; ip rule del prio 9003'
 leaks "rules removed by another program: nothing leaves" 8 try_out
-check "and they are back" on '[ $(ip rule | grep -c "^900[02]:") = 3 ]'
+check "and they are back" on '[ $(ip rule | grep -c "^900[0-3]:") = 5 ]'
 on 'pkill -9 -f "hedioum-client engine"'
 leaks "engine killed: nothing leaves" 8 try_out
 check "engine killed: back" web_soon

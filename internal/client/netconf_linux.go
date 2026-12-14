@@ -29,7 +29,7 @@ const (
 	tunDevice  = "hdmclient0"
 	pipeMark   = 0x6843
 	routeTable = 0x6843
-	rulePrio   = 9000 // and the two after it
+	rulePrio   = 9000 // and the three after it
 )
 
 // linuxNet changes the network settings of a Linux desktop. Routes, the TUN's address and
@@ -181,30 +181,28 @@ func families() []int {
 	return []int{unix.AF_INET, unix.AF_INET6}
 }
 
-// rules, in order: every DNS query enters the tunnel, even one for the home router; what
-// the normal table knows better than its default route stays direct, such as the LAN; the
-// rest enters the tunnel.
+// rules, in order: the engine's own traffic takes the normal way; every other DNS query
+// enters the tunnel, even one for the home router; what the normal table knows better than
+// its default route stays direct, such as the LAN; the rest enters the tunnel. "Invert"
+// turns around all of a rule's conditions together, so it goes with no other one.
 func rules(family int) []*netlink.Rule {
 	var out []*netlink.Rule
 	add := func(prio int, set func(*netlink.Rule)) {
 		r := netlink.NewRule()
-		r.Family, r.Priority, r.Table = family, prio, routeTable
+		r.Family, r.Priority, r.Table = family, rulePrio+prio, routeTable
 		set(r)
 		out = append(out, r)
 	}
-	unmarked := func(r *netlink.Rule) { r.Mark, r.Invert = pipeMark, true }
+	add(0, func(r *netlink.Rule) { r.Mark, r.Table = pipeMark, unix.RT_TABLE_MAIN })
 	for _, proto := range []int{unix.IPPROTO_UDP, unix.IPPROTO_TCP} {
-		add(rulePrio, func(r *netlink.Rule) {
-			unmarked(r)
-			r.IPProto, r.Dport = proto, netlink.NewRulePortRange(53, 53)
-		})
+		add(1, func(r *netlink.Rule) { r.IPProto, r.Dport = proto, netlink.NewRulePortRange(53, 53) })
 	}
-	add(rulePrio+1, func(r *netlink.Rule) { r.Table, r.SuppressPrefixlen = unix.RT_TABLE_MAIN, 0 })
-	add(rulePrio+2, unmarked)
+	add(2, func(r *netlink.Rule) { r.Table, r.SuppressPrefixlen = unix.RT_TABLE_MAIN, 0 })
+	add(3, func(r *netlink.Rule) { r.Mark, r.Invert = pipeMark, true })
 	return out
 }
 
-func ours(r netlink.Rule) bool { return r.Priority >= rulePrio && r.Priority <= rulePrio+2 }
+func ours(r netlink.Rule) bool { return r.Priority >= rulePrio && r.Priority <= rulePrio+3 }
 
 func (c *linuxNet) addRules() error {
 	for _, f := range families() {
@@ -296,7 +294,7 @@ func (c *linuxNet) loosenRPFilter() error {
 	return os.WriteFile(conf(n.Interface), []byte("2"), 0o644)
 }
 
-// enableDNS points the system at the tunnel's resolver. The first routing rule already
+// enableDNS points the system at the tunnel's resolver. A routing rule already
 // sends every plain query into the tunnel; only systemd-resolved, which ties its queries
 // to an interface, has to be told. Its settings vanish with the interface.
 func (c *linuxNet) enableDNS(iface string) error {
