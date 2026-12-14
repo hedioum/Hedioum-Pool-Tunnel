@@ -165,6 +165,7 @@ class Model extends ChangeNotifier {
   Status status;
   PhoneState phone;
   bool ready; // the service has answered
+  bool stuck = false; // and should have by now
   bool busy = false;
   String? message;
   String lang;
@@ -172,6 +173,7 @@ class Model extends ChangeNotifier {
 
   Timer? _timer;
   bool _visible = false, _polling = false;
+  DateTime _shown = DateTime.now();
   DateTime _pinged = DateTime(0);
   (DateTime, int, int)? _last;
 
@@ -181,6 +183,7 @@ class Model extends ChangeNotifier {
   /// Called when the window appears or goes away: nobody looks, nobody asks.
   Future<void> show(bool visible) async {
     _visible = visible;
+    _shown = DateTime.now();
     _timer?.cancel();
     if (!visible) return;
     await refreshPhone();
@@ -208,6 +211,10 @@ class Model extends ChangeNotifier {
     final r = await _ask({'cmd': look ? 'ping' : 'status'});
     _polling = false;
     if (!busy) _apply(r);
+    if (!ready && !stuck && DateTime.now().difference(_shown).inSeconds > 15) {
+      stuck = true;
+      notifyListeners();
+    }
     _timer?.cancel();
     if (_visible) _timer = Timer(Duration(milliseconds: ready ? 1000 : 200), _poll);
   }
@@ -301,11 +308,22 @@ class Model extends ChangeNotifier {
     return SetupEvent.failed('internal', null);
   }
 
+  /// What the service wrote before it died.
+  Future<String> _leftLogs() async {
+    final dir = File(await Android.call<String>('socket') ?? '').parent.path;
+    final out = StringBuffer('the service does not answer\n');
+    for (final name in ['crash.log', 'client.log']) {
+      final f = File('$dir/$name');
+      if (await f.exists()) out.write('\n== $name ==\n${await f.readAsString()}');
+    }
+    return out.toString();
+  }
+
   /// Returns whether a report was saved.
   Future<bool> saveReport() async {
     final r = await _ask({'cmd': 'diag'});
-    if (r == null) return false;
+    final text = r?['text'] ?? await _leftLogs();
     final d = DateTime.now().toIso8601String().substring(0, 19).replaceAll(RegExp('[-:]'), '').replaceAll('T', '-');
-    return await Android.call<bool>('save', {'name': 'hedioum-report-$d.txt', 'text': r['text']}) ?? false;
+    return await Android.call<bool>('save', {'name': 'hedioum-report-$d.txt', 'text': text}) ?? false;
   }
 }

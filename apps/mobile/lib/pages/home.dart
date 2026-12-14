@@ -36,7 +36,7 @@ class HomePage extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 520),
               child: !model.ready
-                  ? const CircularProgressIndicator()
+                  ? (model.stuck ? _Stuck(model, t) : const CircularProgressIndicator())
                   : s.servers.isEmpty
                   ? _Welcome(model, t)
                   : _Connection(model, t, details),
@@ -45,6 +45,31 @@ class HomePage extends StatelessWidget {
         ),
       );
     },
+  );
+}
+
+/// The service never came up; only its logs can say why.
+class _Stuck extends StatelessWidget {
+  const _Stuck(this.model, this.t);
+  final Model model;
+  final T t;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(28),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Notice(
+          t(
+            'Hedioum could not start. Restart the phone. If that does not help, save a report and send it.',
+            'هدیوم بالا نیامد. گوشی را از نو روشن کنید. اگر درست نشد، گزارش را ذخیره کنید و بفرستید.',
+          ),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton(onPressed: model.saveReport, child: Text(t('Save report', 'ذخیره‌ی گزارش'))),
+      ],
+    ),
   );
 }
 
