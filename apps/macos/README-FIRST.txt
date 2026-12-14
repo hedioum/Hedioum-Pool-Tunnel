@@ -8,7 +8,8 @@ Hedioum for Mac (Apple Silicon and Intel, macOS 13 or newer)
 3. Click the shield in the menu bar, then Install. Then paste the token of your
    Hedioum server, or let Hedioum set up a new server for you.
 
-If the internet stops working after a crash, run in Terminal:
+While the tunnel is down Hedioum blocks the internet on purpose. Turn it off to go
+online without it. If the internet still does not work, run in Terminal:
        sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair
 
 
@@ -21,4 +22,5 @@ If the internet stops working after a crash, run in Terminal:
 ۳. روی سپر در نوار بالا کلیک کنید، نصب را بزنید. بعد توکن سرورتان را وارد
    کنید، یا بگذارید هدیوم یک سرور جدید برایتان بسازد.
 
-اگر بعد از خطا اینترنت قطع ماند، دستور repair بالا را در Terminal بزنید.
+وقتی تانل قطع است، هدیوم عمداً اینترنت را می‌بندد؛ برای باز شدن خاموشش کنید.
+اگر باز هم اینترنت قطع ماند، دستور repair بالا را در Terminal بزنید.

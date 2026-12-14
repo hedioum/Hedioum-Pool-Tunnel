@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/xjasonlyu/tun2socks/v2/core"
@@ -121,6 +122,8 @@ type Event struct {
 	Error  string `json:"error,omitempty"`
 	ExitIP string `json:"exit_ip,omitempty"`
 	Server string `json:"server,omitempty"` // address the pipes go to; for the helper only
+	Tun    string `json:"tun,omitempty"`    // likewise
+	Place  *Place `json:"place,omitempty"`
 	Pipes  int    `json:"pipes"`
 	Rx     uint64 `json:"rx"`
 	Tx     uint64 `json:"tx"`
@@ -150,6 +153,13 @@ type engine struct {
 	tunName  string
 	packets  func() (rx, tx uint64) // nil without a TUN
 	last     Event
+	place    atomic.Pointer[placeOf]
+}
+
+// placeOf is an exit address and, once known, where it is.
+type placeOf struct {
+	ip    string
+	place *Place
 }
 
 // RunEngine connects and stays connected until ctx ends, then restores the network.
@@ -228,8 +238,23 @@ func (e *engine) run(ctx context.Context) (err error) {
 	}
 	slog.Info("connected", "mode", e.cfg.Settings.Mode, "exit", exit)
 	server, _, _ := net.SplitHostPort(node.Endpoints[0].Target)
-	e.set(Event{State: StateConnected, ExitIP: exit, Server: server})
+	e.set(Event{State: StateConnected, ExitIP: exit, Server: server, Tun: e.tunName})
+	e.locate(ctx, exit)
 	return e.supervise(ctx)
+}
+
+// locate looks up where ip is, in the background and once per address.
+func (e *engine) locate(ctx context.Context, ip string) {
+	if p := e.place.Load(); p != nil && p.ip == ip {
+		return
+	}
+	asked := &placeOf{ip: ip}
+	e.place.Store(asked)
+	go func() {
+		if p := findPlace(ctx, e.tunnelClient()); p != nil {
+			e.place.CompareAndSwap(asked, &placeOf{ip, p}) // unless the exit changed meanwhile
+		}
+	}()
 }
 
 // set publishes a state change, filling in the live counters.
@@ -240,6 +265,9 @@ func (e *engine) set(ev Event) {
 	}
 	if e.packets != nil {
 		ev.RxPackets, ev.TxPackets = e.packets()
+	}
+	if p := e.place.Load(); p != nil && p.ip == ev.ExitIP {
+		ev.Place = p.place
 	}
 	ev.Rx, ev.Tx = e.physical.Traffic()
 	e.last = ev
@@ -442,6 +470,7 @@ func (e *engine) reconnect(ctx context.Context) error {
 			if ip, err = e.waitForExit(ctx, connectTimeout); err == nil {
 				slog.Info("reconnected", "exit", ip)
 				e.set(Event{State: StateConnected, ExitIP: ip})
+				e.locate(ctx, ip)
 				return nil
 			}
 		}
@@ -472,14 +501,19 @@ func (e *engine) dialTunnel(ctx context.Context, network, addr string) (net.Conn
 // exitProbes return the caller's public address as plain text.
 var exitProbes = []string{"https://api.ipify.org", "https://checkip.amazonaws.com", "https://icanhazip.com"}
 
+// tunnelClient makes requests that leave from the foreign server.
+func (e *engine) tunnelClient() *http.Client {
+	return &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{
+		DialContext: e.dialTunnel, DisableKeepAlives: true, Proxy: func(*http.Request) (*url.URL, error) { return nil, nil },
+	}}
+}
+
 // waitForExit returns the public address seen through the tunnel, retrying until it
 // works. This is the proof that the token is right and the server really forwards.
 func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	client := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{
-		DialContext: e.dialTunnel, DisableKeepAlives: true, Proxy: func(*http.Request) (*url.URL, error) { return nil, nil },
-	}}
+	client := e.tunnelClient()
 	for i := 0; ; i++ {
 		if e.hub.Stats().ActiveConns > 0 {
 			ip, err := probeExit(ctx, client, exitProbes[i%len(exitProbes)])

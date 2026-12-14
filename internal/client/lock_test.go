@@ -41,16 +41,22 @@ func TestLock(t *testing.T) {
 	if err := l.Open(); err != nil || len(f.calls) != 0 {
 		t.Fatal("opening without a lock did something", err, f.calls)
 	}
-	if err := l.Close("a", "server.example", false); err == nil {
+	if err := l.Close(lockState{ServerID: "a", Server: "server.example", Tun: "utun7", Direct: false}); err == nil {
 		t.Fatal("locked to a host name")
 	}
-	if err := l.Close("a", "203.0.113.1", false); err != nil {
+	if err := l.Close(lockState{ServerID: "a", Server: "203.0.113.1", Tun: "utun7", Direct: false}); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(f.pfRules, "on utun7 all") {
+		t.Error("what enters the tunnel is blocked", f.pfRules)
+	}
+	if err := l.Close(lockState{ServerID: "a", Server: "203.0.113.1", Tun: "en0"}); err == nil {
+		t.Error("opened the physical interface")
 	}
 	if !strings.Contains(f.pfRules, "to 203.0.113.1 ") || strings.Contains(f.pfRules, "group 61953") {
 		t.Error(f.pfRules)
 	}
-	if err := l.Close("b", "203.0.113.2", true); err != nil {
+	if err := l.Close(lockState{ServerID: "b", Server: "203.0.113.2", Tun: "utun7", Direct: true}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(f.pfRules, "203.0.113.1 ") || !strings.Contains(f.pfRules, "group 61953") {
@@ -60,7 +66,7 @@ func TestLock(t *testing.T) {
 	if s, held := l.State(); !held || s.ServerID != "b" {
 		t.Error("the lock was forgotten")
 	}
-	if err := l.Close("b", "203.0.113.2", true); err != nil || f.pfRules == "" || f.pfToken == "" {
+	if err := l.Close(lockState{ServerID: "b", Server: "203.0.113.2", Tun: "utun7", Direct: true}); err != nil || f.pfRules == "" || f.pfToken == "" {
 		t.Error("not restored after a reboot", err)
 	}
 	f.fail = "-F rules"
@@ -75,7 +81,7 @@ func TestLock(t *testing.T) {
 		t.Error("not released", err)
 	}
 	f.fail = "-E"
-	if err := l.Close("a", "203.0.113.1", false); err == nil || f.pfRules != "" {
+	if err := l.Close(lockState{ServerID: "a", Server: "203.0.113.1", Tun: "utun7", Direct: false}); err == nil || f.pfRules != "" {
 		t.Error("a half-made lock was left behind", err)
 	}
 }
@@ -85,7 +91,7 @@ func TestHelperHoldsTheLock(t *testing.T) {
 	h.handle(Request{Cmd: "add", Token: testToken("203.0.113.1")})
 	crash := make(chan struct{})
 	h.spawn = func(ctx context.Context, _ EngineConfig, emit func(Event)) error {
-		emit(Event{State: StateConnected, Server: "203.0.113.1"})
+		emit(Event{State: StateConnected, Server: "203.0.113.1", Tun: "utun7"})
 		select {
 		case <-ctx.Done():
 			return nil
@@ -94,7 +100,7 @@ func TestHelperHoldsTheLock(t *testing.T) {
 		}
 	}
 	h.handle(Request{Cmd: "up"})
-	if st := waitState(t, h, StateConnected); !st.Locked || st.Server != "" {
+	if st := waitState(t, h, StateConnected); !st.Locked || st.Server != "" || st.Tun != "" || !strings.Contains(f.pfRules, "on utun7 all") {
 		t.Fatalf("%+v", st)
 	}
 	crash <- struct{}{}
@@ -156,7 +162,7 @@ func TestOrderlyStopOpensTheLock(t *testing.T) {
 	h, f := newTestHelper(t)
 	h.handle(Request{Cmd: "add", Token: testToken("203.0.113.1")})
 	h.spawn = func(ctx context.Context, _ EngineConfig, emit func(Event)) error {
-		emit(Event{State: StateConnected, Server: "203.0.113.1"})
+		emit(Event{State: StateConnected, Server: "203.0.113.1", Tun: "utun7"})
 		<-ctx.Done()
 		return nil
 	}

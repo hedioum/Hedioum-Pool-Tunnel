@@ -16,6 +16,7 @@ fail() { echo "FAIL  $*"; FAILED=1; }
 check() { local n=$1; shift; if "$@" >"$WORK/out" 2>&1; then pass "$n"; else fail "$n"; sed 's/^/      /' "$WORK/out" | tail -8; fi; }
 field() { "$CLIENT" status --json | python3 -c "import json,sys; print(json.load(sys.stdin)['status'].get('$1',''))"; }
 wait_state() { for _ in $(seq "${2:-60}"); do [ "$(field state)" = "$1" ] && return 0; sleep 1; done; echo "state: $(field state) $(field error)"; return 1; }
+locked() { test "$(field locked)" = True; }
 web() { curl -fsS -m 15 -o /dev/null https://www.apple.com/library/test/success.html; }
 snapshot() { netstat -rn -f inet | awk '$3 !~ /W|H/ {print $1,$2,$4}' | sort; netstat -rn -f inet6 | grep -c '^2000'; scutil --dns | grep -c 198.18; networksetup -getsocksfirewallproxy Ethernet; networksetup -getproxybypassdomains Ethernet; }
 
@@ -75,6 +76,13 @@ check "web works" web
 sleep 2
 check "the traffic went through the pipes" test "$(field rx)" -gt "$((RX + 3000))"
 port() { field ports | python3 -c "import ast,sys; print(next(p['state'] for p in ast.literal_eval(sys.stdin.read()) if p['mimic']=='$1'))"; }
+# A wrong lock also cuts the runner off and takes the log with it: stop early instead.
+if ! web || ! locked; then
+	sudo pfctl -s info | head -3; sudo pfctl -a 'com.apple/*' -v -s rules 2>/dev/null; sudo tail -30 /Library/Logs/Hedioum/client.log
+	sudo "$CLIENT" uninstall; fail "the tunnel carries nothing under the lock"; exit 1
+fi
+for _ in $(seq 30); do [ -n "$(field place)" ] && break; sleep 1; done
+check "the exit's country is known" sh -c "echo \"$(field place)\" | grep -E \"'country': '[A-Z]{2}'\""
 check "a test of all ports starts" "$CLIENT" probe
 for _ in $(seq 20); do sleep 1; [ "$(field probing)" = True ] || break; done
 field ports
@@ -145,7 +153,6 @@ check "frozen like sleep: web works" web
 check "frozen like sleep: same engine, TUN never dropped" test "$(pgrep -f 'hedioum-client engine')" = "$ENG"
 
 echo "== kill switch =="
-locked() { test "$(field locked)" = True; }
 around() { sudo curl -fsS -m 4 -o /dev/null --interface "$PHYS" https://1.1.1.1/; }
 nothing_out() { ! around && ! web && ! dig +time=2 +tries=1 -b "$PHYSIP" example.com "@$(route -n get -ifscope "$PHYS" default | awk '/gateway:/{print $2}')" | grep 'status:'; }
 check "lock is on while connected" locked

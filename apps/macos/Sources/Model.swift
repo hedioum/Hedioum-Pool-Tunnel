@@ -29,11 +29,21 @@ struct PortStatus: Codable, Equatable, Identifiable {
     var id: String { mimic }
 }
 
+struct Place: Codable, Equatable {
+    var country: String
+    var city: String?
+    var network: String?
+
+    /// The two letters as regional indicators, which the system draws as a flag.
+    var flag: String { String(String.UnicodeScalarView(country.unicodeScalars.compactMap { UnicodeScalar(0x1F1E6 - 65 + $0.value) })) }
+}
+
 struct Status: Codable, Equatable {
     var state = "disconnected"
     var code: String?
     var error: String?
     var exitIp: String?
+    var place: Place?
     var pipes = 0
     var rx: Int64 = 0
     var tx: Int64 = 0

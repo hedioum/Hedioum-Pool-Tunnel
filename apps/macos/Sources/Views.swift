@@ -146,6 +146,19 @@ struct MainPage: View {
             }
 
             if model.status.state == "connected" {
+                if let p = model.status.place {
+                    HStack(spacing: 10) {
+                        Text(p.flag).font(.system(size: 32)).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(Locale(identifier: t.lang.rawValue).localizedString(forRegionCode: p.country) ?? p.country).font(.headline)
+                            if let c = p.city, !c.isEmpty { Text(c).font(.callout) }
+                            if let n = p.network, !n.isEmpty { Text(n).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.1)))
+                }
                 VStack(spacing: 6) {
                     row(t("Exit address", "آی‌پی خروجی"), model.status.exitIp ?? "—")
                     row(t("Speed", "سرعت"), "↓ \(bytes(model.down))/s   ↑ \(bytes(model.up))/s")

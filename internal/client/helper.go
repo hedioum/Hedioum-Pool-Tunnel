@@ -112,7 +112,7 @@ func (h *Helper) Run(ctx context.Context, ln net.Listener) error {
 				held.Server = srv.ip()
 			}
 			if held.Server != "" {
-				h.close(srv.ID, held.Server, s)
+				h.close(lockState{ServerID: srv.ID, Server: held.Server}, s)
 			}
 		}
 		if err := h.up(); err != nil {
@@ -280,8 +280,9 @@ func (h *Helper) down() {
 // locks reports whether these settings call for the kill switch.
 func (s Settings) locks() bool { return s.KillSwitch && s.Mode == ModeSystem }
 
-func (h *Helper) close(id, server string, s Settings) {
-	if err := h.lock.Close(id, server, s.BypassIran || len(s.Direct) > 0); err != nil {
+func (h *Helper) close(l lockState, s Settings) {
+	l.Direct = s.BypassIran || len(s.Direct) > 0
+	if err := h.lock.Close(l); err != nil {
 		slog.Error("the kill switch is not active", "err", err)
 	}
 }
@@ -308,7 +309,7 @@ func (h *Helper) start() error {
 				return err
 			}
 		} else {
-			h.close(srv.ID, server, cfg.Settings)
+			h.close(lockState{ServerID: srv.ID, Server: server}, cfg.Settings)
 			cfg.Server = server
 		}
 	}
@@ -352,10 +353,10 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 				// The engine sends this right after its routes are in place, so there is
 				// no moment without one or the other.
 				if cfg.Settings.locks() {
-					h.close(id, ev.Server, cfg.Settings)
+					h.close(lockState{ServerID: id, Server: ev.Server, Tun: ev.Tun}, cfg.Settings)
 					cfg.Server = ev.Server
 				}
-				ev.Server = ""
+				ev.Server, ev.Tun = "", ""
 			}
 			h.publish(ev)
 		})

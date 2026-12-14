@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -23,6 +24,7 @@ type Lock struct {
 type lockState struct {
 	ServerID string `json:"server_id"`
 	Server   string `json:"server"`             // address of the foreign server
+	Tun      string `json:"tun,omitempty"`      // the engine's interface; what enters it is in the tunnel
 	Direct   bool   `json:"direct,omitempty"`   // the user wants some traffic outside the tunnel
 	PFToken  string `json:"pf_token,omitempty"` // our reference on the enabled firewall
 }
@@ -57,9 +59,11 @@ func (l *Lock) State() (lockState, bool) {
 func (s lockState) rules() string {
 	var b strings.Builder
 	b.WriteString(`pass out quick on lo0 all no state
-pass out quick on utun all no state
 pass out quick inet proto udp from any port 68 to any port 67 no state
 `)
+	if s.Tun != "" { // by full name: macOS does not match a bare "utun"
+		fmt.Fprintf(&b, "pass out quick on %s all no state\n", s.Tun)
+	}
 	fmt.Fprintf(&b, "pass out quick inet proto tcp from any to %s no state\n", s.Server)
 	if s.Direct { // the engine makes these connections itself
 		fmt.Fprintf(&b, "pass out quick inet proto { tcp udp } all group %d no state\n", engineGroup)
@@ -73,14 +77,19 @@ block return out quick all
 	return b.String()
 }
 
-// Close blocks everything but the tunnel to server. Calling it again replaces the rules
+var tunName = regexp.MustCompile(`^utun[0-9]{1,4}$`)
+
+// Close blocks everything but the tunnel s describes. Calling it again replaces the rules
 // without a gap.
-func (l *Lock) Close(serverID, server string, direct bool) error {
-	if a, err := netip.ParseAddr(server); err != nil || !a.Is4() {
-		return fmt.Errorf("no usable server address for the lock: %q", server)
+func (l *Lock) Close(s lockState) error {
+	if a, err := netip.ParseAddr(s.Server); err != nil || !a.Is4() {
+		return fmt.Errorf("no usable server address for the lock: %q", s.Server)
+	}
+	if s.Tun != "" && !tunName.MatchString(s.Tun) {
+		return fmt.Errorf("unexpected interface name %q", s.Tun)
 	}
 	old, held := l.State()
-	s := lockState{ServerID: serverID, Server: server, Direct: direct, PFToken: old.PFToken}
+	s.PFToken = old.PFToken
 	if held && s == old && l.active() {
 		return nil
 	}
