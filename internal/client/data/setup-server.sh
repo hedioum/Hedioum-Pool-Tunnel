@@ -39,7 +39,7 @@ cd / && rm -rf /run/hedioum-undo
 UNDO_END
 	systemctl stop hedioum-undo.timer hedioum-undo.service 2>/dev/null
 	systemctl reset-failed hedioum-undo.service 2>/dev/null
-	systemd-run --unit=hedioum-undo --on-active=180 /bin/sh "$UNDO/undo.sh" </dev/null || exit 1
+	systemd-run --unit=hedioum-undo --on-active=180 --timer-property=AccuracySec=1s /bin/sh "$UNDO/undo.sh" </dev/null || exit 1
 	"$BIN" install </dev/null || exit 1
 	/usr/local/bin/hedioum-tunnel setup-foreign $FLAGS </dev/null || exit 1
 	rm -f "$BIN"

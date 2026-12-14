@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -131,5 +132,14 @@ func TestHostKeyComesFirst(t *testing.T) {
 	l.Password = "wrong"
 	if ev := CheckServer(context.Background(), l); ev.Code != CodeLogin {
 		t.Errorf("%+v", ev)
+	}
+}
+
+func TestOutputHidesSecrets(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	tok := pairing.Encode(pairing.Token{ExitIP: "203.0.113.1", AuthKey: key, Endpoints: map[string]int{"tls": 443}})
+	got := withOutput(errors.New("boom"), "port taken\n"+tok+"\nkey: "+key+"\nPass-1", key, "Pass-1").Error()
+	if strings.Contains(got, tok[:30]) || strings.Contains(got, key) || strings.Contains(got, "Pass-1") || !strings.Contains(got, "port taken") {
+		t.Error(got)
 	}
 }

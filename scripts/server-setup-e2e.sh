@@ -52,6 +52,7 @@ check "the check changed nothing" restored
 echo "== a setup that cannot work is undone =="
 on "echo 'Port 22' >/etc/ssh/sshd_config.d/99-test.conf"
 root | $C server-setup >"$W/bad"; tail -1 "$W/bad" | cut -c1-900
+check "the error shows no token" sh -c "! grep -q eyJ '$W/bad'"
 check "reported as undone" [ "$(field code <"$W/bad")" = setup_reverted ]
 on "rm /etc/ssh/sshd_config.d/99-test.conf; systemctl restart ssh"; sleep 1
 check "the server is as before" restored
@@ -70,6 +71,7 @@ on "echo 'tester ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/tester"
 tester Test-pass-1 | $C server-setup >"$W/good"; sed 's/"token":"[^"]*"/"token":"…"/' "$W/good"
 TOKEN=$(field token <"$W/good")
 check "a token came back" [ -n "$TOKEN" ]
+[ -n "$TOKEN" ] || { echo "stopping: no token"; exit 1; }
 check "every port answers" [ "$(field closed <"$W/good")" = "" ]
 check "a normal SSH client still gets in on 22" ssh_in 22
 check "and on 2022" ssh_in 2022

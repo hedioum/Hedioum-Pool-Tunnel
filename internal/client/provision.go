@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -504,10 +505,7 @@ func SetupServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Setu
 	if err != nil {
 		return failed(err)
 	}
-	hide := func(out string, err error) error {
-		out = strings.TrimSpace(redact(out, []string{p.key, l.Password}))
-		return fmt.Errorf("%w: %s", err, out[max(0, len(out)-600):])
-	}
+	hide := func(out string, err error) error { return withOutput(err, out, p.key, l.Password) }
 
 	emit(SetupEvent{Step: "download"})
 	if out, err := s.run(4*time.Minute, s.sudo, p.script(v.arch, s.ip, "download")); err != nil {
@@ -585,6 +583,16 @@ func verify(ctx context.Context, l ServerLogin, p plan) (SetupEvent, error) {
 		}
 	}
 	return ev, nil
+}
+
+var tokenText = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{20,}`)
+
+// withOutput adds the end of the server's output to err, without the secrets in it. The
+// pairing token contains the key in another encoding, so it needs its own pattern.
+func withOutput(err error, out string, secrets ...string) error {
+	out = tokenText.ReplaceAllString(redact(out, secrets), "<hidden>")
+	out = strings.TrimSpace(strings.ToValidUTF8(out, ""))
+	return fmt.Errorf("%w: %s", err, strings.ToValidUTF8(out[max(0, len(out)-600):], ""))
 }
 
 func failed(err error) SetupEvent {
