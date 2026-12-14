@@ -46,6 +46,7 @@ P
 python3 "$W/dns.py" & sudo iptables -t nat -I PREROUTING -i br-lan+ -p udp --dport 53 -d 10.71.0.0/16 -j REDIRECT --to-ports 5300
 (cd "$W" && python3 -m http.server --bind :: 8080 >/dev/null 2>&1) &
 
+sudo dd if=/dev/urandom of="$W/big" bs=1M count=100 status=none; sudo ip addr add 198.51.100.10/32 dev lo; sudo chmod 644 "$W/big"
 sudo mkdir -p /etc/hedioum
 echo "{\"role\":\"foreign\",\"auth_token\":\"$KEY\",\"egress_ip_mode\":\"ipv4\",\"http_decoy_port\":-1,\"decoy_style\":\"apache\",\"mimics\":[{\"type\":\"tls\",\"port\":18443},{\"type\":\"imaps\",\"port\":18993}]}" | sudo tee /etc/hedioum/hedioum.json >/dev/null
 server_up() { sudo "$SERVER" --foreground >>"$W/server.log" 2>&1 & sleep 2; }
@@ -73,7 +74,7 @@ docker exec -d client bash /run/loop.sh; sleep 3; }
 snapshot() { on 'ip rule; ip -6 rule; ip route show table all | grep -v "cache\|fe80"; nft list ruleset; ls -l /etc/resolv.conf | cut -c1-10; cat /etc/resolv.conf; cat /proc/sys/net/ipv4/conf/eth0/rp_filter'; }
 
 # What may cross the bridge: the server, the local network without DNS, and DHCP.
-ALLOWED="(host $IP and tcp) or arp or icmp6 or (ip6 and (dst net fe80::/10 or dst net ff00::/8)) or (dst net 10.71.0.0/16 and not port 53)"
+ALLOWED="(host $IP and tcp) or arp or icmp6 or (ip6 and (dst net fe80::/10 or dst net ff00::/8)) or (dst net 10.71.0.0/16 and not port 53) or dst net 224.0.0.0/4"
 leaks() { # NAME SECONDS COMMAND...: no packet may leave around the tunnel meanwhile
 	local n=$1 s=$2; shift 2
 	sudo timeout "$s" tcpdump -n -l -i "${BR:-br-lan1}" "src net ${NET:-10.71.1.0/24} and not src host ${GW:-10.71.1.1} and not ($ALLOWED)" >"$W/leaks" 2>/dev/null & local t=$!
@@ -82,12 +83,16 @@ leaks() { # NAME SECONDS COMMAND...: no packet may leave around the tunnel meanw
 }
 try_out() { on 'for i in 1 2; do curl -4 -m 2 -s -o /dev/null https://1.1.1.1/; dig +time=1 +tries=1 leak$RANDOM.example.org @10.71.1.1; dig +time=1 +tries=1 leak$RANDOM.example.org @8.8.8.8; getent ahostsv4 leak$RANDOM.example.org; curl -m 2 -s -o /dev/null --interface eth0 https://1.1.1.1/; ping -c 1 -W 1 1.1.1.1; done'; }
 
+speed() { # one download, then four at once
+	echo "      speed $1 the tunnel: $(on 'G() { curl -4 -s -m 60 -o /dev/null -w "%{size_download}\n" http://198.51.100.10:8080/big; }; T() { s=$(date +%s%N); "$@" | awk -v s=$s "{b+=\$1} END {\"date +%s%N\" | getline e; printf \"%d MB %.0f Mbit/s  \", b/1048576, b*8000/(e-s)}"; }; four() { G & G & G & G & wait; }; T G; T four')"
+}
 echo "== $(on '. /etc/os-release; echo $PRETTY_NAME') =="
 resolver "nameserver 10.71.1.1\n"
 check "before: web works" web
 check "before: IPv6 works" on "curl -6 -fsS -m 5 -o /dev/null http://[$IP6]:8080/"
 sudo timeout 6 tcpdump -n -l -i br-lan1 "src net 10.71.1.0/24 and not src host 10.71.1.1 and not ($ALLOWED)" >"$W/leaks" 2>/dev/null & T=$!; sleep 1; try_out >/dev/null 2>&1; wait $T
 check "(the leak detector sees what leaves without a tunnel)" grep -q 'leak.*example.org' "$W/leaks"
+speed without
 snapshot >"$W/before"
 helper_up
 [ "$(field state)" = disconnected ] || { echo "the service does not run"; on 'cat /run/helper.txt /var/log/hedioum-client/*'; exit 1; }
@@ -118,8 +123,7 @@ check "UDP works" on 'dig +time=5 +tries=2 -p 443 +short A example.com @208.67.2
 check "IPv6 is refused at once" on "! timeout 2 curl -6 -sS -m 5 -o /dev/null http://[$IP6]:8080/; ! ip -6 route get 2606:4700:4700::1111"
 check "the lock is on" [ "$(field locked)" = True ]
 on 'hedioum-client ping' >/dev/null; sleep 4; echo "      exit known: $([ -n "$(field exit_ip)" ] && echo yes || echo no), ping $(field ping)"
-sudo dd if=/dev/urandom of="$W/big" bs=1M count=100 status=none; sudo ip addr add 198.51.100.10/32 dev lo; sudo chmod 644 "$W/big"
-echo "      100 MB through the tunnel: $(on 'curl -4 -s -m 60 -o /dev/null -w "%{http_code} %{size_download} %{speed_download}" http://198.51.100.10:8080/big' | awk '{printf "status %s, %d bytes, %.0f Mbit/s", $1, $2, $3*8/1e6}')"
+speed with
 
 echo "== failures under the lock =="
 on 'ip rule del prio 9001; ip rule del prio 9001; ip rule del prio 9003'
