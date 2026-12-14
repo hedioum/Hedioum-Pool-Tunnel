@@ -60,7 +60,67 @@ func walk(_ out: String) async {
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         _ = await Tool.run(["-x", "\(out)/details-\(lang).png"], program: "/usr/sbin/screencapture")
     }
+    window.close()
+    await gallery(out + "/readme")
     exit(0)
+}
+
+/// Pictures for the README: each page at double resolution, on its own, with made-up data.
+@MainActor
+func gallery(_ out: String) async {
+    try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let model = Model()
+    let now = Int64(Date().timeIntervalSince1970)
+    let ports = [("ssh", 22, "up", 1, 148, nil), ("imap", 143, "ready", 0, nil, nil), ("tls", 443, "up", 3, 151, nil), ("smtps", 465, "up", 1, 149, nil),
+                 ("smtp", 587, "down", 0, nil, "silent"), ("imaps", 993, "ready", 0, nil, nil), ("cpanel", 2083, "up", 1, 152, nil),
+                 ("whm", 2087, "ready", 0, nil, nil), ("webmail", 2096, "ready", 0, nil, nil), ("https-alt", 8443, "up", 2, 147, nil)]
+        as [(String, Int, String, Int, Int?, String?)]
+    let servers = [Server(id: "a", name: "My server", address: "203.0.113.7")]
+    var connected = Status(state: "connected", exitIp: "203.0.113.7", place: Place(country: "DE", city: "Frankfurt am Main", network: "Example Hosting GmbH"),
+                           pipes: 8, rx: 734_000_000, tx: 81_000_000, rxPackets: 612_345, txPackets: 301_222,
+                           ports: ports.map { PortStatus(mimic: $0.0, port: $0.1, state: $0.2, pipes: $0.3, ping: $0.4, reason: $0.5) },
+                           reconnects: 1, lastDrop: now - 900, locked: true, since: now - 4000, active: "a", servers: servers)
+    connected.settings.bypassIran = true
+    model.service = .ready
+
+    func picture(_ name: String, _ page: Page, _ lang: String, dark: Bool = false) async {
+        UserDefaults.standard.set(lang, forKey: "language")
+        let view = NSHostingView(rootView: Panel(model: model, page: page, fitted: false)
+            .background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 14)))
+        let w = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.contentView = view
+        w.setContentSize(view.fittingSize)
+        w.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        w.setContentSize(view.fittingSize)
+        view.layoutSubtreeIfNeeded()
+        let size = view.bounds.size
+        guard size.height > 100, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { print("FAIL  picture " + name); exit(1) }
+        rep.size = size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/\(name)-\(lang).png"))
+        w.close()
+    }
+    for lang in ["en", "fa"] {
+        model.status = Status()
+        await picture("welcome", .main, lang)
+        model.form = ServerForm(host: "203.0.113.7", password: "example-password", hasDomain: true, domain: "panel.example.com")
+        await picture("server", .server, lang)
+        model.status = connected
+        UserDefaults.standard.set(false, forKey: "details")
+        await picture("connected", .main, lang)
+        await picture("connected-dark", .main, lang, dark: true)
+        UserDefaults.standard.set(true, forKey: "details")
+        await picture("details", .main, lang)
+        await picture("settings", .settings, lang)
+    }
+    print("PASS  app: pictures for the README")
 }
 
 MainActor.assumeIsolated {

@@ -139,8 +139,8 @@ check "exception saved" "$CLIENT" settings '{"direct":["9.9.9.9","one.one.one.on
 check "reconnected" wait_state connected 60
 [ $FAILED = 0 ] || give_up "no new connection under the lock"
 ( sleep 6 | nc 9.9.9.9 443 ) & sleep 3
-check "only the engine may go direct, not every root program" sh -c "! sudo curl -fsS -m 4 -o /dev/null --interface $PHYS https://1.1.1.1/"
 check "an excepted address leaves from the physical interface" sh -c "netstat -an -f inet | grep '$PHYSIP.*9.9.9.9.443.*ESTABLISHED'"
+check "only the engine may go direct, not every root program" sh -c "! sudo curl -fsS -m 4 -o /dev/null --interface $PHYS https://1.1.1.1/"
 check "web still works" web
 
 echo "== failures =="

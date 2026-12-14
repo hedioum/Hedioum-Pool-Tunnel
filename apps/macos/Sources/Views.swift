@@ -2,14 +2,40 @@ import SwiftUI
 
 enum Page: String { case main, add, server, settings }
 
+private struct HeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// As tall as its content, but scrolls where the screen is too small for it.
+struct Fitted<Content: View>: View {
+    var limit = (NSScreen.main?.visibleFrame.height ?? 800) - 40
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 300
+
+    var body: some View {
+        ScrollView {
+            content.background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: $0.size.height) })
+        }
+        .scrollDisabled(height <= limit)
+        .frame(height: min(height, limit))
+        .onPreferenceChange(HeightKey.self) { h in if h > 0 { height = h } }
+    }
+}
+
 struct Panel: View {
     @ObservedObject var model: Model
     @AppStorage("language") private var language = Locale.preferredLanguages.first?.hasPrefix("fa") == true ? "fa" : "en"
     @State var page = Page.main
+    var fitted = true  // false: full length, for pictures
 
     private var t: T { T(lang: Lang(rawValue: language) ?? .en) }
 
     var body: some View {
+        if fitted { Fitted { pages }.frame(width: 320) } else { pages }
+    }
+
+    private var pages: some View {
         Group {
             switch page {
             case .main: MainPage(model: model, t: t, page: $page)
@@ -204,7 +230,7 @@ struct MainPage: View {
                 Text(t("Details", "جزئیات"))
                 Spacer()
                 let broken = ports.filter { $0.state == "down" }.count
-                if broken > 0 { Text(t("\(broken) ports down", "\(broken) پورت قطع")).foregroundStyle(.red) }
+                if broken > 0 { Text(t(broken == 1 ? "1 port down" : "\(broken) ports down", "\(broken) پورت قطع")).foregroundStyle(.red) }
                 Image(systemName: details ? "chevron.up" : "chevron.down")
             }
             .contentShape(Rectangle())
