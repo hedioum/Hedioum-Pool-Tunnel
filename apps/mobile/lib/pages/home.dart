@@ -282,9 +282,13 @@ class _ConnectionState extends State<_Connection> {
     padding: const EdgeInsets.symmetric(vertical: 5),
     child: Row(
       children: [
-        Text(name, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        Flexible(
+          flex: 2,
+          child: Text(name, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        ),
         const SizedBox(width: 16),
         Expanded(
+          flex: 3,
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
@@ -354,11 +358,12 @@ class _ConnectionState extends State<_Connection> {
                         children: [
                           Icon(Icons.circle, size: 10, color: _portColor(p.state)),
                           const SizedBox(width: 8),
-                          Text(T.mimic(p.mimic)),
+                          Flexible(flex: 2, child: Text(T.mimic(p.mimic), maxLines: 1, overflow: TextOverflow.ellipsis)),
                           const SizedBox(width: 6),
                           Text('${p.port}', style: small),
                           const SizedBox(width: 10),
                           Expanded(
+                            flex: 3,
                             child: Text(t.port(p), textAlign: TextAlign.end, style: small),
                           ),
                         ],

@@ -1,0 +1,47 @@
+name: Android app
+
+# Builds the app as separate APKs for 64-bit and 32-bit phones. They carry this machine's
+# throwaway debug signature, so they are for testing, not for a release.
+
+on:
+  push:
+    branches: ['feature/android-client']
+  pull_request:
+    paths: ['apps/mobile/**', 'cmd/hedioum-android/**', 'internal/**', 'go.mod', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17'}
+      - name: Flutter
+        run: |
+          git clone -q --depth 1 -b 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - name: Checks
+        working-directory: apps/mobile
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test
+      - name: Build
+        run: ./apps/mobile/build-apk.sh
+      - uses: actions/upload-artifact@v5
+        with:
+          name: hedioum-android
+          path: |
+            out/*.apk
+            out/*.apk.sha256
