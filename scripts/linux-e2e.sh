@@ -64,7 +64,12 @@ resolver() { # "stub": systemd-resolved; anything else: the lines of the file
 	fi
 }
 # Stands in for the system's service manager: starts the service again whenever it dies.
-helper_up() { docker exec -d client bash -c 'echo $$ >/run/loop.pid; install -d -m 700 /var/lib/hedioum-client /var/log/hedioum-client; while :; do hedioum-client helper 2>>/run/helper.txt; sleep 2; done'; sleep 3; }
+helper_up() { on 'cat >/run/loop.sh' <<'L'
+echo $$ >/run/loop.pid
+install -d -m 700 /var/lib/hedioum-client /var/log/hedioum-client
+while :; do hedioum-client helper 2>>/run/helper.txt; sleep 2; done
+L
+docker exec -d client bash /run/loop.sh; sleep 3; }
 snapshot() { on 'ip rule; ip -6 rule; ip route show table all | grep -v "cache\|fe80"; nft list ruleset; ls -l /etc/resolv.conf | cut -c1-10; cat /etc/resolv.conf; cat /proc/sys/net/ipv4/conf/eth0/rp_filter'; }
 
 # What may cross the bridge: the server, the local network without DNS, and DHCP.
@@ -110,21 +115,22 @@ on 'ip rule; ip route show table 26691; resolvectl status 2>/dev/null | head -20
 check "public addresses route into the tunnel" on 'ip route get 1.1.1.1 | grep "dev hdmclient0"'
 check "the local network stays direct" on 'ip route get 10.71.1.1 | grep "dev eth0" && ping -c 1 -W 2 10.71.1.1'
 check "UDP works" on 'dig +time=5 +tries=2 -p 443 +short A example.com @208.67.222.222 | grep -E "^[0-9]"'
-check "IPv6 is refused at once" on "! timeout 2 curl -6 -sS -m 5 -o /dev/null http://[$IP6]:8080/; [ \$(ip -6 route get 2606:4700:4700::1111 2>&1 | grep -c unreachable) -ge 1 ]"
+check "IPv6 is refused at once" on "! timeout 2 curl -6 -sS -m 5 -o /dev/null http://[$IP6]:8080/; ! ip -6 route get 2606:4700:4700::1111"
 check "the lock is on" [ "$(field locked)" = True ]
 on 'hedioum-client ping' >/dev/null; sleep 4; echo "      exit known: $([ -n "$(field exit_ip)" ] && echo yes || echo no), ping $(field ping)"
-echo "      download: $(on 'curl -4 -s -m 40 -o /dev/null -w "%{speed_download}" "https://speed.cloudflare.com/__down?bytes=100000000"' | awk '{printf "%.0f Mbit/s", $1*8/1e6}')"
+sudo dd if=/dev/urandom of="$W/big" bs=1M count=100 status=none; sudo ip addr add 198.51.100.10/32 dev lo; sudo chmod 644 "$W/big"
+echo "      100 MB through the tunnel: $(on 'curl -4 -s -m 60 -o /dev/null -w "%{http_code} %{size_download} %{speed_download}" http://198.51.100.10:8080/big' | awk '{printf "status %s, %d bytes, %.0f Mbit/s", $1, $2, $3*8/1e6}')"
 
 echo "== failures under the lock =="
 on 'ip rule del prio 9001; ip rule del prio 9001; ip rule del prio 9003'
 leaks "rules removed by another program: nothing leaves" 8 try_out
 check "and they are back" on '[ $(ip rule | grep -c "^900[0-3]:") = 5 ]'
-on 'pkill -9 -f "hedioum-client engine"'
+on 'pkill -9 -f "^[^ ]*hedioum-client engine"'
 leaks "engine killed: nothing leaves" 8 try_out
 check "engine killed: back" web_soon
 server_down; sleep 6
 leaks "server lost: nothing leaves" 14 try_out
-on 'pkill -9 -f "hedioum-client (engine|helper)"'
+on 'pkill -9 -f "^[^ ]*hedioum-client (engine|helper)"'
 leaks "service killed too: nothing leaves" 14 try_out
 check "the restarted service still holds the lock" [ "$(field locked)" = True ]
 server_up
@@ -182,7 +188,7 @@ on 'hedioum-client down' >/dev/null
 echo "== repair =="
 check "connected" set_to '{"mode":"system","kill_switch":true}' disconnected
 on 'hedioum-client up' >/dev/null; wait_state connected 60
-on 'kill -9 $(cat /run/loop.pid); pkill -9 -f "hedioum-client (engine|helper)"'; sleep 1
+on 'kill -9 $(cat /run/loop.pid); pkill -9 -f "^[^ ]*hedioum-client (engine|helper)"'; sleep 1
 check "everything killed: still closed" no web
 check "repair" on 'hedioum-client repair'
 check "repair opens the network" web
