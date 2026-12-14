@@ -102,6 +102,10 @@ session() { # the same checks for every way a system resolves names
 	leaks "nothing leaves around the tunnel" 14 try_out
 }
 session "the home router" "nameserver 10.71.1.1\n"
+if ! web; then # everything below would fail too, slowly
+	on 'ip route show table all; ip -6 rule; ip -s link show hdmclient0; ip route get 10.71.1.1; ip route get 1.1.1.1; ip route get 1.1.1.1 mark 0x6843; ip route get 203.0.113.10 mark 0x6843; grep . /proc/sys/net/ipv4/conf/*/rp_filter; nft list ruleset; ss -tnp | head -20; cat /var/log/hedioum-client/client.log | head -60'
+	exit 1
+fi
 on 'ip rule; ip route show table 26691; resolvectl status 2>/dev/null | head -20' | sed 's/^/      /'
 check "public addresses route into the tunnel" on 'ip route get 1.1.1.1 | grep "dev hdmclient0"'
 check "the local network stays direct" on 'ip route get 10.71.1.1 | grep "dev eth0" && ping -c 1 -W 2 10.71.1.1'
