@@ -103,6 +103,9 @@ func clientYamuxConfig() *yamux.Config {
 // after a network change or wake, when the old pipes are dead but not yet timed out.
 func (h *LocalHub) Reset() { h.cur.Swap(h.newCore()).mgr.Close() }
 
+// Suspend drops every pipe and dials none until Reset: there is no network.
+func (h *LocalHub) Suspend() { h.cur.Load().mgr.Close() }
+
 // Check drops the pipes that no longer answer and keeps the others.
 func (h *LocalHub) Check() { h.cur.Load().mgr.Check(h.node.Alias) }
 

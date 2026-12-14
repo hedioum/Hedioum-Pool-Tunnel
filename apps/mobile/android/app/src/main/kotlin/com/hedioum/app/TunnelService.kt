@@ -11,6 +11,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Binder
 import android.os.Build
@@ -117,12 +118,17 @@ class TunnelService : VpnService() {
 
     // MARK: network
 
+    /** Follows the best real network; the default one would be our own VPN. */
     private fun followNetwork() {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var best: Network? = null
+
+            override fun onAvailable(network: Network) {
+                best = network
+            }
+
             override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
-                val caps = cm.getNetworkCapabilities(network)
-                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+                if (network != best) return
                 Core.network(
                     JSONObject()
                         .put("Interface", link.interfaceName ?: "")
@@ -133,8 +139,21 @@ class TunnelService : VpnService() {
                 )
             }
 
-            override fun onLost(network: Network) = Core.network("{}")
-        })
+            override fun onLost(network: Network) {
+                if (network != best) return
+                best = null
+                Core.network("{}")
+            }
+        }
+        val real = NetworkRequest.Builder() // without VPNs by default
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val cm = getSystemService(ConnectivityManager::class.java)
+        if (Build.VERSION.SDK_INT >= 31) {
+            cm.registerBestMatchingNetworkCallback(real, callback, main)
+        } else {
+            cm.requestNetwork(real, callback, main)
+        }
     }
 
     // MARK: notification

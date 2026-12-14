@@ -524,6 +524,9 @@ func (e *engine) reconnect(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if e.cfg.System != nil && ErrorCode(err) == CodeOffline {
+			e.hub.Suspend()
+		}
 		if ErrorCode(err) == CodeOtherVPN || !e.cfg.Settings.KillSwitch {
 			return err
 		}
