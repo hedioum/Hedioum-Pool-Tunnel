@@ -29,7 +29,7 @@ class T {
       'unreachable' => this('The server does not answer at this address and port.', 'سرور روی این آدرس و پورت جواب نمی‌دهد.'),
       'login_failed' =>
         this('The server did not accept this user and password or key.', 'سرور این نام کاربری و رمز یا کلید را قبول نکرد.') +
-            (e.error?.contains('unable to authenticate') == true ? '' : more),
+            (e.error?.contains(RegExp('unable to authenticate|message type 51')) == true ? '' : more),
       'host_key_changed' => this(
         'The server\'s key changed since you accepted it. Stop if you did not expect this.',
         'کلید سرور نسبت به چیزی که تأیید کردید عوض شده است. اگر انتظارش را نداشتید ادامه ندهید.',

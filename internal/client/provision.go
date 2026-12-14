@@ -216,7 +216,8 @@ func dialServer(ctx context.Context, l ServerLogin) (*server, string, error) {
 		if keyErr != nil {
 			return nil, seen, keyErr
 		}
-		if strings.Contains(err.Error(), "unable to authenticate") {
+		// Type 51 is a refusal at a point where the library expects a question.
+		if strings.Contains(err.Error(), "unable to authenticate") || strings.Contains(err.Error(), "unexpected message type 51") {
 			return nil, seen, coded(CodeLogin, err)
 		}
 		return nil, seen, coded(CodeUnreachable, err)

@@ -24,7 +24,11 @@ class Sheet extends StatelessWidget {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 520),
-              child: ListView(padding: const EdgeInsets.fromLTRB(20, 8, 20, 24), children: children(context, t)),
+              child: ListView(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                children: children(context, t),
+              ),
             ),
           ),
         ),

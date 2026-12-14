@@ -30,7 +30,7 @@ struct T {
         let more = e.error.map { "\n\n" + $0 } ?? ""
         switch e.code {
         case "unreachable": return self("The server does not answer at this address and port.", "سرور روی این آدرس و پورت جواب نمی‌دهد.")
-        case "login_failed": return self("The server did not accept this user and password or key.", "سرور این نام کاربری و رمز یا کلید را قبول نکرد.") + (e.error?.contains("unable to authenticate") == true ? "" : more)
+        case "login_failed": return self("The server did not accept this user and password or key.", "سرور این نام کاربری و رمز یا کلید را قبول نکرد.") + (e.error.map { $0.contains("unable to authenticate") || $0.contains("message type 51") } == true ? "" : more)
         case "host_key_changed": return self("The server's key changed since you accepted it. Stop if you did not expect this.", "کلید سرور نسبت به چیزی که تأیید کردید عوض شده است. اگر انتظارش را نداشتید ادامه ندهید.")
         case "not_root": return self("This user cannot run commands as root without a password. Use root.", "این کاربر بدون رمز دسترسی root ندارد. با root وارد شوید.")
         case "password_expired": return self("The server wants a new password. Log in once in Terminal, change it, then come back.", "سرور رمز تازه می‌خواهد. یک بار از ترمینال وارد شوید، رمز را عوض کنید و برگردید.")
