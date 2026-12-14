@@ -88,15 +88,45 @@ func TestLinuxLock(t *testing.T) {
 	}
 }
 
+// Walks the rules like the kernel does: "invert" turns the whole match around.
 func TestLinuxRoutingRules(t *testing.T) {
+	type packet struct {
+		mark        uint32
+		proto, port int
+		lan         bool // main has a better route than its default one
+	}
 	for _, f := range []int{unix.AF_INET, unix.AF_INET6} {
-		rs := rules(f)
-		if len(rs) != 4 || rs[0].Dport.Start != 53 || rs[2].Table != unix.RT_TABLE_MAIN || rs[2].SuppressPrefixlen != 0 {
-			t.Fatalf("%+v", rs)
+		way := func(p packet) string {
+			for _, r := range rules(f) {
+				match := (r.Mark == 0 || r.Mark == p.mark) && (r.IPProto <= 0 || r.IPProto == p.proto) &&
+					(r.Dport == nil || int(r.Dport.Start) <= p.port && p.port <= int(r.Dport.End))
+				if !ours(*r) {
+					t.Errorf("Repair would miss %v", r)
+				}
+				if match == r.Invert {
+					continue
+				}
+				if r.Table == routeTable {
+					return "tunnel"
+				}
+				if r.SuppressPrefixlen < 0 || p.lan {
+					return "direct"
+				}
+			}
+			return "direct"
 		}
-		for _, r := range rs {
-			if !ours(*r) || r.Table == routeTable && (!r.Invert || r.Mark != pipeMark) {
-				t.Errorf("the engine's own traffic would loop: %v", r)
+		for p, want := range map[packet]string{
+			{proto: unix.IPPROTO_TCP, port: 443}:                           "tunnel",
+			{proto: unix.IPPROTO_ICMP}:                                     "tunnel",
+			{proto: unix.IPPROTO_TCP, port: 445, lan: true}:                "direct",
+			{proto: unix.IPPROTO_UDP, port: 53, lan: true}:                 "tunnel",
+			{proto: unix.IPPROTO_TCP, port: 53}:                            "tunnel",
+			{mark: pipeMark, proto: unix.IPPROTO_TCP, port: 443}:           "direct",
+			{mark: pipeMark, proto: unix.IPPROTO_UDP, port: 53, lan: true}: "direct",
+			{mark: 1, proto: unix.IPPROTO_TCP, port: 443}:                  "tunnel",
+		} {
+			if got := way(p); got != want {
+				t.Errorf("%+v goes %s", p, got)
 			}
 		}
 	}
