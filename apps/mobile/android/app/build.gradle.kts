@@ -41,6 +41,11 @@ kotlin {
     }
 }
 
+dependencies {
+    // Reads and draws QR codes without Google's services.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+}
+
 flutter {
     source = "../.."
 }

@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Parcel
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
@@ -33,7 +34,6 @@ import kotlin.concurrent.thread
 class TunnelService : VpnService() {
     private val main = Handler(Looper.getMainLooper())
     private var foreground = false
-    private var state = JSONObject()
 
     override fun onCreate() {
         super.onCreate()
@@ -71,12 +71,23 @@ class TunnelService : VpnService() {
         enterForeground()
         thread {
             val r = JSONObject(Core.request("""{"cmd":"up"}"""))
-            if (!r.optBoolean("ok")) main.post { leave() }
+            if (!r.optBoolean("ok")) main.post { leave() } // no server saved
         }
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder? = if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else Binder()
+    override fun onBind(intent: Intent?): IBinder? = if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else window
+
+    /** What the window asks; only an object of this class may ask Android. */
+    private val window = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code != ASK_ALWAYS_ON) return super.onTransact(code, data, reply, flags)
+            val knows = Build.VERSION.SDK_INT >= 29
+            reply?.writeInt(if (knows && isAlwaysOn) 1 else 0)
+            reply?.writeInt(if (knows && isLockdownEnabled) 1 else 0)
+            return true
+        }
+    }
 
     /** The user switched to another VPN, or took the permission away. */
     override fun onRevoke() {
@@ -160,7 +171,7 @@ class TunnelService : VpnService() {
 
     private fun show(s: JSONObject) {
         state = s
-        val on = s.optString("state").let { it != "disconnected" && it != "error" }
+        TunnelTile.refresh(this)
         if (on && foreground) {
             getSystemService(NotificationManager::class.java).notify(NOTE, notification())
         } else if (!on && foreground) {
@@ -186,15 +197,7 @@ class TunnelService : VpnService() {
     private fun notification(): Notification = Notification.Builder(this, CHANNEL)
         .setSmallIcon(R.drawable.ic_tunnel)
         .setContentTitle(state.serverName() ?: getString(R.string.app_name))
-        .setContentText(
-            getString(
-                when (state.optString("state")) {
-                    "connected" -> R.string.connected
-                    "reconnecting" -> R.string.reconnecting
-                    else -> R.string.connecting
-                }
-            )
-        )
+        .setContentText(getString(stateText()))
         .setContentIntent(openApp())
         .setOngoing(true)
         .setCategory(Notification.CATEGORY_SERVICE)
@@ -212,6 +215,18 @@ class TunnelService : VpnService() {
 
     companion object {
         const val STOP = "com.hedioum.app.STOP"
+        const val ASK_ALWAYS_ON = IBinder.FIRST_CALL_TRANSACTION
+
+        /** As last reported by the library. */
+        private var state = JSONObject()
+        val on get() = state.optString("state").let { it != "" && it != "disconnected" && it != "error" }
+
+        fun stateText() = when (state.optString("state")) {
+            "connected" -> R.string.connected
+            "reconnecting" -> R.string.reconnecting
+            else -> R.string.connecting
+        }
+
         private const val CHANNEL = "tunnel"
         private const val NOTE = 1
         private var started = false

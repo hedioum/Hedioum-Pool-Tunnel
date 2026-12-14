@@ -21,7 +21,7 @@ import (
 )
 
 // Version of the desktop client.
-const Version = "0.1.0-beta.5"
+var Version = "0.1.0-beta.5"
 
 const maxRequest = 64 << 10
 
@@ -272,7 +272,8 @@ func (h *Helper) change(restart bool, edit func(*Store) error) error {
 	}
 	h.halt()
 	if !has {
-		return h.lock.Open()
+		h.rest()
+		return nil
 	}
 	return h.start()
 }
@@ -294,9 +295,17 @@ func (h *Helper) down() {
 	h.opLock.Lock()
 	defer h.opLock.Unlock()
 	h.halt()
+	h.rest()
+}
+
+// rest gives the network back after the connection has ended for good.
+func (h *Helper) rest() {
 	if err := h.lock.Open(); err != nil {
 		slog.Error("could not release the kill switch", "err", err)
 	}
+	h.mu.Lock()
+	h.changed()
+	h.mu.Unlock()
 }
 
 // locks reports whether these settings call for the kill switch.
@@ -340,6 +349,7 @@ func (h *Helper) start() error {
 	h.stop, h.done = cancel, done
 	h.event, h.since = Event{State: StateConnecting}, time.Time{}
 	h.drops, h.broke, h.broken = 0, time.Time{}, false
+	h.changed()
 	go h.supervise(ctx, srv.ID, cfg, done)
 	return nil
 }
@@ -357,7 +367,6 @@ func (h *Helper) halt() {
 	h.mu.Lock()
 	h.stop, h.done = nil, nil
 	h.event, h.since = Event{State: StateDisconnected}, time.Time{}
-	h.changed()
 	h.mu.Unlock()
 }
 

@@ -4,7 +4,7 @@
 # and Intel; no Apple developer account: the signature is ad-hoc.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VERSION=$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/client/helper.go)
+VERSION=$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/client/helper.go)
 APP=out/Hedioum.app
 rm -rf "$APP" out/dmg && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 

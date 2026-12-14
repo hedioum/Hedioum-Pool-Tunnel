@@ -1,13 +1,15 @@
 name: hedioum
-description: "A new Flutter project."
-publish_to: 'none'
-version: 0.1.0+1
+description: Hedioum for Android.
+publish_to: none
+version: 0.1.0-beta.1+1
 
 environment:
-  sdk: ^3.13.5
+  sdk: ^3.8.0
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
 
 dev_dependencies:
@@ -17,3 +19,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - fonts/Vazirmatn-OFL.txt
+  fonts:
+    - family: Vazirmatn
+      fonts:
+        - asset: fonts/Vazirmatn.ttf

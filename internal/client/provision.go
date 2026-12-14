@@ -66,6 +66,7 @@ type ServerLogin struct {
 	Password string `json:"password"` // or the key's passphrase
 	UseKey   bool   `json:"use_key"`
 	KeyFile  string `json:"key_file"` // empty: the SSH agent and the usual files
+	Key      string `json:"key"`      // the key itself, from an app that has no file
 	HostKey  string `json:"host_key"` // fingerprint the user accepted
 	Domain   string `json:"domain"`   // optional; pointed at the server by the user
 }
@@ -134,7 +135,7 @@ func (l ServerLogin) auth() ([]ssh.AuthMethod, func(), error) {
 	var signers []ssh.Signer
 	done := func() {}
 	files := []string{l.KeyFile}
-	if l.KeyFile == "" {
+	if l.KeyFile == "" && l.Key == "" {
 		home, _ := os.UserHomeDir()
 		files = nil
 		for _, f := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {
@@ -147,7 +148,10 @@ func (l ServerLogin) auth() ([]ssh.AuthMethod, func(), error) {
 	}
 	var lastErr error
 	for _, f := range files {
-		pem, err := os.ReadFile(f)
+		pem, err := []byte(l.Key), error(nil)
+		if l.Key == "" {
+			pem, err = os.ReadFile(f)
+		}
 		if err == nil {
 			var s ssh.Signer
 			s, err = ssh.ParsePrivateKey(pem)
