@@ -442,8 +442,8 @@ func newTestHelper(t *testing.T) (*Helper, *fakeMac) {
 		t.Fatal(err)
 	}
 	f := &fakeMac{}
-	h.conf.(*NetConf).run = f.run
-	h.lock.(*Lock).run = f.run
+	h.conf = &NetConf{run: f.run, journal: filepath.Join(dir, "network-journal.json")}
+	h.lock = &Lock{run: f.run, file: filepath.Join(dir, "lock.json")}
 	h.store.OwnerUID = os.Getuid()
 	retryDelays = []time.Duration{time.Millisecond}
 	return h, f

@@ -79,6 +79,12 @@ func dispatch(cmd string, args []string) error {
 	case "version":
 		fmt.Println(client.Version)
 		return nil
+	case "ask": // the Linux window's way to the service and to a new server
+		return client.AppAsk(os.Stdin, os.Stdout)
+	case "qr":
+		return qrCode(os.Stdin, os.Stdout)
+	case "read-qr":
+		return readQR(os.Stdin, os.Stdout)
 	case "engine":
 		logTo(os.Stderr)
 		return client.EngineMain(os.Stdin, os.Stdout)
@@ -263,11 +269,11 @@ func repair() error {
 		fmt.Fprintln(os.Stderr, "service:", resp.Error)
 	}
 	for _, d := range []string{client.InstallDir, client.RunDir} {
-		if err := client.NewNetConf(d).Repair(); err != nil {
+		if err := client.NewSystem(d).Repair(); err != nil {
 			return err
 		}
 	}
-	if err := client.NewLock(client.InstallDir).Open(); err != nil {
+	if err := client.NewKillSwitch(client.InstallDir).Open(); err != nil {
 		return err
 	}
 	fmt.Println("network settings restored")

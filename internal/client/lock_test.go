@@ -113,7 +113,7 @@ func TestHelperHoldsTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h2.conf.(*NetConf).run, h2.lock.(*Lock).run, h2.spawn = f.run, f.run, h.spawn
+	h2.conf, h2.lock, h2.spawn = h.conf, h.lock, h.spawn
 	ctx, cancel := context.WithCancel(context.Background())
 	ln, err := Listen(t.TempDir() + "/s")
 	if err != nil {

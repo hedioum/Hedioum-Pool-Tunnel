@@ -62,10 +62,14 @@ type Network struct {
 	Address   string
 	Router    string
 	DNS       []string
+	VPN       bool // known to belong to another VPN, whatever its name
 }
 
 // Virtual reports that another VPN owns the primary network.
 func (n Network) Virtual() bool {
+	if n.VPN {
+		return true
+	}
 	for _, p := range []string{"utun", "ppp", "ipsec", "tun", "tap"} {
 		if strings.HasPrefix(n.Interface, p) {
 			return true

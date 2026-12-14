@@ -11,29 +11,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
-
-// AppRequest is a Request from the phone's app, which has no command line tool to do
-// the steps around the service.
-type AppRequest struct {
-	Request
-	Code  string       `json:"code,omitempty"`  // opens a shared server
-	Host  string       `json:"host,omitempty"`  // completes an old-style token
-	Plain bool         `json:"plain,omitempty"` // share the token itself
-	Login *ServerLogin `json:"login,omitempty"`
-}
-
-// AppResponse adds what the tool would have printed.
-type AppResponse struct {
-	Response
-	Share    string `json:"share,omitempty"`
-	Passcode string `json:"passcode,omitempty"`
-}
 
 // PhoneApp is the service half of the Android app: the same Helper as on the Mac, with
 // the engine inside this process.
@@ -140,60 +122,13 @@ func (a *PhoneApp) serve(c net.Conn) {
 		_ = out.Encode(Response{Error: "bad request"})
 		return
 	}
-	switch {
-	case req.Cmd == "server-check" && req.Login != nil:
-		_ = out.Encode(CheckServer(context.Background(), *req.Login))
-	case req.Cmd == "server-setup" && req.Login != nil:
-		_ = out.Encode(SetupServer(context.Background(), *req.Login, func(step SetupEvent) { _ = out.Encode(step) }))
-	default:
+	if !req.setUp(out) {
 		_ = out.Encode(a.Do(req))
 	}
 }
 
 // Do answers one request.
 func (a *PhoneApp) Do(req AppRequest) AppResponse {
-	fail := func(err error) AppResponse {
-		st := a.h.status()
-		return AppResponse{Response: Response{Error: err.Error(), Code: ErrorCode(err), Status: &st}}
-	}
-	if req.Cmd == "add" {
-		name, token, err := readServer(req.Token, req.Code, req.Host)
-		if err != nil {
-			return fail(err)
-		}
-		if strings.TrimSpace(req.Name) == "" {
-			req.Name = name
-		}
-		req.Token = token
-	}
-	resp := AppResponse{Response: a.h.handle(req.Request)}
-	if req.Cmd == "share" && resp.OK {
-		resp.Share, resp.Text = resp.Text, ""
-		if !req.Plain {
-			name := ""
-			for _, s := range resp.Status.Servers {
-				if s.ID == req.ID {
-					name = s.Name
-				}
-			}
-			var err error
-			if resp.Share, resp.Passcode, err = SealShare(name, resp.Share); err != nil {
-				return fail(err)
-			}
-		}
-	}
+	resp, _ := req.answer(func(r Request) (Response, error) { return a.h.handle(r), nil })
 	return resp
-}
-
-// readServer understands everything a user may paste: a shared text with its code, an
-// old token with the server's address, or a pairing token.
-func readServer(text, code, host string) (name, token string, err error) {
-	if IsShare(text) {
-		return OpenShare(text, code)
-	}
-	if host != "" {
-		token, err = UpgradeToken(context.Background(), text, host)
-		return "", token, err
-	}
-	return "", text, nil
 }

@@ -190,7 +190,7 @@ func RunEngine(ctx context.Context, cfg EngineConfig, emit func(Event)) (err err
 func newEngine(cfg EngineConfig, emit func(Event)) *engine {
 	e := &engine{cfg: cfg, conf: cfg.System, emit: emit, physical: &Physical{}}
 	if e.conf == nil {
-		e.conf = NewNetConf(cfg.StateDir)
+		e.conf = NewSystem(cfg.StateDir)
 	}
 	return e
 }

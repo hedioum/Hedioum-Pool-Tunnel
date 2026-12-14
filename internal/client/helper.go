@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -85,15 +84,15 @@ type Helper struct {
 	opLock sync.Mutex         // serialises up/down/settings
 
 	conf   System
-	lock   killSwitch
+	lock   KillSwitch
 	spawn  func(ctx context.Context, cfg EngineConfig, emit func(Event)) error
 	notify func(Status) // called after every change of state; may be nil
 	// Reaches the internet through the running tunnel; nil: use the local proxy port.
 	tunnel func() *http.Client
 }
 
-// killSwitch keeps everything but the tunnel from leaving the machine.
-type killSwitch interface {
+// KillSwitch keeps everything but the tunnel from leaving the machine.
+type KillSwitch interface {
 	State() (held lockState, locked bool)
 	Close(lockState) error
 	Open() error
@@ -105,7 +104,7 @@ func NewHelper(dir, logs, exe string) (*Helper, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewNetConf(dir), lock: NewLock(dir), event: Event{State: StateDisconnected}}
+	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewSystem(dir), lock: NewKillSwitch(dir), event: Event{State: StateDisconnected}}
 	h.spawn = h.runProcess
 	return h, nil
 }
@@ -159,7 +158,7 @@ func (h *Helper) serve(c net.Conn) {
 	var req Request
 	var resp Response
 	bad := json.NewDecoder(io.LimitReader(c, maxRequest)).Decode(&req)
-	if uid, err := peerUID(c); err != nil || (uid != 0 && uid != h.store.OwnerUID) {
+	if uid, err := peerUID(c); err != nil || !h.obeys(uid) {
 		slog.Warn("refused a request from another user", "uid", uid, "err", err)
 		resp.Error = "not allowed for this user"
 	} else if bad != nil {
@@ -168,6 +167,24 @@ func (h *Helper) serve(c net.Conn) {
 		resp = h.handle(req)
 	}
 	_ = json.NewEncoder(c).Encode(resp)
+}
+
+// obeys reports whether the service takes orders from this user. A system package cannot
+// know whom it is installed for, so on Linux the first person to open the app owns it.
+func (h *Helper) obeys(uid int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if uid == 0 || uid == h.store.OwnerUID {
+		return true
+	}
+	if h.store.OwnerUID != 0 || !mayOwn(uid) {
+		return false
+	}
+	h.store.OwnerUID = uid
+	if err := h.store.Save(); err != nil {
+		slog.Error("cannot save the owner", "err", err)
+	}
+	return true
 }
 
 func (h *Helper) handle(req Request) Response {
@@ -505,7 +522,7 @@ func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Eve
 	}
 	cmd.Stderr = os.Stderr
 	if os.Geteuid() == 0 {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0, Gid: engineGroup}}
+		cmd.SysProcAttr = engineProcess()
 	}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -745,39 +762,4 @@ func (c *NetConf) Report(b *strings.Builder) {
 	if j, err := os.ReadFile(c.journal); err == nil {
 		fmt.Fprintf(b, "\n== network journal ==\n%s\n", j)
 	}
-}
-
-// systemReport appends the machine's network state.
-func systemReport(b *strings.Builder) {
-	for _, c := range [][]string{
-		{"/usr/bin/sw_vers"}, {"/usr/bin/uname", "-a"},
-		{"/usr/sbin/scutil", "--dns"}, {"/usr/sbin/scutil", "--proxy"}, {"/usr/sbin/scutil", "--nwi"},
-		{"/usr/sbin/netstat", "-rn"}, {"/sbin/ifconfig", "-a"},
-		{"/sbin/route", "-n", "get", "1.1.1.1"},
-		{pfctl, "-s", "info"}, {pfctl, "-a", pfAnchor, "-s", "rules"},
-	} {
-		out, err := runCommand("", c[0], c[1:]...)
-		fmt.Fprintf(b, "\n== %s ==\n%s", strings.Join(c, " "), out)
-		if err != nil {
-			fmt.Fprintf(b, "(%v)\n", err)
-		}
-	}
-}
-
-// LocalReport is the report when the service cannot be reached to make a full one.
-func LocalReport(cause error) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Hedioum client %s, %s\nservice: %v\n", Version, time.Now().Format(time.RFC3339), cause)
-	for _, p := range []string{InstallDir, LogDir, plistPath, SocketPath} {
-		fi, err := os.Stat(p)
-		if err != nil {
-			fmt.Fprintln(&b, err)
-			continue
-		}
-		fmt.Fprintln(&b, fi.Mode(), fi.ModTime().Format(time.RFC3339), p)
-	}
-	out, err := runCommand("", "/bin/launchctl", "print", "system/"+label)
-	fmt.Fprintf(&b, "\n== launchctl ==\n%s%v\n", out, err)
-	systemReport(&b)
-	return b.String()
 }
