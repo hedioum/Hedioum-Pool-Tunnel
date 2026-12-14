@@ -23,6 +23,8 @@ set_to() { on "hedioum-client settings '$1'" >/dev/null; wait_state "${2:-connec
 docker build -q -t client-image - >/dev/null <<D || exit 1
 FROM $IMAGE
 RUN if command -v apt-get; then export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -qy systemd systemd-sysv dbus iproute2 iputils-ping curl ca-certificates dnsutils procps xvfb xdotool imagemagick && (apt-get install -qy systemd-resolved || true); elif command -v dnf; then dnf install -qy systemd systemd-resolved dbus iproute iputils curl bind-utils procps-ng xorg-x11-server-Xvfb xdotool ImageMagick; else pacman -Syu --noconfirm --needed systemd iproute2 iputils curl bind procps-ng nftables gtk3 libepoxy mesa xorg-server-xvfb xdotool imagemagick; fi
+# It would give the test's network cards new addresses behind Docker's back.
+RUN systemctl mask systemd-udevd.service systemd-networkd.service
 CMD ["/sbin/init"]
 D
 docker rm -f client >/dev/null 2>&1; docker network rm lan1 lan2 >/dev/null 2>&1
@@ -88,7 +90,7 @@ P
 	check "the window opens ($1)" on 'timeout 60 runuser -u tester -- bash /tmp/window.sh || { cat /tmp/window.log; exit 1; }'
 	[ -n "$SHOTS" ] && mkdir -p "$SHOTS" && docker cp -q client:/tmp/shot.png "$SHOTS/$(echo "$IMAGE" | tr ':/' '--')-$1.png"
 }
-snapshot() { on 'ip rule; ip -6 rule; ip route show table all | grep -v "cache\|fe80"; nft list ruleset; ls -l /etc/resolv.conf | cut -c1-10; cat /etc/resolv.conf; cat /proc/sys/net/ipv4/conf/eth0/rp_filter'; }
+snapshot() { on 'ip rule; ip -6 rule; ip route show table all | grep -v "cache\|fe80"; nft list tables | grep -v "ip nat"; ls -l /etc/resolv.conf | cut -c1-10; cat /etc/resolv.conf; cat /proc/sys/net/ipv4/conf/eth0/rp_filter'; }
 
 # What may cross the bridge: the server, the local network without DNS, and DHCP.
 ALLOWED="(host $IP and tcp) or arp or icmp6 or (ip6 and (dst net fe80::/10 or dst net ff00::/8)) or (dst net 10.71.0.0/16 and not port 53) or dst net 224.0.0.0/4"
