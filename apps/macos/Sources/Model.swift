@@ -40,12 +40,18 @@ struct Place: Codable, Equatable {
     var flag: String { String(String.UnicodeScalarView(country.unicodeScalars.compactMap { UnicodeScalar(0x1F1E6 - 65 + $0.value) })) }
 }
 
+struct Ping: Codable, Equatable {
+    var server: Int
+    var real: Int
+}
+
 struct Status: Codable, Equatable {
     var state = "disconnected"
     var code: String?
     var error: String?
     var exitIp: String?
     var place: Place?
+    var ping: Ping?
     var pipes = 0
     var rx: Int64 = 0
     var tx: Int64 = 0
@@ -235,6 +241,7 @@ final class Model: ObservableObject {
     private var last: (time: Date, rx: Int64, tx: Int64)?
     private var timer: Timer?
     private var polling = false
+    private var pinged = Date.distantPast
 
     var locked: Bool { status.locked ?? false }
     // While the kill switch holds the network the button must turn it off, error or not.
@@ -254,7 +261,10 @@ final class Model: ObservableObject {
         guard !polling else { return }
         polling = true
         Task {
-            let r = await Tool.call(["status"])
+            // Only while somebody looks, so the tunnel carries no steady beat of its own.
+            let look = visible && status.state == "connected" && Date().timeIntervalSince(pinged) > 10
+            if look { pinged = Date() }
+            let r = await Tool.call([look ? "ping" : "status"])
             polling = false
             if !busy { apply(r) }
             schedule()

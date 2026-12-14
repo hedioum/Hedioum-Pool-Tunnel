@@ -500,6 +500,29 @@ func (hm *HubManager) PipesByMimic(nodeAlias string) map[string]int {
 	return out
 }
 
+// Ping times a round trip to the node. The UDP sub-pool comes first: no download fills
+// its pipes, so nothing queues ahead of the ping.
+func (hm *HubManager) Ping(nodeAlias string) (time.Duration, error) {
+	np, err := hm.lookup(nodeAlias)
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range []*NodePool{np.udp, np.tcp} {
+		p.mu.RLock()
+		var s *YamuxSession
+		for _, x := range p.sessions {
+			if x.IsActive() && !x.IsClosed() && (s == nil || x.ActiveStreams() < s.ActiveStreams()) {
+				s = x
+			}
+		}
+		p.mu.RUnlock()
+		if s != nil {
+			return s.session.Ping()
+		}
+	}
+	return 0, errors.New("no active connections available in the pool")
+}
+
 // stats snapshots one pool's connection counts and bandwidth.
 func (np *NodePool) stats() PoolStats {
 	np.mu.RLock()

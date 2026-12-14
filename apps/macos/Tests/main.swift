@@ -49,7 +49,7 @@ func walk(_ out: String) async {
                  ("smtps", 465, "unstable", 1, nil, "handshake"), ("smtp", 587, "down", 0, nil, "silent"), ("cpanel", 2083, "unknown", 0, nil, nil)]
         as [(String, Int, String, Int, Int?, String?)]
     model.service = .ready
-    model.status = Status(state: "connected", exitIp: "203.0.113.7", place: Place(country: "DE", city: "Frankfurt am Main", network: "Example Hosting GmbH"), pipes: 6, rx: 734_000_000, tx: 81_000_000, rxPackets: 612_345, txPackets: 301_222,
+    model.status = Status(state: "connected", exitIp: "203.0.113.7", place: Place(country: "DE", city: "Frankfurt am Main", network: "Example Hosting GmbH"), ping: Ping(server: 148, real: 163), pipes: 6, rx: 734_000_000, tx: 81_000_000, rxPackets: 612_345, txPackets: 301_222,
                           ports: ports.map { PortStatus(mimic: $0.0, port: $0.1, state: $0.2, pipes: $0.3, ping: $0.4, reason: $0.5) },
                           reconnects: 2, lastDrop: Int64(Date().timeIntervalSince1970) - 900, locked: true, since: Int64(Date().timeIntervalSince1970) - 4000,
                           active: "a", servers: [Server(id: "a", name: "My server", address: "203.0.113.7", domain: "panel.example.com")])
@@ -87,7 +87,7 @@ func gallery(_ out: String) async {
                  ("whm", 2087, "ready", 0, nil, nil), ("webmail", 2096, "ready", 0, nil, nil), ("https-alt", 8443, "up", 2, 147, nil)]
         as [(String, Int, String, Int, Int?, String?)]
     let servers = [Server(id: "a", name: "My server", address: "203.0.113.7", domain: "panel.example.com")]
-    var connected = Status(state: "connected", exitIp: "203.0.113.7", place: Place(country: "DE", city: "Frankfurt am Main", network: "Example Hosting GmbH"),
+    var connected = Status(state: "connected", exitIp: "203.0.113.7", place: Place(country: "DE", city: "Frankfurt am Main", network: "Example Hosting GmbH"), ping: Ping(server: 148, real: 163),
                            pipes: 8, rx: 734_000_000, tx: 81_000_000, rxPackets: 612_345, txPackets: 301_222,
                            ports: ports.map { PortStatus(mimic: $0.0, port: $0.1, state: $0.2, pipes: $0.3, ping: $0.4, reason: $0.5) },
                            reconnects: 1, lastDrop: now - 900, locked: true, since: now - 4000, active: "a", servers: servers)

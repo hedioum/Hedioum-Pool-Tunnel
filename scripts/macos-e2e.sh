@@ -94,6 +94,9 @@ give_up() {
 web && locked || give_up "the tunnel carries nothing under the lock"
 for _ in $(seq 30); do [ -n "$(field place)" ] && break; sleep 1; done
 check "the exit's country is known" sh -c "echo \"$(field place)\" | grep -E \"'country': '[A-Z]{2}'\""
+"$CLIENT" ping >/dev/null; sleep 4
+echo "      ping: $(field ping)"
+check "both pings are measured" sh -c "echo \"$(field ping)\" | grep -E \"'server': [1-9][0-9]*, 'real': [1-9]\""
 check "a test of all ports starts" "$CLIENT" probe
 for _ in $(seq 20); do sleep 1; [ "$(field probing)" = True ] || break; done
 field ports

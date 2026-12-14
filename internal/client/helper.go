@@ -79,7 +79,7 @@ type Helper struct {
 	drops  int       // times the tunnel came back since then
 	broke  time.Time // when it last went down
 	broken bool
-	probe  func()             // asks the running engine to test every port
+	tell   func(string)       // sends the running engine "probe" or "ping"
 	stop   context.CancelFunc // ends the current supervision; nil when down
 	done   chan struct{}      // closed when that supervision has cleaned up
 	opLock sync.Mutex         // serialises up/down/settings
@@ -208,12 +208,12 @@ func (h *Helper) handle(req Request) Response {
 	case "repair":
 		h.down()
 		err = errors.Join(h.conf.Repair(), h.lock.Open())
-	case "probe":
+	case "probe", "ping":
 		h.mu.Lock()
-		if h.probe == nil {
+		if h.tell == nil {
 			err = errors.New("not connected")
 		} else {
-			h.probe()
+			h.tell(req.Cmd)
 		}
 		h.mu.Unlock()
 	case "share":
@@ -498,11 +498,11 @@ func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Eve
 		_ = cmd.Process.Kill()
 	}
 	h.mu.Lock()
-	h.probe = func() { _ = in.Encode("probe") } // called with h.mu held
+	h.tell = func(msg string) { _ = in.Encode(msg) } // called with h.mu held
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
-		h.probe = nil
+		h.tell = nil
 		h.mu.Unlock()
 	}()
 	var last error
@@ -536,13 +536,17 @@ func EngineMain(in io.Reader, out io.Writer) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	probe := make(chan struct{}, 1)
-	cfg.Probe = probe
+	probe, ping := make(chan struct{}, 1), make(chan struct{}, 1)
+	cfg.Probe, cfg.Ping = probe, ping
 	go func() {
-		// Ends when the helper closes its end or dies. The only message is "probe".
+		// Ends when the helper closes its end or dies. The messages are "probe" and "ping".
 		for msg := ""; dec.Decode(&msg) == nil; {
+			to := probe
+			if msg == "ping" {
+				to = ping
+			}
 			select {
-			case probe <- struct{}{}:
+			case to <- struct{}{}:
 			default:
 			}
 		}

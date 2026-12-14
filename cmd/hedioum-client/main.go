@@ -34,6 +34,7 @@ const usage = `Hedioum desktop client
   hedioum-client server-setup            turn that server into a foreign node, print its token
   hedioum-client up | down               connect or disconnect
   hedioum-client probe                   test every port of the server while connected
+  hedioum-client ping                    measure the round trips; "status" shows them a moment later
   hedioum-client use ID | remove ID      choose or delete a saved server
   hedioum-client settings [JSON]         show or change the settings
   hedioum-client diag                    print a report to send for support
@@ -112,7 +113,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		fmt.Print(resp.Text, resp.Error)
 		return nil
-	case "status", "up", "down", "probe":
+	case "status", "up", "down", "probe", "ping":
 		return call(client.Request{Cmd: cmd}, *asJSON)
 	case "use", "remove":
 		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)
@@ -371,6 +372,9 @@ func call(req client.Request, asJSON bool) error {
 		}
 		if st.ExitIP != "" {
 			fmt.Printf("exit ip: %s\npipes:   %d\ntraffic: %d KB in, %d KB out\n", st.ExitIP, st.Pipes, st.Rx>>10, st.Tx>>10)
+		}
+		if p := st.Ping; p != nil {
+			fmt.Printf("ping:    %d ms to the server, %d ms to a web site\n", p.Server, p.Real)
 		}
 		for _, s := range st.Servers {
 			mark := " "

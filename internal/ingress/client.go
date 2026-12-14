@@ -103,6 +103,9 @@ func (h *LocalHub) Addr() string { return h.ln.Addr().String() }
 // Stats reports the pool's live connection counts.
 func (h *LocalHub) Stats() pool.PoolStats { return h.cur.Load().mgr.GetStats(h.node.Alias) }
 
+// Ping is a round trip to the server over a pipe that is already open.
+func (h *LocalHub) Ping() (time.Duration, error) { return h.cur.Load().mgr.Ping(h.node.Alias) }
+
 // Close stops the listener and drops every pipe.
 func (h *LocalHub) Close() {
 	h.ln.Close()

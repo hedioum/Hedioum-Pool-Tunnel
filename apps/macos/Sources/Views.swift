@@ -189,6 +189,9 @@ struct MainPage: View {
                 VStack(spacing: 6) {
                     row(t("Exit address", "آی‌پی خروجی"), model.status.exitIp ?? "—")
                     if let d = model.status.servers.first(where: { $0.id == model.status.active })?.domain { domain(d) }
+                    row(t("Ping to the server", "پینگ سرور"), ms(model.status.ping?.server))
+                    row(t("Real ping", "پینگ واقعی"), ms(model.status.ping?.real))
+                        .help(t("To a website and back, through the tunnel", "تا یک سایت و برگشت، از داخل تانل"))
                     row(t("Speed", "سرعت"), "↓ \(bytes(model.down))/s   ↑ \(bytes(model.up))/s")
                     row(t("Traffic", "مصرف"), "↓ \(bytes(Double(model.status.rx)))   ↑ \(bytes(Double(model.status.tx)))")
                     row(t("Connections", "اتصال‌ها"), "\(model.status.pipes)")
@@ -287,6 +290,8 @@ struct MainPage: View {
             .font(.caption)
         }
     }
+
+    private func ms(_ v: Int?) -> String { v.map { $0 > 0 ? "\($0) ms" : "—" } ?? "…" }
 
     private func clock(_ at: Int64) -> String {
         Date(timeIntervalSince1970: Double(at)).formatted(date: .omitted, time: .shortened)

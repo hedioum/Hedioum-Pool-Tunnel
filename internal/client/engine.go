@@ -114,6 +114,7 @@ type EngineConfig struct {
 	Server   string   `json:"server,omitempty"`    // known address; under the lock a name cannot be looked up
 
 	Probe <-chan struct{} `json:"-"` // each receive starts a test of all ports
+	Ping  <-chan struct{} `json:"-"` // each receive measures the round trips
 }
 
 // Event is the engine's report to whoever runs it.
@@ -125,6 +126,7 @@ type Event struct {
 	Server string `json:"server,omitempty"` // address the pipes go to; for the helper only
 	Tun    string `json:"tun,omitempty"`    // likewise
 	Place  *Place `json:"place,omitempty"`
+	Ping   *Ping  `json:"ping,omitempty"` // as last asked for
 	Pipes  int    `json:"pipes"`
 	Rx     uint64 `json:"rx"`
 	Tx     uint64 `json:"tx"`
@@ -158,6 +160,10 @@ type engine struct {
 	packets  func() (rx, tx uint64) // nil without a TUN
 	last     Event
 	place    atomic.Pointer[placeOf]
+
+	measuring atomic.Bool
+	ping      atomic.Pointer[Ping]
+	pingGen   atomic.Int32 // counts reconnects
 }
 
 // placeOf is an exit address and, once known, where it is.
@@ -274,6 +280,7 @@ func (e *engine) set(ev Event) {
 	if p := e.place.Load(); p != nil && p.ip == ev.ExitIP {
 		ev.Place = p.place
 	}
+	ev.Ping = e.ping.Load()
 	ev.Rx, ev.Tx = e.physical.Traffic()
 	e.last = ev
 	e.emit(ev)
@@ -394,6 +401,8 @@ func (e *engine) supervise(ctx context.Context) error {
 		case <-status.C:
 		case <-e.cfg.Probe:
 			go e.hub.Probe()
+		case <-e.cfg.Ping:
+			e.measure(ctx)
 		case <-routes:
 			check = true
 		case <-health.C:
@@ -470,6 +479,8 @@ func (e *engine) reconnect(ctx context.Context) error {
 				}
 			}
 			e.hub.Reset()
+			e.pingGen.Add(1)
+			e.ping.Store(nil)
 			e.set(Event{State: StateReconnecting, ExitIP: exit})
 			var ip string
 			if ip, err = e.waitForExit(ctx, connectTimeout); err == nil {
