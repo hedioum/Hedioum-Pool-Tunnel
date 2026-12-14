@@ -173,7 +173,7 @@ class TunnelService : VpnService() {
 
     private fun show(s: JSONObject) {
         state = s
-        TunnelTile.refresh(this)
+        TunnelTile.refresh()
         if (on && foreground) {
             getSystemService(NotificationManager::class.java).notify(NOTE, notification())
         } else if (!on && foreground) {

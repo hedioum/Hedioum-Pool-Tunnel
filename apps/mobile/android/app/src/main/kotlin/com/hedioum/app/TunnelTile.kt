@@ -2,8 +2,6 @@ package com.hedioum.app
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -13,6 +11,15 @@ import android.service.quicksettings.TileService
 /** The switch in the quick settings. Runs in the tunnel's process, where the state is at hand. */
 class TunnelTile : TileService() {
     override fun onStartListening() {
+        shown = this
+        update()
+    }
+
+    override fun onStopListening() {
+        shown = null
+    }
+
+    private fun update() {
         val tile = qsTile ?: return
         tile.state = if (TunnelService.on) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= 29) {
@@ -42,6 +49,9 @@ class TunnelTile : TileService() {
     }
 
     companion object {
-        fun refresh(context: Context) = requestListeningState(context, ComponentName(context, TunnelTile::class.java))
+        private var shown: TunnelTile? = null
+
+        /** On the main thread, like everything here. */
+        fun refresh() = shown?.update()
     }
 }

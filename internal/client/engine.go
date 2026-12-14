@@ -567,21 +567,44 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	client := e.tunnelClient()
-	for i := 0; ; i++ {
-		if e.hub.Stats().ActiveConns > 0 {
-			ip, err := probeExit(ctx, client, exitProbes[i%len(exitProbes)])
-			if err == nil {
-				return ip, nil
-			}
-			slog.Debug("exit probe failed", "err", err)
-		}
+	found := make(chan string, 1)
+	failed := make(chan struct{}, 1)
+	try := time.NewTimer(0)
+	defer try.Stop()
+	for i := 0; ; {
 		select {
+		case ip := <-found:
+			return ip, nil
 		case <-ctx.Done():
 			if e.hub.Stats().ActiveConns > 0 {
 				return "", coded(CodeUnreachable, errors.New("the server accepts connections but does not forward traffic"))
 			}
 			return "", coded(CodeUnreachable, errors.New("the server did not answer on any port"))
-		case <-time.After(400 * time.Millisecond):
+		case <-failed:
+			try.Reset(400 * time.Millisecond)
+		case <-try.C:
+			if e.hub.Stats().ActiveConns == 0 {
+				try.Reset(100 * time.Millisecond)
+				continue
+			}
+			// A slow site must not hold up the connection: ask the next one meanwhile.
+			try.Reset(2500 * time.Millisecond)
+			go func(u string) {
+				ip, err := probeExit(ctx, client, u)
+				if err != nil {
+					slog.Debug("exit probe failed", "err", err)
+					select {
+					case failed <- struct{}{}:
+					default:
+					}
+					return
+				}
+				select {
+				case found <- ip:
+				default:
+				}
+			}(exitProbes[i%len(exitProbes)])
+			i++
 		}
 	}
 }
