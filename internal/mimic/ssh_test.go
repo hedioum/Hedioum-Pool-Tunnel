@@ -316,7 +316,7 @@ func bannerOnlyDelay(t *testing.T, compat *Compat) time.Duration {
 // TestBannerOnlyProbeReachesSSHDQuickly: with no older hub left (Compat off, or
 // auto a week after the last one), a banner-only probe gets sshd's KEXINIT at
 // once, as from a real sshd; while older hubs may dial it gets it after the
-// grace (2-8 s), never later.
+// grace (3-8 s), never later.
 func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 	if d := bannerOnlyDelay(t, NewCompat("off", "")); d > 200*time.Millisecond {
 		t.Fatalf("without the legacy grace sshd's packet arrived after %v", d)

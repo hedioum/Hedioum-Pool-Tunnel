@@ -388,13 +388,13 @@ func TestProberTypesStillAuthenticate(t *testing.T) {
 }
 
 // TestMailGreetingDuringLegacyGrace: while hubs of v0.11 or older may dial, a
-// silent client is greeted after the grace (2-8 s), never later.
+// silent client is greeted after the grace (3-8 s), never later.
 func TestMailGreetingDuringLegacyGrace(t *testing.T) {
 	compat = mimic.NewCompat("on", "")
 	t.Cleanup(func() { compat = nil })
 	addr := proberListener(t, "imaps")
 	got, d := silentGreeting(t, addr)
-	if !bytes.HasPrefix(got, []byte("* OK ")) || d < 2*time.Second || d > 3500*time.Millisecond {
+	if !bytes.HasPrefix(got, []byte("* OK ")) || d < 3*time.Second || d > 4500*time.Millisecond {
 		t.Fatalf("greeting %q after %v", got, d)
 	}
 }

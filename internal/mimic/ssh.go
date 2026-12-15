@@ -20,7 +20,7 @@ const (
 	handshakeTimeout = 8 * time.Second
 
 	// Bounds of the legacy grace (see Compat and graceWait).
-	graceWaitMin     = 2 * time.Second
+	graceWaitMin     = 3 * time.Second
 	graceWaitMax     = 8 * time.Second
 	graceWaitDefault = 3 * time.Second
 )
@@ -31,7 +31,9 @@ var errSilentAfterBanner = errors.New("ssh: no data after the client banner")
 // graceWait is how long a server waits for an older hub's first record before
 // treating a silent peer as a stranger: four round trips or two retransmission
 // timeouts (a lost segment is resent after one RTO), whichever is longer, kept
-// between 2 and 8 s.
+// between 3 and 8 s (with 2 s, 2 of 150 old smtps dials at 300 ms RTT and 3 %
+// loss went to the decoy: a client whose handshake needed a retransmission
+// keeps a backed-off retransmission timer; with 3 s none of 1200 did).
 func graceWait(conn net.Conn) time.Duration {
 	rtt, rto, ok := tcpTimers(conn)
 	if !ok {
