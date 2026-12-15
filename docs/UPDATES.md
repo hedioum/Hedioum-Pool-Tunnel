@@ -66,13 +66,45 @@ clients.
    sign from then on with the new one.
 
 5. **The Android signing key.** The system installer updates an app only with an APK
-   signed by the same key as the installed one. Today `android/app/build.gradle.kts` signs
-   release builds with the build machine's debug key, which is different on every CI run.
-   Create a release keystore and keep it offline like the minisign key, for example with
-   `keytool -genkeypair -v -keystore hedioum-release.jks -keyalg EC -groupname secp256r1 -validity 10000 -alias hedioum`.
-   Then add it to the build as secrets: keystore as base64, store password, key alias and
-   key password, used by a `signingConfigs.release` block. Phones with an APK signed by a
-   different key must uninstall it once, which deletes the saved servers.
+   signed by the same key as the installed one, so every release APK must carry one
+   fixed key. Create a release keystore and keep it offline like the minisign key, with two
+   backups:
+
+   ```
+   keytool -genkeypair -v -keystore hedioum-release.jks -keyalg EC -groupname secp256r1 -validity 10000 -alias hedioum
+   ```
+
+   Then add four GitHub secrets, which `.github/workflows/android.yml` uses:
+   - `ANDROID_KEYSTORE_BASE64`: the keystore file in base64, `base64 -w0 hedioum-release.jks`
+   - `ANDROID_KEYSTORE_PASSWORD`: the keystore's password
+   - `ANDROID_KEY_ALIAS`: the key's alias (`hedioum` above)
+   - `ANDROID_KEY_PASSWORD`: the key's password (the same as the keystore's, for a
+     keystore made as above)
+
+   The job decodes the keystore into its temporary folder, never prints a secret, shows the
+   signer's certificate of each APK, and shreds the keystore at the end, also when the job
+   fails. If the keystore secret is set but another one is missing, the job fails rather
+   than sign with the wrong key.
+
+   `android/app/build.gradle.kts` signs release builds with the key from the environment
+   (`ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+   `ANDROID_KEY_PASSWORD`) or, on a developer's machine, from `apps/mobile/android/key.properties`,
+   which git ignores:
+
+   ```
+   storeFile=/absolute/path/to/hedioum-release.jks
+   storePassword=...
+   keyAlias=hedioum
+   keyPassword=...
+   ```
+
+   Without either, release builds keep the debug key: fine for testing, never for a
+   release, and Gradle warns about it. Check a release APK with
+   `apksigner verify --print-certs FILE.apk`: the signer must be the release key, not
+   `CN=Android Debug`.
+
+   Phones with an APK signed by a different key, such as the betas, must uninstall it once,
+   which deletes the saved servers.
 
 ## Each release
 
