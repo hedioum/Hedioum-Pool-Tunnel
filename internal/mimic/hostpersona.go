@@ -3,6 +3,7 @@ package mimic
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"regexp"
@@ -93,23 +94,19 @@ func distroFamily(id string) string {
 }
 
 // aptCandidateVersion asks apt for the version `apt install pkg` would install.
+// A slow apt (a lock, a busy disk) gives up after 5 s; the context kills it, so nothing
+// touches the command from another goroutine while it starts.
 func aptCandidateVersion(pkg string) string {
-	cmd := exec.Command("apt-cache", "policy", pkg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "apt-cache", "policy", pkg)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	done := make(chan []byte, 1)
-	go func() {
-		out, _ := cmd.Output()
-		done <- out
-	}()
-	select {
-	case out := <-done:
-		return parseAptCandidate(out)
-	case <-time.After(5 * time.Second):
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+	cmd.WaitDelay = time.Second // a child that keeps the output open does not hold us
+	out, err := cmd.Output()
+	if err != nil && ctx.Err() != nil {
 		return ""
 	}
+	return parseAptCandidate(out)
 }
 
 func parseAptCandidate(out []byte) string {
