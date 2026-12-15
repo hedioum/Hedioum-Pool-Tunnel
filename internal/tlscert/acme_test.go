@@ -123,12 +123,6 @@ func TestHandshakeNeverWaitsOnACME(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the background order never reached the ACME server")
 	}
-	if !cm.ordering.Load() {
-		t.Fatal("ordering must be set while an order runs")
-	}
-	if got := cm.ALPNFor(&tls.ClientHelloInfo{SupportedProtos: []string{acme.ALPNProto}}); len(got) != 1 {
-		t.Fatalf("acme-tls/1 must be offered while an order runs, got %v", got)
-	}
 	start := time.Now()
 	c, err := cm.GetCertificate(chromeLikeHello("example.com"))
 	if err != nil || c == nil {
@@ -241,5 +235,38 @@ func TestBackgroundHelloKeyType(t *testing.T) {
 	}
 	if hasECDSA(backgroundHello("example.com", true)) {
 		t.Fatal("the RSA background hello must not offer an ECDSA suite")
+	}
+}
+
+// TestACMEProtoOnlyWithTokenCert: acme-tls/1 is offered exactly when autocert
+// holds a token certificate for the name, whoever started the validation (our
+// order or autocert's own renewal timer), and refused otherwise.
+func TestACMEProtoOnlyWithTokenCert(t *testing.T) {
+	dir := t.TempDir()
+	cm, err := newCertManager(dir, "example.com", "", "example.com", "http://127.0.0.1:1/dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := &tls.ClientHelloInfo{ServerName: "example.com", SupportedProtos: []string{acme.ALPNProto}}
+	if got := cm.ALPNFor(hello); len(got) != 0 {
+		t.Fatalf("acme-tls/1 offered with no pending validation: %v", got)
+	}
+	// A pending validation: autocert keeps the token cert under "<name>+token".
+	writeAutocertEntry(t, dir, "example.com+token", "example.com", time.Now().Add(24*time.Hour), false)
+	if got := cm.ALPNFor(hello); len(got) != 1 || got[0] != acme.ALPNProto {
+		t.Fatalf("acme-tls/1 not offered while a token cert exists: %v", got)
+	}
+	// A browser-like hello that also lists acme-tls/1 must not reach autocert's
+	// issuing path, and still gets the token-less treatment for its name.
+	mixed := &tls.ClientHelloInfo{ServerName: "other.example", SupportedProtos: []string{"h2", acme.ALPNProto}}
+	if got := cm.ALPNFor(mixed); len(got) != 0 {
+		t.Fatalf("acme-tls/1 offered for a name without a token cert: %v", got)
+	}
+	start := time.Now()
+	if c, err := cm.GetCertificate(mixed); err != nil || c == nil {
+		t.Fatalf("GetCertificate: %v %v", c, err)
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("GetCertificate waited %v", d)
 	}
 }
