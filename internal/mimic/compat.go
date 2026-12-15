@@ -61,6 +61,18 @@ func NewCompat(mode, path string) *Compat {
 	return c
 }
 
+// MarkNoLegacyHubs records at path that no hub of v0.11 or older has used this
+// server: a fresh setup with a new token, which no older hub can know. "auto"
+// then starts without the grace, like "off", and re-opens it only if an older
+// hub turns up (see tapLegacy). Without this file the first start counts as an
+// older hub's authentication (an update: its hubs may still be old).
+func MarkNoLegacyHubs(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte("0\n"), 0600)
+}
+
 // Grace reports whether silent peers get the legacy grace before being treated
 // as strangers. A nil Compat keeps the grace (the safe default).
 func (c *Compat) Grace() bool {
@@ -88,6 +100,20 @@ func (c *Compat) SawLegacy() {
 	save := c.path != "" && c.now().Sub(c.lastSaved) > time.Hour
 	c.mu.Unlock()
 	if save {
+		c.save()
+	}
+}
+
+// Reopen restores the grace now (an old hub was seen on the decoy path) and
+// saves it at once, so a restart does not lose it.
+func (c *Compat) Reopen() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.lastLegacy = c.now()
+	c.mu.Unlock()
+	if c.path != "" {
 		c.save()
 	}
 }
@@ -152,7 +178,7 @@ func (t *legacyTap) Write(p []byte) (int, error) {
 	if t.check(rest) {
 		t.done = true
 		t.buf = nil
-		t.compat.SawLegacy()
+		t.compat.Reopen()
 		slog.Warn("a hub of v0.11 or older was sent to the decoy because the grace for old hubs had ended; the grace is back for 7 days and its next dial will succeed (update the hub, or set legacy_hubs on)")
 		return len(p), nil
 	}

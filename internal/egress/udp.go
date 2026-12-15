@@ -20,6 +20,9 @@ const (
 	udpMaxLookups   = 16               // concurrent name lookups per association
 	udpReadBufSize  = 64 * 1024
 	udpJanitorEvery = 15 * time.Second
+
+	udpUpstreamQueue = 32              // datagrams held while the proxy association opens
+	udpUpstreamRetry = 2 * time.Second // after a failed association, drop until then
 )
 
 // vetUDPHost resolves and vets a UDP target host (the SSRF gate shared with
@@ -31,6 +34,11 @@ var vetUDPHost = vetted
 type udpPeer struct {
 	reply    tunproto.Addr // address reported as the source of responses
 	lastSeen time.Time
+}
+
+type queuedDgram struct {
+	dst     netip.AddrPort
+	payload []byte
 }
 
 type udpName struct {
@@ -55,6 +63,15 @@ type udpAssoc struct {
 	lookups int
 	closed  bool
 
+	// Upstream proxy (egress_upstream, "" = direct): one UDP association per
+	// stream, opened on the first datagram outside a.mu, which only guards the
+	// state below.
+	upstream    string
+	relay       *socksRelay
+	relayDial   bool          // an association is being opened
+	relayQueue  []queuedDgram // datagrams waiting for it
+	relayFailed time.Time     // last failure; datagrams are dropped for udpUpstreamRetry
+
 	drops atomic.Uint64
 }
 
@@ -67,6 +84,8 @@ func handleUDPStream(stream net.Conn) {
 		socks:  map[bool]*net.UDPConn{},
 		peers:  map[netip.AddrPort]*udpPeer{},
 		names:  map[string]udpName{},
+
+		upstream: egressUpstream,
 	}
 	defer a.close()
 	stop := make(chan struct{})
@@ -88,6 +107,10 @@ func (a *udpAssoc) close() {
 	for _, c := range a.socks {
 		c.Close()
 	}
+	if a.relay != nil {
+		a.relay.Close()
+	}
+	a.relayQueue = nil
 	a.mu.Unlock()
 	if n := a.drops.Load(); n > 0 {
 		slog.Debug("udp association dropped datagrams", "count", n)
@@ -170,6 +193,17 @@ func (a *udpAssoc) write(ip net.IP, isV4 bool, orig tunproto.Addr, payload []byt
 	// Report responses under the name the client used, as before.
 	p.reply = orig
 	p.lastSeen = time.Now()
+	if a.upstream != "" {
+		// Through the proxy, never directly: no socket of our own is opened.
+		r := a.relayLocked(dst, payload)
+		a.mu.Unlock()
+		if r != nil {
+			if err := r.writeTo(dst, payload); err != nil {
+				a.drops.Add(1)
+			}
+		}
+		return
+	}
 	sock, err := a.socketLocked(isV4)
 	a.mu.Unlock()
 	if err != nil {
@@ -228,6 +262,104 @@ func (a *udpAssoc) readResponses(c *net.UDPConn) {
 		}
 		a.writeMu.Lock()
 		werr := tunproto.WriteDatagram(a.stream, reply, buf[:n])
+		a.writeMu.Unlock()
+		if werr != nil {
+			return
+		}
+	}
+}
+
+// relayLocked returns the open proxy association, or queues the datagram (opening
+// the association in the background) and returns nil. a.mu must be held; the dial
+// itself runs without it, so a slow proxy never stalls the association.
+func (a *udpAssoc) relayLocked(dst netip.AddrPort, payload []byte) *socksRelay {
+	if a.relay != nil {
+		return a.relay
+	}
+	if !a.relayDial && time.Since(a.relayFailed) < udpUpstreamRetry {
+		a.drops.Add(1)
+		return nil
+	}
+	if len(a.relayQueue) >= udpUpstreamQueue {
+		a.drops.Add(1)
+		return nil
+	}
+	a.relayQueue = append(a.relayQueue, queuedDgram{dst: dst, payload: append([]byte(nil), payload...)})
+	if !a.relayDial {
+		a.relayDial = true
+		go a.openRelay()
+	}
+	return nil
+}
+
+// openRelay opens the stream's UDP association on the proxy and flushes the queue.
+func (a *udpAssoc) openRelay() {
+	r, err := socksAssociate(a.upstream)
+	a.mu.Lock()
+	a.relayDial = false
+	q := a.relayQueue
+	a.relayQueue = nil
+	if err != nil || a.closed {
+		if err != nil {
+			a.relayFailed = time.Now()
+		}
+		a.mu.Unlock()
+		a.drops.Add(uint64(len(q)))
+		if err != nil {
+			slog.Debug("upstream proxy UDP association failed", "err", err)
+		} else {
+			r.Close()
+		}
+		return
+	}
+	a.relay = r
+	a.mu.Unlock()
+	go a.readRelay(r)
+	for _, d := range q {
+		if err := r.writeTo(d.dst, d.payload); err != nil {
+			a.drops.Add(1)
+		}
+	}
+}
+
+// readRelay forwards the proxy's datagrams back to the hub. A datagram is accepted
+// only if its source is a peer this association sent to, as on the direct path; a
+// malformed one, or one from any other address, is dropped. When the association
+// dies the next datagram opens a new one.
+func (a *udpAssoc) readRelay(r *socksRelay) {
+	defer func() {
+		a.mu.Lock()
+		if a.relay == r {
+			a.relay = nil
+		}
+		a.mu.Unlock()
+		r.Close()
+	}()
+	buf := make([]byte, udpReadBufSize+262) // payload + the largest SOCKS5 UDP header
+	for {
+		n, err := r.conn.Read(buf)
+		if err != nil {
+			return
+		}
+		src, data, err := parseSocksDatagram(buf[:n])
+		if err != nil {
+			a.drops.Add(1)
+			continue
+		}
+		a.mu.Lock()
+		p := a.peers[src]
+		var reply tunproto.Addr
+		if p != nil {
+			p.lastSeen = time.Now()
+			reply = p.reply
+		}
+		a.mu.Unlock()
+		if p == nil {
+			a.drops.Add(1)
+			continue
+		}
+		a.writeMu.Lock()
+		werr := tunproto.WriteDatagram(a.stream, reply, data)
 		a.writeMu.Unlock()
 		if werr != nil {
 			return

@@ -114,8 +114,9 @@ func (m *TLSMimic) accept(conn net.Conn, onSilent func(net.Conn)) (net.Conn, net
 		m.handshakeFailed(conn, raw.ReadBuf.Bytes(), err)
 		return nil, nil, fmt.Errorf("%w: tls handshake: %v", ErrHandled, err)
 	}
-	// A current tunnel client marks its ClientHello (hellomark.go).
-	marked := helloIsMarked(raw.ReadBuf.Bytes(), m.Token)
+	// A current tunnel client marks its ClientHello (hellomark.go). A marked
+	// hello seen before is a replay: it counts as unmarked.
+	marked := m.markedHello(raw.ReadBuf.Bytes())
 	raw.Stop()
 	_ = conn.SetDeadline(time.Time{})
 
@@ -133,7 +134,8 @@ func (m *TLSMimic) accept(conn net.Conn, onSilent func(net.Conn)) (net.Conn, net
 		// Only hubs of v0.11 or older (no mark) may need a moment first (Compat).
 		if !m.Compat.Grace() {
 			replay := tapLegacy(buildReplayConn(tlsConn, rec), m.Compat, false, func(b []byte) bool {
-				return isTLSClientAuth(b, m.Token, servedFP)
+				return isTLSClientAuth(b, m.Token, servedFP) &&
+					(m.Filter == nil || m.Filter.Accept(b[len(tlsAuthMagic):len(tlsAuthMagic)+tlsNonceLen]))
 			})
 			return nil, replay, securestream.ErrAuth // decoy greets now
 		}
@@ -183,6 +185,17 @@ func (m *TLSMimic) handshakeFailed(conn net.Conn, prefix []byte, err error) {
 		return
 	}
 	conn.Close()
+}
+
+// markedHello reports whether the ClientHello in raw carries the mark for this
+// mimic's token and its random was not seen before (a replayed hello counts as
+// unmarked).
+func (m *TLSMimic) markedHello(raw []byte) bool {
+	marked, random := helloIsMarked(raw, m.Token)
+	if marked && m.Filter != nil && !m.Filter.Accept(append([]byte(helloMarkReplayPrefix), random...)) {
+		return false
+	}
+	return marked
 }
 
 // greetAfter is the grace an older hub's auth record gets on a server-first

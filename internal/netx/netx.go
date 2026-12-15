@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,10 +29,22 @@ func KeepAliveConfig() net.KeepAliveConfig {
 	}
 }
 
-// Listen opens a TCP listener; AcceptLoop gives each accepted connection its
-// own KeepAliveConfig.
+// Listen opens a TCP listener whose connections get the tunnel's keep-alive
+// (the hub's SOCKS port).
 func Listen(network, addr string) (net.Listener, error) {
 	lc := net.ListenConfig{KeepAliveConfig: KeepAliveConfig()}
+	return lc.Listen(context.Background(), network, addr)
+}
+
+// ListenPublic opens a TCP listener for a public port that strangers reach
+// (mimics, :80). Its connections get SO_KEEPALIVE with the kernel's own timing
+// (first probe after 2 h by default), as sshd (TCPKeepAlive yes) and Apache set
+// it: Go's default (a probe every 15 s) or the tunnel's 60-120 s would show on
+// a stranger's idle connection. Every decoy dialogue ends long before 2 h, so
+// it is also what a mail server without SO_KEEPALIVE looks like. A connection
+// that authenticates gets the tunnel's keep-alive (SetKeepAlive) afterwards.
+func ListenPublic(network, addr string) (net.Listener, error) {
+	lc := net.ListenConfig{KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: -1, Interval: -1, Count: -1}}
 	return lc.Listen(context.Background(), network, addr)
 }
 
@@ -91,8 +104,7 @@ func AcceptLoop(l net.Listener, name string, handle func(net.Conn)) {
 			continue
 		}
 		delay = 0
-		SetKeepAlive(c)
-		handle(c)
+		handle(c) // keep-alive: as the listener sets it (Listen, ListenPublic)
 	}
 }
 
@@ -144,3 +156,28 @@ func (l *Limiter) InUse() int {
 	defer l.mu.Unlock()
 	return l.total
 }
+
+// ActivityConn records when its last read returned data. The hub uses it to
+// tell a slow pipe (bytes still arrive) from a dead one before closing it.
+type ActivityConn struct {
+	net.Conn
+	last atomic.Int64 // Unix nanoseconds of the last read with data
+}
+
+// TrackActivity wraps c; the creation time counts as the first activity.
+func TrackActivity(c net.Conn) *ActivityConn {
+	a := &ActivityConn{Conn: c}
+	a.last.Store(time.Now().UnixNano())
+	return a
+}
+
+func (a *ActivityConn) Read(p []byte) (int, error) {
+	n, err := a.Conn.Read(p)
+	if n > 0 {
+		a.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// LastRead returns when data last arrived.
+func (a *ActivityConn) LastRead() time.Time { return time.Unix(0, a.last.Load()) }

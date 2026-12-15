@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,50 @@ var replayJournalPath = "/var/lib/hedioum/replay"
 // grace for such hubs ends a week later even across restarts (mimic.Compat).
 var legacyHubPath = "/var/lib/hedioum/legacy-hub"
 
+// trustRefresh is how often a living pipe renews its source's trust (which
+// lasts an hour), so a hub with long-lived pipes stays exempt from eviction
+// and from the SSH penalty, not only for an hour after it logged in.
+var trustRefresh = 10 * time.Minute
+
+func keepTrusted(session *yamux.Session, key string) {
+	t := time.NewTicker(trustRefresh)
+	defer t.Stop()
+	for {
+		select {
+		case <-session.CloseChan():
+			return
+		case <-t.C:
+			authedSources.Add(key)
+		}
+	}
+}
+
+// sshdExemptDropIn is the drop-in that exempts loopback from sshd's
+// per-source penalties (sysutil.ExemptLoopbackFromSSHDPenalties). When it is
+// in place, the SSH mimic scores strangers per source itself.
+var sshdExemptDropIn = "/etc/ssh/sshd_config.d/00-hedioum-decoy.conf"
+
+var sshPenalty = mimic.NewSSHPenalty(func(key string) bool { return authedSources.Has(key) })
+
+// sshPenaltyFor returns the per-source penalty table for an SSH mimic that
+// forwards to decoy, when that decoy is the local sshd with the loopback
+// exemption in place (it then cannot penalize by source itself).
+func sshPenaltyFor(decoy string) *mimic.SSHPenalty {
+	host, _, err := net.SplitHostPort(decoy)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return nil
+	}
+	if _, err := os.Stat(sshdExemptDropIn); err != nil {
+		return nil
+	}
+	return sshPenalty
+}
+
+// MarkFreshInstall records that this foreign was set up with a new token, so no
+// hub of v0.11 or older can be using it: legacy_hubs "auto" then starts without
+// the grace for old hubs.
+func MarkFreshInstall() error { return mimic.MarkNoLegacyHubs(legacyHubPath) }
+
 // compat is the process's legacy-hub state, shared by all listeners.
 var compat *mimic.Compat
 
@@ -79,6 +124,12 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	}
 	if cfg.EgressBindIP != "" {
 		egressBindIP = net.ParseIP(cfg.EgressBindIP)
+	}
+	if err := configureUpstream(cfg); err != nil {
+		return err
+	}
+	if egressUpstream != "" {
+		slog.Info("egress hands traffic to a SOCKS5 upstream (egress_bind_ip no longer applies)", "upstream", egressUpstream, "names", egressUpstreamNames)
 	}
 	slog.Info("egress starting", "egress_mode", egressMode, "mimics", len(cfg.Mimics), "decoy_style", cfg.DecoyStyle, "domain", cfg.Domain)
 
@@ -156,7 +207,7 @@ func certName(cfg *config.AppConfig) string {
 // configured) or the persona's default site.
 func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConfig, pre *netx.PreAuth) {
 	addr := fmt.Sprintf(":%d", port)
-	ln, err := netx.Listen("tcp", addr)
+	ln, err := netx.ListenPublic("tcp", addr)
 	if err != nil {
 		// Something already owns :80 (a real web server) — that is fine, leave it be.
 		slog.Warn("HTTP :80 not served", "addr", addr, "err", err)
@@ -217,12 +268,12 @@ func bindMimicListener(cfg *config.AppConfig, ml config.MimicListener) (net.List
 	if proxied {
 		listenAddr = net.JoinHostPort(cfg.FrontProxyBind(), strconv.Itoa(local))
 	}
-	listener, err := netx.Listen("tcp", listenAddr)
+	listener, err := netx.ListenPublic("tcp", listenAddr)
 	// A local port behind the proxy can be held for a moment by an outgoing loopback
 	// connection that took it as its source port: retry briefly before giving up.
 	for i := 0; err != nil && proxied && i < proxiedBindRetries; i++ {
 		time.Sleep(proxiedBindBackoff)
-		listener, err = netx.Listen("tcp", listenAddr)
+		listener, err = netx.ListenPublic("tcp", listenAddr)
 	}
 	return listener, listenAddr, proxied, err
 }
@@ -232,6 +283,11 @@ func serveMimicListener(cfg *config.AppConfig, ml config.MimicListener, m mimic.
 	// Behind a front proxy that sends the PROXY protocol, take the real client address
 	// from its header and drop anything that did not come through the proxy.
 	requireProxy := proxied && cfg.ProxyProtocol
+	if sm, ok := m.(*mimic.SSHMimic); ok && proxied && !requireProxy {
+		// Every peer, the hub included, arrives from the forwarder's address:
+		// scoring it would refuse the hub's pipes along with the scanners.
+		sm.Penalty = nil
+	}
 	// Native SNI pass-through (opt-in): only on a listener that owns its public port.
 	var router *sniRouter
 	if !proxied {
@@ -257,12 +313,12 @@ func serveMimicListener(cfg *config.AppConfig, ml config.MimicListener, m mimic.
 					conn.Close()
 					return
 				}
-				handleIncomingConnection(c, m, ml.Type, release)
+				handleIncomingConnection(c, conn, m, ml.Type, release)
 			}(conn)
 		case router != nil:
 			go router.handle(conn, m, ml.Type, release)
 		default:
-			go handleIncomingConnection(conn, m, ml.Type, release)
+			go handleIncomingConnection(conn, conn, m, ml.Type, release)
 		}
 	})
 }
@@ -343,7 +399,8 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 		// Mirror the real sshd banner so a genuine SSH client routed to the decoy
 		// completes key exchange; kept fresh across boot races / sshd upgrades.
 		banner := newDecoyBannerMirror(sshDecoy)
-		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: compat}, nil
+		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: compat,
+			Penalty: sshPenaltyFor(sshDecoy)}, nil
 	}
 }
 
@@ -402,7 +459,9 @@ func (m *decoyBannerMirror) refreshLoop(addr string) {
 // which share the same underlying mimic and Name(). release frees the pre-auth
 // slot; it is called once the peer authenticates, is handed to the real sshd,
 // or the decoy dialogue ends.
-func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, release func()) {
+// raw is the accepted TCP connection under conn (which may carry a PROXY
+// header or a peeked prefix).
+func handleIncomingConnection(conn, raw net.Conn, m mimic.ServerMimic, label string, release func()) {
 	defer release()
 	clientIP, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
 
@@ -425,6 +484,7 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, 
 	}
 	release()
 	authedSources.Add(netx.SourceKey(clientIP))
+	netx.SetKeepAlive(raw) // a hub's pipe: the tunnel's keep-alive from now on
 
 	// 2. Elevate the authenticated, decrypted connection to a Yamux server.
 	yamuxCfg := yamux.DefaultConfig()
@@ -437,6 +497,7 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, 
 		secureConn.Close()
 		return
 	}
+	go keepTrusted(session, netx.SourceKey(clientIP))
 
 	slog.Debug("authentic hub connection established", "client_ip", clientIP, "mimic", label)
 
@@ -543,12 +604,23 @@ var errBlockedTarget = errors.New("blocked non-global target")
 // TOCTOU, and it fails closed on resolution errors. Returns the IP and whether it
 // is IPv4.
 func vetted(host string) (net.IP, bool, error) {
-	// IP literal.
+	ips, err := vetHost(host)
+	if err != nil {
+		return nil, false, err
+	}
+	return pickFamily(ips, host)
+}
+
+// vetHost applies the SSRF policy to a destination: an IP literal must be a public
+// address, and a hostname is resolved once and rejected if ANY answer is non-global
+// (defends against split-horizon answers mixing public + internal). It returns the
+// vetted addresses. It fails closed on resolution errors.
+func vetHost(host string) ([]net.IP, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		if !isDialableIP(ip) {
-			return nil, false, fmt.Errorf("%w %s", errBlockedTarget, host)
+			return nil, fmt.Errorf("%w %s", errBlockedTarget, host)
 		}
-		return pickFamily([]net.IP{ip}, host)
+		return []net.IP{ip}, nil
 	}
 
 	// Hostname: resolve once; reject the whole target if ANY resolved address is
@@ -557,14 +629,14 @@ func vetted(host string) (net.IP, bool, error) {
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil {
-		return nil, false, fmt.Errorf("resolve %s: %w", host, err)
+		return nil, fmt.Errorf("resolve %s: %w", host, err)
 	}
 	for _, ip := range ips {
 		if !isDialableIP(ip) {
-			return nil, false, fmt.Errorf("%w %s (%s)", errBlockedTarget, host, ip)
+			return nil, fmt.Errorf("%w %s (%s)", errBlockedTarget, host, ip)
 		}
 	}
-	return pickFamily(ips, host)
+	return ips, nil
 }
 
 // pickFamily selects a vetted IP honoring the egress family mode. In "dual" and
@@ -610,15 +682,33 @@ func bindAddrTCP(isV4 bool) *net.TCPAddr {
 	return nil
 }
 
-// safeDialTarget vets the TCP target and dials the exact vetted IP.
+// vetTCPHost resolves and vets a TCP target host; a seam for tests that need a
+// name without DNS.
+var vetTCPHost = vetted
+
+// safeDialTarget vets the TCP target and dials the exact vetted IP, directly or
+// through the upstream proxy.
 func safeDialTarget(target string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, fmt.Errorf("invalid target %q: %w", target, err)
 	}
-	ip, isV4, err := vetted(host)
+	if _, err := parsePort(port); err != nil {
+		return nil, fmt.Errorf("target %q: %w", target, err)
+	}
+	ip, isV4, err := vetTCPHost(host)
 	if err != nil {
 		return nil, err
+	}
+	if egressUpstream != "" {
+		// The proxy gets the vetted address, so it cannot be steered to an internal
+		// one by a second resolution. Names only on explicit opt-in (then the proxy
+		// must block private ranges itself).
+		dst := ip.String()
+		if egressUpstreamNames && net.ParseIP(host) == nil {
+			dst = host
+		}
+		return socksDialTCP(egressUpstream, dst, port)
 	}
 	network := "tcp6"
 	if isV4 {

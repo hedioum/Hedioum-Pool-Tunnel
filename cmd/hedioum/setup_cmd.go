@@ -11,6 +11,7 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/egress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/persona"
@@ -95,6 +96,7 @@ func cmdSetupForeign(args []string) {
 	decoyStyle := fs.String("decoy-style", "apache", "camouflage persona: apache|directadmin")
 	egressMode := fs.String("egress-mode", "ipv4", "egress family: ipv4|ipv6|dual")
 	bindIP := fs.String("egress-bind-ip", "", "optional egress source IP")
+	upstream := addUpstreamFlags(fs, &config.AppConfig{})
 	moveSSH := fs.Bool("move-ssh", false, "relocate OpenSSH to --decoy-port")
 	httpDecoyPort := fs.Int("http-decoy-port", 80, "plaintext web decoy port (0 to disable)")
 	token := fs.String("token", "", "auth token (generated if empty)")
@@ -260,8 +262,22 @@ func cmdSetupForeign(args []string) {
 		Persona:           chosenPersona,
 		Mimics:            mimicList,
 	}
+	if err := upstream.apply(cfg); err != nil {
+		fail("--egress-upstream: %v", err)
+	}
 	if err := config.SaveConfig(cfg); err != nil {
 		fail("failed to save config: %v", err)
+	}
+	if *token == "" {
+		// A new token: no hub of v0.11 or older can be using this server.
+		if err := egress.MarkFreshInstall(); err != nil {
+			color.Yellow("[!] Could not record the fresh setup (%v); old-hub grace stays on for a week.", err)
+		}
+	}
+	if usesLocalSSHDecoy(cfg) {
+		if w := sysutil.SSHDPasswordWarning(); w != "" {
+			color.Yellow("[!] %s", w)
+		}
 	}
 	if chosenPersona != "" {
 		color.Green("[✓] Persona: %s (SSH backbone + %d coherent mimics).", chosenPersona, len(types)-1)

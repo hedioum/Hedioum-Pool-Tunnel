@@ -80,6 +80,9 @@ Usage:
   hedioum-tunnel setup-foreign [flags]   Write the foreign (egress) config
       --listen-port N (default 22)  --decoy-port N (default 2022)
       --egress-mode ipv4|ipv6|dual  --egress-bind-ip IP  --move-ssh  --token HEX
+      --egress-upstream 127.0.0.1:PORT  hand outgoing TCP/UDP to a SOCKS5 proxy on this
+          host (fails closed; '' = direct) [--egress-upstream-names] [--allow-remote-upstream]
+          (also on edit-foreign; see docs/EGRESS_UPSTREAM.md)
 
   hedioum-tunnel edit-foreign [flags]    Edit the foreign config in place (only the
       flags you pass change; token kept unless --token/--rotate-token)
@@ -95,11 +98,12 @@ Usage:
   hedioum-tunnel edit-node --alias NAME [flags]  Edit a node in place (only the flags
       you pass change; token kept unless --token/--rotate-token)
   hedioum-tunnel remove-node --alias NAME
-  hedioum-tunnel front-proxy [--kind nginx|haproxy] [--backend HOST:PORT]   (foreign)
+  hedioum-tunnel front-proxy [--kind nginx|haproxy] [--backend HOST:PORT] [--source-ips HUB_IP]   (foreign)
       Print the nginx/HAProxy config that routes the tunnel's SNI to this foreign's
       front-proxied listeners (edit-foreign --front-proxy TYPE[,TYPE] [--proxy-protocol]),
       so the tunnel can share a port such as 443 with a panel or a website. Without
-      --backend, other clients go to Hedioum itself. See docs/FRONT_PROXY.md.
+      --backend, other clients go to Hedioum itself. --source-ips routes the hub by its
+      address so the tunnel can share an SNI with a real service. See docs/FRONT_PROXY.md.
   hedioum-tunnel pairing-token [--public-ip IP]
       (foreign) Print the paste-only pairing token for the hub
   hedioum-tunnel speedtest [--node NAME] [--mimic ssh|tls] [--seconds N] [--dir down|up|both]

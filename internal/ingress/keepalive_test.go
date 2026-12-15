@@ -3,38 +3,109 @@ package ingress
 import (
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 )
 
-// TestKeepAliveClosesDeadPipe: a pipe whose peer stops answering pings (a
-// black-holed path) is closed by the first failed ping, not left in the pool.
-func TestKeepAliveClosesDeadPipe(t *testing.T) {
+func fastPings(t *testing.T) {
 	old := pingWait
 	pingWait = func() time.Duration { return 10 * time.Millisecond }
-	defer func() { pingWait = old }()
+	t.Cleanup(func() { pingWait = old })
+}
 
+func testYamuxConfig() *yamux.Config {
+	cfg := yamux.DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.ConnectionWriteTimeout = 200 * time.Millisecond // also the ping timeout
+	cfg.LogOutput = io.Discard
+	return cfg
+}
+
+// TestKeepAliveClosesDeadPipe: a pipe whose peer stops answering pings and
+// sends nothing (a black-holed path) is closed after a few failed pings.
+func TestKeepAliveClosesDeadPipe(t *testing.T) {
+	fastPings(t)
 	a, b := net.Pipe()
 	defer b.Close()
 	go func() { _, _ = io.Copy(io.Discard, b) }() // swallows everything, answers nothing
-	cfg := yamux.DefaultConfig()
-	cfg.EnableKeepAlive = false
-	cfg.ConnectionWriteTimeout = 200 * time.Millisecond
-	cfg.LogOutput = io.Discard
-	s, err := yamux.Client(a, cfg)
+	act := netx.TrackActivity(a)
+	s, err := yamux.Client(act, testYamuxConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { keepAlive(s, func(time.Duration) {}); close(done) }()
+	go func() { keepAlive(s, act, func(time.Duration) {}); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("keepAlive did not give up on a dead pipe")
 	}
 	if !s.IsClosed() {
-		t.Fatal("a pipe whose ping failed must be closed")
+		t.Fatal("a dead pipe must be closed")
+	}
+}
+
+// slowConn delays every write, as a throttled link delays the foreign's bytes.
+type slowConn struct {
+	net.Conn
+	delay time.Duration
+}
+
+func (c slowConn) Write(p []byte) (int, error) {
+	time.Sleep(c.delay)
+	return c.Conn.Write(p)
+}
+
+// TestKeepAliveKeepsSlowPipe: on a throttled link every ping times out, but the
+// foreign's data keeps arriving; such a pipe must stay open.
+func TestKeepAliveKeepsSlowPipe(t *testing.T) {
+	fastPings(t)
+	a, b := net.Pipe()
+	act := netx.TrackActivity(a)
+	client, err := yamux.Client(act, testYamuxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := yamux.Server(slowConn{Conn: b, delay: 300 * time.Millisecond}, testYamuxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	var stop atomic.Bool
+	go func() { // the foreign keeps sending a download
+		st, err := server.OpenStream()
+		if err != nil {
+			return
+		}
+		for !stop.Load() {
+			if _, err := st.Write(make([]byte, 512)); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		if st, err := client.AcceptStream(); err == nil {
+			_, _ = io.Copy(io.Discard, st)
+		}
+	}()
+	done := make(chan struct{})
+	go func() { keepAlive(client, act, func(time.Duration) {}); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("a slow pipe that still delivers data was closed")
+	case <-time.After(4 * time.Second):
+	}
+	// Once nothing arrives any more, the pipe is closed.
+	stop.Store(true)
+	b.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pipe was not closed after data stopped")
 	}
 }

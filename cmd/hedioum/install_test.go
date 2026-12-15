@@ -82,6 +82,9 @@ func TestWriteUnitIfChanged(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != renderUnit(false) {
 		t.Fatal("unit content is not the rendered one")
 	}
+	if bak, _ := os.ReadFile(path + ".bak"); string(bak) != "[Service]\nRestart=always\n" {
+		t.Fatalf("the replaced unit was not kept: %q", bak)
+	}
 	if writeUnitIfChanged(path, "foreign") {
 		t.Fatal("a current unit was rewritten (would loop)")
 	}

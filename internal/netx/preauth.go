@@ -155,18 +155,15 @@ func (t *TrustSet) Has(key string) bool {
 }
 
 // pickVictim returns the connection to evict, or nil to admit over budget.
+// Within its source the victim is always the oldest connection.
 // Caller holds mu.
 func (p *PreAuth) pickVictim(now time.Time) *preAuthEntry {
 	// Heaviest untrusted source first, then heaviest trusted; within a source
 	// the oldest connection, if it is old enough.
 	var best *preAuthEntry
 	bestN, bestTrusted := -1, true
-	var oldest *preAuthEntry
 	for key, s := range p.bySrc {
 		e := s.entries[0]
-		if oldest == nil || e.seq < oldest.seq {
-			oldest = e
-		}
 		if now.Sub(e.start) < p.minAge {
 			continue
 		}
@@ -180,9 +177,48 @@ func (p *PreAuth) pickVictim(now time.Time) *preAuthEntry {
 		return best
 	}
 	if p.n >= p.hard {
-		return oldest
+		return p.ceilingVictim()
 	}
 	return nil
+}
+
+// heavySource is how many connections one source may hold before it, rather
+// than the oldest stranger, pays at the ceiling: more than a hub's whole pool
+// to one foreign (40 pipes) opened at once.
+const heavySource = 64
+
+// ceilingVictim picks the victim when the ceiling is reached and every
+// connection is young (a fast flood). Source and trust still decide: a source
+// holding more than heavySource connections loses its oldest one (a flood from
+// one address pays for itself); otherwise the oldest connection of a source
+// that has not authenticated recently goes (a flood from many addresses ages
+// out before a hub's fresh burst); a recently authenticated source loses a
+// connection only when no other source holds one. Caller holds mu.
+func (p *PreAuth) ceilingVictim() *preAuthEntry {
+	var heavy, oldestUntrusted, oldest *preAuthEntry
+	heavyN := heavySource
+	for key, s := range p.bySrc {
+		e := s.entries[0]
+		if oldest == nil || e.seq < oldest.seq {
+			oldest = e
+		}
+		if p.trusted.Has(key) {
+			continue
+		}
+		if n := len(s.entries); n > heavyN {
+			heavy, heavyN = e, n
+		}
+		if oldestUntrusted == nil || e.seq < oldestUntrusted.seq {
+			oldestUntrusted = e
+		}
+	}
+	switch {
+	case heavy != nil:
+		return heavy
+	case oldestUntrusted != nil:
+		return oldestUntrusted
+	}
+	return oldest
 }
 
 // remove drops e from the table. Caller holds mu.

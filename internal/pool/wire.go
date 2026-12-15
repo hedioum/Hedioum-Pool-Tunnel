@@ -32,6 +32,9 @@ func (w *WireConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// LastRead is when the server last sent anything over the connection.
+func (w *WireConn) LastRead() time.Time { return time.Unix(0, w.last.Load()) }
+
 // wires hands a dialer's WireConn to the YamuxSession made from its session. Only the
 // pool's dialers register, and the pool takes the entry right after the dial.
 var wires sync.Map // *yamux.Session -> *WireConn

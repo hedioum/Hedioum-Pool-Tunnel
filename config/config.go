@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,6 +24,19 @@ type AppConfig struct {
 	// optionally pins the source IP on multi-IP servers.
 	EgressIPMode string `json:"egress_ip_mode,omitempty"`
 	EgressBindIP string `json:"egress_bind_ip,omitempty"`
+	// EgressUpstream hands the foreign's outgoing traffic (TCP and UDP) to a SOCKS5
+	// proxy ("IP:port", e.g. the mixed/socks inbound of 3x-ui or xray on 127.0.0.1)
+	// instead of dialing the destination directly ("freedom"). Routing decisions (direct,
+	// WARP) then belong to that proxy. Empty = direct. It must be a loopback IP unless
+	// EgressUpstreamRemote is set.
+	EgressUpstream string `json:"egress_upstream,omitempty"`
+	// EgressUpstreamRemote allows an upstream that is not on this host. Off by default:
+	// the hop to the proxy is plain SOCKS5, unauthenticated and unencrypted.
+	EgressUpstreamRemote bool `json:"egress_upstream_allow_remote,omitempty"`
+	// EgressUpstreamNames sends TCP destinations to the upstream by name instead of
+	// the address the foreign vetted, so domain rules in the proxy match. The proxy then
+	// resolves the name again, so it must refuse private and loopback addresses itself.
+	EgressUpstreamNames bool `json:"egress_upstream_names,omitempty"`
 	// DecoyPort is the local port the real sshd was relocated to; unauthorized
 	// probes on the public listen port are proxied here. Default 2022.
 	DecoyPort int `json:"decoy_port,omitempty"`
@@ -373,4 +387,35 @@ func (cfg *AppConfig) RemoveForeignNode(alias string) bool {
 		}
 	}
 	return false
+}
+
+// NormalizeEgressUpstream validates a SOCKS5 upstream given as "IP:PORT" or
+// "socks5://IP:PORT" and returns it as "IP:PORT". An empty string means "direct". The
+// host must be an IP literal (a name would be resolved outside the SSRF gate) and, unless
+// allowRemote, a loopback address: the hop to the proxy is plain, unauthenticated SOCKS5.
+func NormalizeEgressUpstream(s string, allowRemote bool) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	s = strings.TrimPrefix(s, "socks5://")
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || host == "" {
+		return "", fmt.Errorf("upstream must look like 127.0.0.1:10808 or socks5://127.0.0.1:10808")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("upstream port %q is not valid (1-65535)", port)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return "", fmt.Errorf("upstream host %q must be an IP address (for example 127.0.0.1), not a name", host)
+	}
+	if ip.IsUnspecified() || ip.IsMulticast() {
+		return "", fmt.Errorf("upstream host %s cannot be dialed", host)
+	}
+	if !ip.IsLoopback() && !allowRemote {
+		return "", fmt.Errorf("upstream %s is not on this host: use a loopback address (127.0.0.1 or ::1), or --allow-remote-upstream if the proxy really runs elsewhere", host)
+	}
+	return net.JoinHostPort(ip.String(), strconv.Itoa(n)), nil
 }

@@ -156,6 +156,7 @@ func serveSocksListener(node config.ForeignNode, listener net.Listener, hubManag
 	var lastWarn time.Time
 	var warnMu sync.Mutex
 	netx.AcceptLoop(listener, "socks "+node.Alias, func(c net.Conn) {
+		netx.SetKeepAlive(c)
 		if public && !isAllowedClient(c.RemoteAddr(), allow) {
 			// An open SOCKS port on a public address would be an open proxy.
 			warnMu.Lock()

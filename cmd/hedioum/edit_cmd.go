@@ -186,6 +186,7 @@ func cmdEditForeign(args []string) {
 	legacyHubs := fs.String("legacy-hubs", cfg.LegacyHubs, "grace for hubs of v0.11 and older: auto (until 7 days after the last one) | on | off")
 	egressMode := fs.String("egress-mode", cfg.EgressIPMode, "egress family: ipv4|ipv6|dual")
 	bindIP := fs.String("egress-bind-ip", cfg.EgressBindIP, "egress source IP")
+	upstream := addUpstreamFlags(fs, cfg)
 	httpDecoyPort := fs.Int("http-decoy-port", cfg.HTTPDecoyPort, "plaintext web decoy port (0 disables)")
 	token := fs.String("token", "", "set a specific new auth token (default: keep current)")
 	rotateToken := fs.Bool("rotate-token", false, "generate a fresh auth token")
@@ -219,6 +220,9 @@ func cmdEditForeign(args []string) {
 		if err := validIP(*bindIP); err != nil {
 			fail("--egress-bind-ip: %v", err)
 		}
+	}
+	if err := upstream.apply(cfg); err != nil {
+		fail("--egress-upstream: %v", err)
 	}
 	newToken, tokenNote, err := resolveTokenEdit(cfg.AuthToken, *token, *rotateToken)
 	if err != nil {

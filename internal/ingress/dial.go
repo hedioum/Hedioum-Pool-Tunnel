@@ -277,7 +277,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
 		target := ep.Target
-		go keepAlive(session, func(rtt time.Duration) { d.recordRTT(target, rtt) })
+		go keepAlive(session, wire, func(rtt time.Duration) { d.recordRTT(target, rtt) })
 		return session, ep.Mimic, nil
 	}
 	if lastErr == nil {
@@ -289,21 +289,51 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 // pingWait is the pause between two pings: 20-45 s, drawn each time.
 var pingWait = func() time.Duration { return time.Duration(mrand.IntN(26)+20) * time.Second }
 
-// keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity checks.
-func keepAlive(s *yamux.Session, measured func(time.Duration)) {
+// pingFailuresToClose is how many pings in a row must fail, with no byte
+// arriving meanwhile, before the hub closes a pipe.
+const pingFailuresToClose = 3
+
+// lastReader tells when a pipe's connection last received data (pool.WireConn).
+type lastReader interface{ LastRead() time.Time }
+
+// keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity
+// checks, reports each answered ping's round trip to measured, and closes a pipe
+// that is dead (black-holed, or dropped without a FIN) so the pool stops using it
+// before the kernel gives up on it. A ping can time out on a throttled but working
+// link (yamux waits 10 s), so a pipe is closed only after pingFailuresToClose
+// failed pings in a row with no byte received since the first of them: any byte
+// from the foreign counts as liveness. A dead pipe is then closed after about
+// 1-2.5 minutes. act may be nil: then only the pings count.
+func keepAlive(s *yamux.Session, act lastReader, measured func(time.Duration)) {
+	failures := 0
+	var since time.Time // when the run of failed pings started
 	for {
 		if s.IsClosed() {
 			return
 		}
 		time.Sleep(pingWait())
+		start := time.Now()
 		rtt, err := s.Ping()
-		if err != nil {
-			// No answer within yamux's timeout: the pipe is dead (black-holed or
-			// dropped without a FIN). Close it so the pool stops using it now
-			// instead of when the kernel gives up on it.
+		if err == nil {
+			failures = 0
+			measured(rtt)
+			continue
+		}
+		if act != nil && act.LastRead().After(start) {
+			failures = 0 // slow, not dead: data arrived while we waited
+			continue
+		}
+		if failures == 0 {
+			since = start
+		}
+		failures++
+		if act != nil && act.LastRead().After(since) {
+			failures = 1 // data arrived during the run: start counting again
+			since = start
+		}
+		if failures >= pingFailuresToClose {
 			_ = s.Close()
 			return
 		}
-		measured(rtt)
 	}
 }

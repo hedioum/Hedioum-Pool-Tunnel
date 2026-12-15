@@ -293,7 +293,7 @@ func validateFrontProxy(cfg *config.AppConfig) error {
 	}
 	sni := foreignSNI(cfg)
 	if sni == "" {
-		return fmt.Errorf("a front proxy routes by SNI: set the tunnel SNI first (--tls-servername NAME, a name your other services do not use)")
+		return fmt.Errorf("a front proxy routes by SNI: set the tunnel SNI first (--tls-servername NAME: a name your other services do not use, or their name if the hub is routed by address with front-proxy --source-ips)")
 	}
 	if cfg.Domain != "" && !strings.EqualFold(sni, cfg.Domain) {
 		return fmt.Errorf("with a Let's Encrypt domain (%s) the tunnel SNI must be that domain (it is %s): the proxy has to route the domain to Hedioum, or certificate renewal fails; use --tls-servername %s", cfg.Domain, sni, cfg.Domain)
@@ -615,7 +615,7 @@ func runChooseFrontProxied(cfg *config.AppConfig) {
 
 // showForeignFrontProxy prints the proxy configs and the hub-side instructions.
 func showForeignFrontProxy(cfg *config.AppConfig) {
-	if err := printFrontProxy(os.Stdout, cfg, "both", nil); err != nil {
+	if err := printFrontProxy(os.Stdout, cfg, "both", nil, nil); err != nil {
 		color.Red("[x] %v", err)
 	}
 }

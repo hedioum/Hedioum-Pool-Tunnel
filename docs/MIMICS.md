@@ -98,10 +98,13 @@ grace is controlled by `legacy_hubs` in the foreign's config
 (`edit-foreign --legacy-hubs`):
 
 - `auto` (default): kept until 7 days after the last old hub authenticated
-  (remembered in `/var/lib/hedioum/legacy-hub`; the first start of this
-  version counts). If an old hub dials after that, its first dial goes to the
-  decoy, the foreign notices the valid token on the way and logs a warning, and
-  the grace is back for 7 days, so its next dial works.
+  (remembered in `/var/lib/hedioum/legacy-hub`). An update from v0.11 starts
+  with the grace (its hubs may still be old); a fresh `setup-foreign` with a
+  new token starts without it, since no old hub can know that token. If an old
+  hub dials while the grace is off, its first dial goes to the decoy, the
+  foreign notices a valid, never-used login on the way, logs a warning and
+  re-opens the grace for 7 days (saved at once), so its next dial works. A
+  recorded login sent again does not re-open it.
 - `on`: always wait (mixed fleets that update slowly).
 - `off`: never wait (every hub is current); old hubs then fail on ssh, smtps
   and imaps.
