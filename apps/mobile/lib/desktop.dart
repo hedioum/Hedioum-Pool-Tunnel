@@ -38,12 +38,27 @@ class Desktop {
   static int _runs = 0;
   static final _lines = <int, StreamController<String>>{};
 
+  /// Calls from the window's own code (the tray, a tool's output) share the one channel:
+  /// each method has its handler here, so setting one never drops another.
+  static final _handlers = <String, Future<void> Function(Object?)>{};
+
+  static void handle(String method, Future<void> Function(Object? arguments) handler) {
+    if (_handlers.isEmpty) {
+      _channel.setMethodCallHandler((call) async {
+        await _handlers[call.method]?.call(call.arguments);
+        return null;
+      });
+    }
+    _handlers[method] = handler;
+  }
+
   /// On Windows the window starts the tool itself, next to its own program and without a
   /// console window, which Dart would flash up at every request.
   static (Stream<String>, Future<int>) _startHidden(String command, List<int> input) {
     if (_runs == 0) {
-      _channel.setMethodCallHandler((call) async {
-        if (call.method == 'line') _lines[call.arguments['id']]?.add(call.arguments['line'] as String);
+      handle('line', (a) async {
+        final m = a as Map;
+        _lines[m['id']]?.add(m['line'] as String);
       });
     }
     final id = ++_runs;
@@ -137,9 +152,31 @@ class Desktop {
     return File('${env['XDG_CONFIG_HOME'] ?? '${env['HOME']}/.config'}/autostart/com.hedioum.app.desktop');
   }
 
-  static bool get autostart => _autostart.existsSync();
+  /// Whether the window opens at login. On Windows it is the user's Run entry, which the
+  /// window's own code keeps (windows/runner/flutter_window.cpp).
+  static Future<bool> autostart() async {
+    if (windows) {
+      try {
+        return await _channel.invokeMethod<bool>('autostart') ?? false;
+      } on PlatformException {
+        return false;
+      } on MissingPluginException {
+        return false;
+      }
+    }
+    return _autostart.existsSync();
+  }
 
   static Future<bool> setAutostart(bool on) async {
+    if (windows) {
+      try {
+        return await _channel.invokeMethod<bool>('autostart', on) ?? false;
+      } on PlatformException {
+        return false;
+      } on MissingPluginException {
+        return false;
+      }
+    }
     try {
       if (!on) {
         if (await _autostart.exists()) await _autostart.delete();

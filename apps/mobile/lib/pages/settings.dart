@@ -19,7 +19,7 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   late final _direct = TextEditingController(text: _saved);
   bool _reportSaved = false;
-  late bool _autostart = Desktop.on && Desktop.autostart;
+  bool _autostart = false;
 
   Model get model => widget.model;
   Status get s => model.status;
@@ -30,6 +30,11 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     model.message = null;
     _direct.addListener(() => setState(() {}));
+    if (Desktop.on) {
+      Desktop.autostart().then((on) {
+        if (mounted && on != _autostart) setState(() => _autostart = on);
+      });
+    }
   }
 
   @override

@@ -1,8 +1,10 @@
 #include "flutter_window.h"
 
 #include <flutter/standard_method_codec.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <windows.h>
+#include <windowsx.h>
 
 #include <optional>
 #include <string>
@@ -10,6 +12,7 @@
 #include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "resource.h"
 #include "utils.h"
 
 namespace {
@@ -18,6 +21,14 @@ namespace {
 // from the window's own thread.
 constexpr UINT kLine = WM_APP + 1;  // wparam: run id, lparam: std::string*
 constexpr UINT kDone = WM_APP + 2;  // wparam: run id, lparam: exit code
+constexpr UINT kTray = WM_APP + 3;  // the tray icon's events
+constexpr UINT kTrayId = 1;
+constexpr UINT_PTR kHiddenTimer = 1;  // started hidden: show the window if no icon came
+enum : UINT { kMenuToggle = 1, kMenuOpen, kMenuQuit };
+
+// The user's own entry that opens the window at login, as the tray icon only.
+const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const wchar_t kRunValue[] = L"Hedioum";
 
 std::wstring Wide(const std::string& s) {
   if (s.empty()) return std::wstring();
@@ -82,7 +93,60 @@ std::optional<std::string> ChooseFile(HWND owner, bool save, bool pictures,
   return out;
 }
 
+std::wstring OwnPath() {
+  std::vector<wchar_t> buf(32768);
+  DWORD n = GetModuleFileNameW(nullptr, buf.data(),
+                               static_cast<DWORD>(buf.size()));
+  return std::wstring(buf.data(), n);
+}
+
+std::wstring AutostartCommand() { return L"\"" + OwnPath() + L"\" --hidden"; }
+
+bool AutostartOn() {
+  DWORD size = 0;
+  return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ,
+                      nullptr, nullptr, &size) == ERROR_SUCCESS;
+}
+
+bool SetAutostart(bool on) {
+  if (!on) {
+    LSTATUS st = RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);
+    return st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND;
+  }
+  std::wstring cmd = AutostartCommand();
+  return RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, REG_SZ,
+                         cmd.c_str(),
+                         static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t))) ==
+         ERROR_SUCCESS;
+}
+
+HICON LoadTrayIcon(int id) {
+  return static_cast<HICON>(LoadImageW(
+      GetModuleHandleW(nullptr), MAKEINTRESOURCEW(id), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+      LR_DEFAULTCOLOR));
+}
+
+std::wstring Text(const flutter::EncodableMap& m, const char* key) {
+  auto it = m.find(flutter::EncodableValue(key));
+  if (it == m.end() || !std::holds_alternative<std::string>(it->second)) {
+    return std::wstring();
+  }
+  return Wide(std::get<std::string>(it->second));
+}
+
+bool Flag(const flutter::EncodableMap& m, const char* key) {
+  auto it = m.find(flutter::EncodableValue(key));
+  return it != m.end() && std::holds_alternative<bool>(it->second) &&
+         std::get<bool>(it->second);
+}
+
 }  // namespace
+
+UINT FlutterWindow::OpenMessage() {
+  static const UINT message = RegisterWindowMessageW(L"HedioumOpenWindow");
+  return message;
+}
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -109,14 +173,20 @@ bool FlutterWindow::OnCreate() {
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!start_hidden_) this->Show();
   });
+  if (start_hidden_) SetTimer(GetHandle(), kHiddenTimer, 15000, nullptr);
   flutter_controller_->ForceRedraw();
   return true;
 }
 
 void FlutterWindow::OnDestroy() {
+  RemoveTray();
+  if (icon_on_) DestroyIcon(icon_on_);
+  if (icon_off_) DestroyIcon(icon_off_);
+  icon_on_ = icon_off_ = nullptr;
   channel_ = nullptr;
   runs_.clear();
   if (flutter_controller_) {
@@ -152,7 +222,140 @@ void FlutterWindow::HandleCall(
     Run(std::get<flutter::EncodableMap>(*args), std::move(result));
     return;
   }
+  if (name == "tray" && args && std::holds_alternative<flutter::EncodableMap>(*args)) {
+    result->Success(flutter::EncodableValue(
+        TrayCall(std::get<flutter::EncodableMap>(*args))));
+    return;
+  }
+  if (name == "autostart") {
+    if (args && std::holds_alternative<bool>(*args)) {
+      result->Success(flutter::EncodableValue(SetAutostart(std::get<bool>(*args))));
+    } else {
+      result->Success(flutter::EncodableValue(AutostartOn()));
+    }
+    return;
+  }
   result->NotImplemented();
+}
+
+void FlutterWindow::Invoke(const char* method) {
+  if (channel_) channel_->InvokeMethod(method, nullptr);
+}
+
+// "tray" takes {on, state, action, open, quit, keep, rtl} and answers whether the icon
+// shows.
+bool FlutterWindow::TrayCall(const flutter::EncodableMap& args) {
+  keep_ = Flag(args, "keep");
+  on_ = Flag(args, "on");
+  rtl_ = Flag(args, "rtl");
+  state_ = Text(args, "state");
+  action_ = Text(args, "action");
+  open_ = Text(args, "open");
+  quit_ = Text(args, "quit");
+  if (tray_added_) {
+    UpdateTray();
+  } else {
+    AddTray();
+  }
+  // Started hidden but nothing to open it from: show the window after all.
+  if (start_hidden_ && !tray_added_) OpenWindow();
+  return tray_added_;
+}
+
+static void FillTip(NOTIFYICONDATAW& nid, const std::wstring& state) {
+  std::wstring tip = state.empty() || state == L"Hedioum"
+                         ? std::wstring(L"Hedioum")
+                         : L"Hedioum \u2014 " + state;
+  wcsncpy_s(nid.szTip, _countof(nid.szTip), tip.c_str(), _TRUNCATE);
+}
+
+bool FlutterWindow::AddTray() {
+  HWND window = GetHandle();
+  if (window == nullptr) return false;
+  if (icon_on_ == nullptr) icon_on_ = LoadTrayIcon(IDI_TRAY_ON);
+  if (icon_off_ == nullptr) icon_off_ = LoadTrayIcon(IDI_TRAY_OFF);
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = window;
+  nid.uID = kTrayId;
+  nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+  nid.uCallbackMessage = kTray;
+  nid.hIcon = on_ ? icon_on_ : icon_off_;
+  FillTip(nid, state_);
+  if (!Shell_NotifyIconW(NIM_ADD, &nid)) return false;
+  nid.uVersion = NOTIFYICON_VERSION_4;
+  Shell_NotifyIconW(NIM_SETVERSION, &nid);
+  tray_added_ = true;
+  tray_window_ = window;
+  return true;
+}
+
+void FlutterWindow::UpdateTray() {
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = tray_window_;
+  nid.uID = kTrayId;
+  nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+  nid.hIcon = on_ ? icon_on_ : icon_off_;
+  FillTip(nid, state_);
+  if (!Shell_NotifyIconW(NIM_MODIFY, &nid)) {
+    tray_added_ = false;  // Explorer lost it; add it again
+    AddTray();
+  }
+}
+
+void FlutterWindow::RemoveTray() {
+  if (!tray_added_) return;
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = tray_window_;
+  nid.uID = kTrayId;
+  Shell_NotifyIconW(NIM_DELETE, &nid);
+  tray_added_ = false;
+}
+
+void FlutterWindow::OpenWindow() {
+  start_hidden_ = false;
+  HWND window = GetHandle();
+  if (window == nullptr) return;
+  KillTimer(window, kHiddenTimer);
+  ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
+  SetForegroundWindow(window);
+  Invoke("tray_shown");
+}
+
+// The same menu as on Linux: the state, Connect or Disconnect, then Open and Quit.
+void FlutterWindow::TrayMenu(int x, int y) {
+  HWND window = GetHandle();
+  HMENU menu = CreatePopupMenu();
+  if (window == nullptr || menu == nullptr) return;
+  AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, state_.c_str());
+  AppendMenuW(menu, MF_STRING, kMenuToggle, action_.c_str());
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kMenuOpen, open_.c_str());
+  AppendMenuW(menu, MF_STRING, kMenuQuit, quit_.c_str());
+  SetMenuDefaultItem(menu, kMenuOpen, FALSE);
+  // Without this the menu stays open when the user clicks elsewhere.
+  SetForegroundWindow(window);
+  UINT flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN |
+               (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN);
+  if (rtl_) flags |= TPM_LAYOUTRTL;
+  UINT command = static_cast<UINT>(TrackPopupMenuEx(menu, flags, x, y, window, nullptr));
+  PostMessage(window, WM_NULL, 0, 0);
+  DestroyMenu(menu);
+  switch (command) {
+    case kMenuToggle:
+      Invoke("tray_toggle");
+      break;
+    case kMenuOpen:
+      OpenWindow();
+      break;
+    case kMenuQuit:
+      // Ends the window only; the service keeps the tunnel.
+      RemoveTray();
+      DestroyWindow(window);
+      break;
+  }
 }
 
 // Run starts the tool without a console window; its lines and its end come back as
@@ -278,7 +481,45 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == OpenMessage()) {
+    OpenWindow();
+    return 0;
+  }
+  if (taskbar_created_ != 0 && message == taskbar_created_) {
+    tray_added_ = false;  // Explorer started again
+    if (!state_.empty()) AddTray();
+    return 0;
+  }
   switch (message) {
+    case kTray:
+      switch (LOWORD(lparam)) {
+        case NIN_SELECT:
+        case NIN_KEYSELECT:
+          OpenWindow();
+          break;
+        case WM_CONTEXTMENU:
+          TrayMenu(GET_X_LPARAM(wparam), GET_Y_LPARAM(wparam));
+          break;
+      }
+      return 0;
+    case WM_CLOSE:
+      // Closing the window leaves it in the tray while the icon shows.
+      if (keep_ && tray_added_) {
+        ShowWindow(hwnd, SW_HIDE);
+        Invoke("tray_hidden");
+        return 0;
+      }
+      break;
+    case WM_ENDSESSION:
+      if (wparam) RemoveTray();  // signing out, or an installer closes the window
+      break;
+    case WM_TIMER:
+      if (wparam == kHiddenTimer) {
+        KillTimer(hwnd, kHiddenTimer);
+        if (start_hidden_ && !tray_added_) OpenWindow();
+        return 0;
+      }
+      break;
     case kLine: {
       std::unique_ptr<std::string> text(reinterpret_cast<std::string*>(lparam));
       if (channel_) {

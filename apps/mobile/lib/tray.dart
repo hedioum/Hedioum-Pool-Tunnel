@@ -1,9 +1,11 @@
 import 'package:flutter/services.dart';
 
+import 'desktop.dart';
 import 'model.dart';
 import 'text.dart';
 
-/// The icon in the desktop's tray, drawn by linux/runner/my_application.cc. It shows
+/// The icon in the desktop's tray, drawn by linux/runner/my_application.cc and
+/// windows/runner/flutter_window.cpp. It shows
 /// whether the tunnel is on and offers Connect or Disconnect, Open and Quit window.
 class Tray {
   Tray._(this._model);
@@ -13,17 +15,11 @@ class Tray {
 
   static void attach(Model model) {
     final tray = Tray._(model);
-    _channel.setMethodCallHandler((call) async {
-      switch (call.method) {
-        case 'tray_toggle':
-          if (!model.busy) await model.toggle();
-        case 'tray_shown':
-          await model.show(true);
-        case 'tray_hidden':
-          await model.show(false);
-      }
-      return null;
+    Desktop.handle('tray_toggle', (_) async {
+      if (!model.busy) await model.toggle();
     });
+    Desktop.handle('tray_shown', (_) => model.show(true));
+    Desktop.handle('tray_hidden', (_) => model.show(false));
     model.addListener(tray._update);
     tray._update();
   }
@@ -39,6 +35,7 @@ class Tray {
       'open': t('Open Hedioum', 'باز کردن هدیوم'),
       'quit': t('Quit (the tunnel stays as it is)', 'خروج (تانل همان‌طور می‌ماند)'),
       'keep': m.prefs.keepInTray,
+      'rtl': m.lang == 'fa',
     };
     final key = args.toString();
     if (key == _sent) return;

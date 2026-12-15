@@ -49,6 +49,8 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
+; The login entry below is the person's own (HKCU); only its removal is listed.
+UsedUserAreasWarning=no
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -63,6 +65,11 @@ Source: "{#Source}\window\*"; DestDir: "{app}"; Flags: ignoreversion recursesubd
 [Icons]
 Name: "{autoprograms}\Hedioum"; Filename: "{app}\Hedioum.exe"
 Name: "{autodesktop}\Hedioum"; Filename: "{app}\Hedioum.exe"; Tasks: desktopicon
+
+[Registry]
+; "Open at login" (set by the window) is removed with the program, for the person who
+; uninstalls it; other accounts keep an entry Windows skips once the program is gone.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Hedioum"; Flags: dontcreatekey uninsdeletevalue
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

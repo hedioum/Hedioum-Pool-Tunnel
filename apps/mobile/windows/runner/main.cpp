@@ -9,13 +9,21 @@
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // One window per user: a second start shows the first.
+  // "--hidden": started at login, so only the tray icon.
+  bool hidden = false;
+  for (const std::string& a : GetCommandLineArguments()) {
+    if (a == "--hidden") hidden = true;
+  }
+
+  // One window per user: a second start opens the first, unless it is the login entry.
   HANDLE once = ::CreateMutexW(nullptr, TRUE, L"Local\\HedioumWindow");
   if (once != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS) {
     HWND old = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Hedioum");
-    if (old != nullptr) {
-      ::ShowWindow(old, SW_RESTORE);
-      ::SetForegroundWindow(old);
+    if (old != nullptr && !hidden) {
+      DWORD pid = 0;
+      ::GetWindowThreadProcessId(old, &pid);
+      ::AllowSetForegroundWindow(pid);
+      ::PostMessageW(old, FlutterWindow::OpenMessage(), 0, 0);
     }
     return EXIT_SUCCESS;
   }
@@ -30,6 +38,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
+  window.SetStartHidden(hidden);
   // As tall as the design wants, but never taller than the screen's free area.
   RECT work{0, 0, 0, 800};
   ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
