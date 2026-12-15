@@ -40,6 +40,10 @@ var (
 	egressBindIP net.IP // optional source IP to bind
 )
 
+// replayJournalPath keeps the replay filter across restarts (systemd's
+// StateDirectory=hedioum).
+var replayJournalPath = "/var/lib/hedioum/replay"
+
 // preAuthBudget is each listener's budget of connections that have not
 // authenticated yet (handshake, auth, decoy dialogue). Above it a new connection
 // evicts an old one of the heaviest source (netx.PreAuth); it is never refused,
@@ -75,8 +79,12 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	}
 
 	// One replay filter is shared across listeners (SSH salts and TLS nonces are
-	// distinct high-entropy values).
-	replayFilter := securestream.NewReplayFilter(0)
+	// distinct high-entropy values). It is journaled to disk so a restart does not
+	// forget the salts of the last 24 h.
+	replayFilter, err := securestream.OpenReplayFilter(replayJournalPath, 0)
+	if err != nil {
+		slog.Warn("replay journal unavailable; replay protection is in memory only until the next restart", "path", replayJournalPath, "err", err)
+	}
 
 	bound := 0
 	for _, ml := range cfg.Mimics {

@@ -1,13 +1,14 @@
 package securestream
 
 import (
+	"os"
 	"sync"
 	"time"
 )
 
 // replayTTL is how long an accepted salt is remembered, measured on the egress's
-// OWN monotonic clock. It intentionally does not depend on the client's clock or
-// any external time source, so the two nodes need no clock synchronization.
+// own clock. It does not depend on the client's clock, so the two nodes need no
+// clock synchronization.
 const replayTTL = 24 * time.Hour
 
 // ReplayFilter remembers recently-accepted client salts so a captured handshake
@@ -15,8 +16,12 @@ const replayTTL = 24 * time.Hour
 // total size is bounded to stay memory-safe under flooding.
 type ReplayFilter struct {
 	mu      sync.Mutex
-	seen    map[string]time.Time // salt -> expiry (server-local)
+	seen    map[string]time.Time // salt key -> expiry
 	maxSize int
+
+	journal        *os.File // nil = memory only (see replay_journal.go)
+	journalPath    string
+	journalRecords int
 }
 
 // NewReplayFilter returns a filter bounded to roughly maxSize live entries.
@@ -46,7 +51,9 @@ func (f *ReplayFilter) Accept(salt []byte) bool {
 	if len(f.seen) >= f.maxSize {
 		f.evict(now)
 	}
-	f.seen[key] = now.Add(replayTTL)
+	exp := now.Add(replayTTL)
+	f.seen[key] = exp
+	f.appendJournal(key, exp)
 	return true
 }
 
@@ -62,10 +69,4 @@ func (f *ReplayFilter) evict(now time.Time) {
 	if len(f.seen) >= f.maxSize {
 		f.seen = make(map[string]time.Time)
 	}
-}
-
-// saltKey turns the raw salt bytes into a map key. Salts are already
-// high-entropy, so the raw bytes serve directly as the key.
-func saltKey(salt []byte) string {
-	return string(salt)
 }

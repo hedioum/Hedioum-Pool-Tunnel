@@ -34,9 +34,13 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE{{if .TunCapable}} CAP_NET_ADMIN{{end}
 AmbientCapabilities=CAP_NET_BIND_SERVICE{{if .TunCapable}} CAP_NET_ADMIN{{end}}
 NoNewPrivileges=true
 ProtectSystem=strict
-# The daemon writes only its certificate cache; the configuration it runs from
-# (and that the privileged pre-start step reads) stays read-only to it.
+# The daemon writes only its certificate cache and its state directory; the
+# configuration it runs from (and that the privileged pre-start step reads)
+# stays read-only to it.
 ReadWritePaths=-/etc/hedioum/tls
+# State that must survive a restart (the replay journal): /var/lib/hedioum.
+StateDirectory=hedioum
+StateDirectoryMode=0700
 ProtectHome=true
 PrivateTmp=true
 {{if .TunCapable}}DevicePolicy=closed
