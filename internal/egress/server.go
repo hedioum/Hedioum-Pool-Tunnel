@@ -120,9 +120,11 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	if cfg.EgressBindIP != "" {
 		egressBindIP = net.ParseIP(cfg.EgressBindIP)
 	}
-	if cfg.EgressUpstream != "" {
-		egressUpstream = cfg.EgressUpstream
-		slog.Info("egress hands traffic to a SOCKS5 upstream (egress_ip_mode / egress_bind_ip no longer apply)", "upstream", egressUpstream)
+	if err := configureUpstream(cfg); err != nil {
+		return err
+	}
+	if egressUpstream != "" {
+		slog.Info("egress hands traffic to a SOCKS5 upstream (egress_bind_ip no longer applies)", "upstream", egressUpstream, "names", egressUpstreamNames)
 	}
 	slog.Info("egress starting", "egress_mode", egressMode, "mimics", len(cfg.Mimics), "decoy_style", cfg.DecoyStyle, "domain", cfg.Domain)
 
@@ -673,23 +675,33 @@ func bindAddrTCP(isV4 bool) *net.TCPAddr {
 	return nil
 }
 
-// safeDialTarget vets the TCP target and dials the exact vetted IP.
+// vetTCPHost resolves and vets a TCP target host; a seam for tests that need a
+// name without DNS.
+var vetTCPHost = vetted
+
+// safeDialTarget vets the TCP target and dials the exact vetted IP, directly or
+// through the upstream proxy.
 func safeDialTarget(target string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, fmt.Errorf("invalid target %q: %w", target, err)
 	}
-	if egressUpstream != "" {
-		// The proxy does the dialing (and the family choice); we still refuse internal
-		// targets, and pass the name through so its domain rules can match.
-		if _, err := vetHost(host); err != nil {
-			return nil, err
-		}
-		return socksDialTCP(egressUpstream, host, port)
+	if _, err := parsePort(port); err != nil {
+		return nil, fmt.Errorf("target %q: %w", target, err)
 	}
-	ip, isV4, err := vetted(host)
+	ip, isV4, err := vetTCPHost(host)
 	if err != nil {
 		return nil, err
+	}
+	if egressUpstream != "" {
+		// The proxy gets the vetted address, so it cannot be steered to an internal
+		// one by a second resolution. Names only on explicit opt-in (then the proxy
+		// must block private ranges itself).
+		dst := ip.String()
+		if egressUpstreamNames && net.ParseIP(host) == nil {
+			dst = host
+		}
+		return socksDialTCP(egressUpstream, dst, port)
 	}
 	network := "tcp6"
 	if isV4 {
