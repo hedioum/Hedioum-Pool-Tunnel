@@ -119,7 +119,12 @@ func runDaemon(cfg *config.AppConfig) {
 	slog.Info("hedioum daemon starting", "version", AppVersion, "role", cfg.Role)
 	switch cfg.Role {
 	case "foreign":
-		egress.StartForeignDaemon(cfg)
+		if err := egress.StartForeignDaemon(cfg); err != nil {
+			// Exit non-zero so systemd (and the update health check) sees the
+			// failure instead of an "active" daemon with no listener.
+			slog.Error("egress failed to start", "err", err)
+			os.Exit(1)
+		}
 	case "iran":
 		ingress.StartIranHub(cfg)
 	default:
