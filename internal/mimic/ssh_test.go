@@ -251,10 +251,10 @@ func TestServerPresentsMirroredBanner(t *testing.T) {
 	}
 }
 
-// TestBannerOnlyProbeReachesSSHDQuickly (D3a): a probe that sends only its banner
-// and waits must see the real sshd's next packet within about a second, not after
-// the 10 s handshake deadline.
-func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
+// bannerOnlyDelay runs a banner-only probe (sends its banner after ours, then
+// nothing) against an SSH mimic and returns when sshd's packet reached it.
+func bannerOnlyDelay(t *testing.T, compat *Compat) time.Duration {
+	t.Helper()
 	sshd, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -279,7 +279,7 @@ func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 	}
 	defer ln.Close()
 	m := &SSHMimic{Token: "0123456789abcdef0123456789abcdef", DecoyAddr: sshd.Addr().String(),
-		Banner: func() string { return defaultSSHBanner }}
+		Banner: func() string { return defaultSSHBanner }, Compat: compat}
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
@@ -301,7 +301,7 @@ func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 	if _, err := c.Write([]byte("SSH-2.0-OpenSSH_9.6\r\n")); err != nil {
 		t.Fatal(err)
 	}
-	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	buf := make([]byte, 64)
 	n, err := c.Read(buf)
 	if err != nil {
@@ -310,7 +310,18 @@ func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 	if string(buf[:n]) != "KEXINIT-FROM-SSHD" {
 		t.Fatalf("got %q", buf[:n])
 	}
-	if d := time.Since(start); d > 1500*time.Millisecond {
-		t.Fatalf("sshd's packet arrived after %v", d)
+	return time.Since(start)
+}
+
+// TestBannerOnlyProbeReachesSSHDQuickly: with no older hub left (Compat off, or
+// auto a week after the last one), a banner-only probe gets sshd's KEXINIT at
+// once, as from a real sshd; while older hubs may dial it gets it after the
+// grace (2-8 s), never later.
+func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
+	if d := bannerOnlyDelay(t, NewCompat("off", "")); d > 200*time.Millisecond {
+		t.Fatalf("without the legacy grace sshd's packet arrived after %v", d)
+	}
+	if d := bannerOnlyDelay(t, nil); d < graceWaitMin || d > graceWaitMin+1500*time.Millisecond {
+		t.Fatalf("with the legacy grace sshd's packet arrived after %v", d)
 	}
 }

@@ -211,3 +211,20 @@ func TestClientRejectsReflectedSalt(t *testing.T) {
 		t.Fatalf("reflected salt accepted: %v", err)
 	}
 }
+
+// TestClientRejectsKexInit: a server that handed the hub to its real sshd
+// answers with a KEXINIT; the dial fails at once instead of at the first ping.
+func TestClientRejectsKexInit(t *testing.T) {
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	go func() {
+		go func() { _, _ = io.Copy(io.Discard, s) }()
+		kex := append([]byte{0x00, 0x00, 0x04, 0x0c, 0x0a, 0x14}, bytes.Repeat([]byte{1}, 26)...)
+		_, _ = s.Write(kex)
+	}()
+	_, err := ClientHandshake(c, c, "0123456789abcdef0123456789abcdef")
+	if err == nil || !strings.Contains(err.Error(), "sshd") {
+		t.Fatalf("want a KEXINIT rejection, got %v", err)
+	}
+}

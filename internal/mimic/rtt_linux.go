@@ -9,23 +9,31 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// tcpRTT returns the kernel's smoothed RTT estimate of a TCP connection (known
-// from the handshake on a freshly accepted connection).
-func tcpRTT(conn net.Conn) (time.Duration, bool) {
+// tcpTimers returns the kernel's smoothed RTT and retransmission timeout of a
+// TCP connection.
+func tcpTimers(conn net.Conn) (rtt, rto time.Duration, ok bool) {
+	info := tcpInfo(conn)
+	if info == nil || info.Rtt == 0 {
+		return 0, 0, false
+	}
+	return time.Duration(info.Rtt) * time.Microsecond, time.Duration(info.Rto) * time.Microsecond, true
+}
+
+func tcpInfo(conn net.Conn) *unix.TCPInfo {
 	tc, ok := conn.(*net.TCPConn)
 	if !ok {
-		return 0, false
+		return nil
 	}
 	raw, err := tc.SyscallConn()
 	if err != nil {
-		return 0, false
+		return nil
 	}
 	var info *unix.TCPInfo
 	var serr error
 	if err := raw.Control(func(fd uintptr) {
 		info, serr = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
-	}); err != nil || serr != nil || info == nil || info.Rtt == 0 {
-		return 0, false
+	}); err != nil || serr != nil {
+		return nil
 	}
-	return time.Duration(info.Rtt) * time.Microsecond, true
+	return info
 }

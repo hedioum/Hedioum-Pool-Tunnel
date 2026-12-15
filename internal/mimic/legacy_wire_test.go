@@ -159,7 +159,7 @@ func legacyDial(proto string, conn net.Conn, token string) (net.Conn, error) {
 	switch proto {
 	case "ssh":
 		return legacySSHDial(conn, token)
-	case "tls":
+	case "tls", "imaps", "smtps":
 		return legacyTLSDial(conn, token, "example")
 	default:
 		if err := legacyClientPrologue(conn, proto); err != nil {
@@ -305,7 +305,7 @@ func legacyAccept(proto string, conn net.Conn, token string, cert *tls.Certifica
 	switch proto {
 	case "ssh":
 		return legacySSHAccept(conn, token)
-	case "tls":
+	case "tls", "imaps", "smtps":
 		return legacyTLSAccept(conn, token, cert)
 	default:
 		if err := legacyServerPrologue(conn, proto); err != nil {
@@ -318,16 +318,27 @@ func legacyAccept(proto string, conn net.Conn, token string, cert *tls.Certifica
 // ---- current implementations ----
 
 func newServerFor(proto, token string, cert *tls.Certificate) ServerMimic {
+	return newServerWithCompat(proto, token, cert, nil)
+}
+
+func newServerWithCompat(proto, token string, cert *tls.Certificate, compat *Compat) ServerMimic {
 	tm := &TLSMimic{
 		Token:          token,
 		Filter:         securestream.NewReplayFilter(0),
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return cert, nil },
+		Compat:         compat,
 	}
 	switch proto {
 	case "ssh":
 		return &SSHMimic{Token: token, Filter: securestream.NewReplayFilter(0), DecoyAddr: "127.0.0.1:1",
-			Banner: func() string { return defaultSSHBanner }}
+			Banner: func() string { return defaultSSHBanner }, Compat: compat}
 	case "tls":
+		return tm
+	case "imaps":
+		tm.GreetAfter, tm.Decoy = MailGreetAfter, IMAPSDecoy
+		return tm
+	case "smtps":
+		tm.GreetAfter, tm.Decoy = MailGreetAfter, SMTPSDecoy("mail.example")
 		return tm
 	default:
 		return &StartTLSMimic{Proto: proto, TLS: tm}
@@ -338,8 +349,8 @@ func newClientFor(proto, token string) ClientMimic {
 	switch proto {
 	case "ssh":
 		return &SSHClient{Token: token}
-	case "tls":
-		return &TLSClient{Token: token, ServerName: "example"}
+	case "tls", "imaps", "smtps":
+		return &TLSClient{Token: token, ServerName: "example", Profile: HelloProfileFor(proto)}
 	default:
 		return &StartTLSClient{Proto: proto, TLS: &TLSClient{Token: token, ServerName: "example", Profile: HelloProfileFor(proto)}}
 	}
@@ -400,7 +411,7 @@ func echoPair(t *testing.T, accept func(net.Conn) (net.Conn, error), dial func(n
 	}
 }
 
-var wireProtos = []string{"ssh", "tls", "smtp", "imap", "postgres", "mysql"}
+var wireProtos = []string{"ssh", "tls", "imaps", "smtps", "smtp", "imap", "postgres", "mysql"}
 
 func TestWireCompatLegacyClientNewServer(t *testing.T) {
 	cert, err := tlscert.LoadOrCreate(t.TempDir(), "example")
@@ -434,5 +445,70 @@ func TestWireCompatNewClientLegacyServer(t *testing.T) {
 				func(c net.Conn) (net.Conn, error) { return legacyAccept(proto, c, token, &cert) },
 				cli.Dial)
 		})
+	}
+}
+
+// TestNewClientNeedsNoGrace: a current hub authenticates on every mimic with
+// the legacy grace off (it is recognized from its first flight), and does not
+// count as an older hub.
+func TestNewClientNeedsNoGrace(t *testing.T) {
+	cert, err := tlscert.LoadOrCreate(t.TempDir(), "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "0123456789abcdef0123456789abcdef"
+	compat := NewCompat("auto", "")
+	compat.lastLegacy = time.Now().Add(-30 * 24 * time.Hour) // no old hub for a month
+	for _, proto := range wireProtos {
+		t.Run(proto, func(t *testing.T) {
+			srv := newServerWithCompat(proto, token, &cert, compat)
+			cli := newClientFor(proto, token)
+			echoPair(t,
+				func(c net.Conn) (net.Conn, error) {
+					a, _, err := srv.Accept(c)
+					return a, err
+				},
+				cli.Dial)
+		})
+	}
+	if compat.Grace() {
+		t.Fatal("a current hub was counted as an older one")
+	}
+	// An older hub on a port that needs no grace (web TLS) brings the grace back.
+	srv := newServerWithCompat("tls", token, &cert, compat)
+	echoPair(t,
+		func(c net.Conn) (net.Conn, error) {
+			a, _, err := srv.Accept(c)
+			return a, err
+		},
+		func(c net.Conn) (net.Conn, error) { return legacyDial("tls", c, token) })
+	if !compat.Grace() {
+		t.Fatal("an older hub did not restore the grace")
+	}
+}
+
+// TestHelloMarkOnEveryProfile: the mark survives each ClientHello profile and
+// is refused for another token.
+func TestHelloMarkOnEveryProfile(t *testing.T) {
+	for _, p := range []HelloProfile{HelloBrowser, HelloMail, HelloDatabase} {
+		a, b := net.Pipe()
+		got := make(chan []byte, 1)
+		go func() {
+			buf := make([]byte, 8192)
+			_ = b.SetReadDeadline(time.Now().Add(5 * time.Second))
+			n, _ := io.ReadAtLeast(b, buf, 64)
+			got <- buf[:n]
+			b.Close()
+		}()
+		c := &TLSClient{Token: "tok-A-0123456789abcdef0123456789", ServerName: "example", Profile: p}
+		go func() { _, _ = c.Dial(a) }()
+		raw := <-got
+		a.Close()
+		if !helloIsMarked(raw, c.Token) {
+			t.Fatalf("profile %v: hello not marked", p)
+		}
+		if helloIsMarked(raw, "another-token-0123456789abcdef01") {
+			t.Fatalf("profile %v: mark accepted for another token", p)
+		}
 	}
 }

@@ -19,34 +19,46 @@ const (
 	defaultSSHBanner = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10\r\n"
 	handshakeTimeout = 8 * time.Second
 
-	// After the client banner, the tunnel client's salt follows about one round
-	// trip later (it waits for our banner first). A peer that sends nothing for
-	// several round trips is a banner-only probe: it is handed to the real sshd,
-	// which sends its KEXINIT at once. The wait is derived from the kernel's RTT
-	// estimate of the connection and kept within these bounds.
-	firstPacketWaitMin     = 500 * time.Millisecond
-	firstPacketWaitMax     = 3 * time.Second
-	firstPacketWaitDefault = 2 * time.Second
+	// Bounds of the legacy grace (see Compat and graceWait).
+	graceWaitMin     = 2 * time.Second
+	graceWaitMax     = 8 * time.Second
+	graceWaitDefault = 3 * time.Second
 )
 
 // errSilentAfterBanner marks a peer that sent its banner and then nothing.
 var errSilentAfterBanner = errors.New("ssh: no data after the client banner")
 
-// firstPacketWait is how long the server waits for the first byte after the
-// client banner before treating the peer as a banner-only probe.
-func firstPacketWait(conn net.Conn) time.Duration {
-	rtt, ok := tcpRTT(conn)
+// graceWait is how long a server waits for an older hub's first record before
+// treating a silent peer as a stranger: four round trips or two retransmission
+// timeouts (a lost segment is resent after one RTO), whichever is longer, kept
+// between 2 and 8 s.
+func graceWait(conn net.Conn) time.Duration {
+	rtt, rto, ok := tcpTimers(conn)
 	if !ok {
-		return firstPacketWaitDefault
+		return graceWaitDefault
 	}
-	w := 4*rtt + 300*time.Millisecond
-	if w < firstPacketWaitMin {
-		w = firstPacketWaitMin
+	w := 4 * rtt
+	if 2*rto > w {
+		w = 2 * rto
 	}
-	if w > firstPacketWaitMax {
-		w = firstPacketWaitMax
+	w += 300 * time.Millisecond
+	if w < graceWaitMin {
+		w = graceWaitMin
+	}
+	if w > graceWaitMax {
+		w = graceWaitMax
 	}
 	return w
+}
+
+// looksLikeKexInit reports whether b starts an SSH binary packet carrying
+// SSH_MSG_KEXINIT (uint32 length, padding length, message 20).
+func looksLikeKexInit(b []byte) bool {
+	if len(b) < 6 {
+		return false
+	}
+	n := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	return n >= 16 && n <= 35000 && b[4] >= 4 && uint32(b[4]) < n && b[5] == 20
 }
 
 // --- Connection Wrappers for Zero-Data-Loss Proxying ---
@@ -183,28 +195,101 @@ func ConsumeDecoyServerBanner(conn net.Conn) error {
 // PerformClientHandshake exchanges SSH banners for camouflage and then upgrades
 // the connection to an authenticated ChaCha20-Poly1305 stream. The token is the
 // pre-shared secret and is never transmitted in the clear.
+//
+// The banner, the salt and the auth frame leave in one write, before the
+// server's banner is read: the bytes on the stream are the same as before, but a
+// current server sees the salt in the client's first flight and needs no timer
+// to tell the tunnel from a banner-only probe (see Compat).
 func PerformClientHandshake(conn net.Conn, token string) (net.Conn, error) {
 	if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return nil, err
 	}
 	defer conn.SetDeadline(time.Time{})
 
-	// 1. Exchange banners (camouflage layer). A single bufio.Reader is shared with
-	// the secure handshake so any bytes read past the banner are not lost.
-	br := bufio.NewReader(conn)
-	if _, err := conn.Write([]byte(GetDynamicSSHBanner())); err != nil {
+	cork := &corkConn{Conn: conn, corked: true}
+	if _, err := cork.Write([]byte(GetDynamicSSHBanner())); err != nil {
 		return nil, fmt.Errorf("failed to write client banner: %w", err)
 	}
-	if _, err := readBannerBuffered(br); err != nil {
-		return nil, fmt.Errorf("failed to read server banner: %w", err)
-	}
+	// A single bufio.Reader is shared with the secure handshake so any bytes read
+	// past the banner are not lost. The first read flushes the corked writes and
+	// consumes the server banner.
+	br := bufio.NewReader(conn)
+	r := &serverBannerFirst{br: br, cork: cork}
 
-	// 2. Upgrade to the authenticated, encrypted transport (reads via br).
-	sc, err := securestream.ClientHandshake(conn, br, token)
+	sc, err := securestream.ClientHandshake(cork, r, token)
 	if err != nil {
+		if r.err != nil {
+			return nil, r.err
+		}
 		return nil, fmt.Errorf("secure handshake failed: %w", err)
 	}
 	return sc, nil
+}
+
+// corkConn holds writes until Flush (or the first write after it), so several
+// small writes leave as one segment.
+type corkConn struct {
+	net.Conn
+	mu     sync.Mutex
+	corked bool
+	buf    []byte
+}
+
+func (c *corkConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	if c.corked {
+		c.buf = append(c.buf, p...)
+		c.mu.Unlock()
+		return len(p), nil
+	}
+	c.mu.Unlock()
+	return c.Conn.Write(p)
+}
+
+// Flush sends the held bytes and turns corking off.
+func (c *corkConn) Flush() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.corked {
+		return nil
+	}
+	c.corked = false
+	buf := c.buf
+	c.buf = nil
+	_, err := c.Conn.Write(buf)
+	return err
+}
+
+// serverBannerFirst flushes the client's first flight on the first Read, then
+// reads and checks the server banner before handing out the bytes after it.
+type serverBannerFirst struct {
+	br   *bufio.Reader
+	cork *corkConn
+	done bool
+	err  error
+}
+
+func (r *serverBannerFirst) Read(p []byte) (int, error) {
+	if !r.done {
+		r.done = true
+		if err := r.cork.Flush(); err != nil {
+			r.err = fmt.Errorf("failed to write client banner: %w", err)
+			return 0, r.err
+		}
+		line, err := readBannerBuffered(r.br)
+		if err != nil {
+			r.err = fmt.Errorf("failed to read server banner: %w", err)
+			return 0, r.err
+		}
+		if !strings.HasPrefix(line, "SSH-") {
+			r.err = errors.New("failed to read server banner: not an SSH banner")
+			return 0, r.err
+		}
+	}
+	if r.err != nil {
+		return 0, r.err
+	}
+	return r.br.Read(p)
 }
 
 // PerformServerHandshake exchanges banners, then authenticates the peer over the
@@ -216,6 +301,14 @@ func PerformClientHandshake(conn net.Conn, token string) (net.Conn, error) {
 // For transparent decoy passthrough it should be the real sshd banner (see
 // FetchRealSSHBanner).
 func PerformServerHandshake(conn net.Conn, expectedToken string, filter *securestream.ReplayFilter, serverBanner string) (secure net.Conn, replay net.Conn, err error) {
+	return performServerHandshake(conn, expectedToken, filter, serverBanner, nil)
+}
+
+// errRealSSHClient marks a peer whose first packet is an SSH KEXINIT: a real SSH
+// client, handed to sshd at once.
+var errRealSSHClient = errors.New("ssh: real SSH client (KEXINIT)")
+
+func performServerHandshake(conn net.Conn, expectedToken string, filter *securestream.ReplayFilter, serverBanner string, compat *Compat) (secure net.Conn, replay net.Conn, err error) {
 	if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return nil, conn, err
 	}
@@ -224,7 +317,6 @@ func PerformServerHandshake(conn net.Conn, expectedToken string, filter *secures
 	if serverBanner == "" {
 		serverBanner = GetDynamicSSHBanner()
 	}
-	wait := firstPacketWait(conn)
 
 	// Record everything read from the client (for decoy replay on failure), and
 	// read through a single bufio.Reader shared with the secure handshake.
@@ -242,15 +334,28 @@ func PerformServerHandshake(conn net.Conn, expectedToken string, filter *secures
 	if !strings.HasPrefix(clientBanner, "SSH-2.0") {
 		return nil, buildReplayConn(conn, rec), errors.New("invalid protocol banner signature")
 	}
+	// A current hub sends its salt in the same flight as its banner. Nothing
+	// after the banner means a stranger, unless hubs of v0.11 or older may still
+	// dial (Compat): their salt trails the banner by a round trip, so they get a
+	// grace period first.
+	legacy := false
 	if br.Buffered() == 0 {
-		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		if !compat.Grace() {
+			// sshd sends its KEXINIT right after the banner exchange; hand over now.
+			return nil, buildReplayConn(conn, rec), errSilentAfterBanner
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(graceWait(conn)))
 		_, err := br.Peek(1)
 		_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 		if err != nil {
-			// A real SSH client waits for the server's KEXINIT; let sshd send it now.
-			// The recorder holds only the banner, which the decoy replays to sshd.
 			return nil, buildReplayConn(conn, rec), errSilentAfterBanner
 		}
+		legacy = true
+	}
+	// A real SSH client's first packet is its KEXINIT: let sshd answer it now
+	// rather than after the tunnel handshake fails.
+	if head, err := br.Peek(6); err == nil && looksLikeKexInit(head) {
+		return nil, buildReplayConn(conn, rec), errRealSSHClient
 	}
 
 	// 2. Authenticate over the encrypted transport (writes to conn, reads via br).
@@ -262,5 +367,8 @@ func PerformServerHandshake(conn net.Conn, expectedToken string, filter *secures
 
 	// 3. Authenticated: stop recording so the session is not buffered.
 	rec.Stop()
+	if legacy {
+		compat.SawLegacy()
+	}
 	return sc, nil, nil
 }

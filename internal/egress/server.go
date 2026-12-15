@@ -44,6 +44,13 @@ var (
 // StateDirectory=hedioum).
 var replayJournalPath = "/var/lib/hedioum/replay"
 
+// legacyHubPath keeps when a hub of v0.11 or older last authenticated, so the
+// grace for such hubs ends a week later even across restarts (mimic.Compat).
+var legacyHubPath = "/var/lib/hedioum/legacy-hub"
+
+// compat is the process's legacy-hub state, shared by all listeners.
+var compat *mimic.Compat
+
 // preAuthBudget is each listener's budget of connections that have not
 // authenticated yet (handshake, auth, decoy dialogue). Above it a new connection
 // evicts an old one of the heaviest source (netx.PreAuth); it is never refused,
@@ -85,6 +92,9 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	if err != nil {
 		slog.Warn("replay journal unavailable; replay protection is in memory only until the next restart", "path", replayJournalPath, "err", err)
 	}
+
+	compat = mimic.NewCompat(cfg.LegacyHubs, legacyHubPath)
+	slog.Info("grace for hubs of v0.11 and older", "legacy_hubs", cfg.LegacyHubs, "active", compat.Grace())
 
 	bound := 0
 	for _, ml := range cfg.Mimics {
@@ -262,6 +272,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy, // "" -> built-in persona decoy
 			Decoy:          d,
+			Compat:         compat,
 		}
 	}
 	switch ml.Type {
@@ -320,7 +331,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 		// Mirror the real sshd banner so a genuine SSH client routed to the decoy
 		// completes key exchange; kept fresh across boot races / sshd upgrades.
 		banner := newDecoyBannerMirror(sshDecoy)
-		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get}, nil
+		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: compat}, nil
 	}
 }
 

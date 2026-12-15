@@ -17,6 +17,11 @@ func (cfg *AppConfig) Validate() error {
 		}
 		return nil
 	}
+	switch cfg.LegacyHubs {
+	case "", "auto", "on", "off":
+	default:
+		return fmt.Errorf("legacy_hubs %q must be auto, on or off", cfg.LegacyHubs)
+	}
 	switch cfg.Role {
 	case "foreign":
 		used := map[int]string{}

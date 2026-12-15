@@ -62,6 +62,8 @@ type TLSMimic struct {
 	GreetAfter time.Duration
 	// AuthTimeout bounds the wait for the first application data (0 = 20 s).
 	AuthTimeout time.Duration
+	// Compat decides the grace for hubs of v0.11 and older (nil keeps it).
+	Compat *Compat
 }
 
 func (m *TLSMimic) Accept(conn net.Conn) (net.Conn, net.Conn, error) {
@@ -111,6 +113,8 @@ func (m *TLSMimic) accept(conn net.Conn, onSilent func(net.Conn)) (net.Conn, net
 		m.handshakeFailed(conn, raw.ReadBuf.Bytes(), err)
 		return nil, nil, fmt.Errorf("%w: tls handshake: %v", ErrHandled, err)
 	}
+	// A current tunnel client marks its ClientHello (hellomark.go).
+	marked := helloIsMarked(raw.ReadBuf.Bytes(), m.Token)
 	raw.Stop()
 	_ = conn.SetDeadline(time.Time{})
 
@@ -120,37 +124,47 @@ func (m *TLSMimic) accept(conn net.Conn, onSilent func(net.Conn)) (net.Conn, net
 	if !haveFP {
 		return nil, buildReplayConn(tlsConn, rec), securestream.ErrAuth
 	}
-	var r io.Reader = rec
-	if m.GreetAfter > 0 {
-		_ = tlsConn.SetReadDeadline(time.Now().Add(m.greetAfter(conn)))
-		first := make([]byte, len(tlsAuthMagic)+tlsNonceLen+tlsMACLen)
-		n, err := rec.Read(first)
-		if n == 0 {
-			_ = tlsConn.SetReadDeadline(time.Time{})
-			if isTimeout(err) {
-				return nil, buildReplayConn(tlsConn, rec), securestream.ErrAuth // decoy greets
-			}
-			tlsConn.Close()
-			return nil, nil, fmt.Errorf("%w: %v", ErrHandled, err)
+
+	// Decide on the first bytes, not on a timer, wherever the client lets us.
+	wait := m.authTimeout()
+	if m.GreetAfter > 0 && !marked {
+		// A server-first protocol (smtps, imaps): the real server greets at once.
+		// Only hubs of v0.11 or older (no mark) may need a moment first (Compat).
+		if !m.Compat.Grace() {
+			return nil, buildReplayConn(tlsConn, rec), securestream.ErrAuth // decoy greets now
 		}
-		r = io.MultiReader(bytes.NewReader(first[:n]), rec)
+		wait = m.greetAfter(conn)
+	}
+	_ = tlsConn.SetReadDeadline(time.Now().Add(wait))
+	first := make([]byte, len(tlsAuthMagic)+tlsNonceLen+tlsMACLen)
+	n, err := rec.Read(first)
+	if n == 0 {
+		_ = tlsConn.SetReadDeadline(time.Time{})
+		switch {
+		case isTimeout(err) && m.GreetAfter > 0:
+			return nil, buildReplayConn(tlsConn, rec), securestream.ErrAuth // decoy greets
+		case isTimeout(err) && onSilent != nil:
+			onSilent(tlsConn)
+		default:
+			tlsConn.Close()
+		}
+		return nil, nil, fmt.Errorf("%w: silent peer", ErrHandled)
+	}
+	if k := min(n, len(tlsAuthMagic)); string(first[:k]) != tlsAuthMagic[:k] {
+		// Not the tunnel: the decoy answers these bytes now.
+		_ = tlsConn.SetReadDeadline(time.Time{})
+		return nil, buildReplayConn(tlsConn, rec), securestream.ErrAuth
 	}
 	_ = tlsConn.SetReadDeadline(time.Now().Add(m.authTimeout()))
-	err := serverVerifyTLS(tlsConn, r, m.Token, servedFP, m.Filter)
+	err = serverVerifyTLS(tlsConn, io.MultiReader(bytes.NewReader(first[:n]), rec), m.Token, servedFP, m.Filter)
 	_ = tlsConn.SetReadDeadline(time.Time{})
 	if err != nil {
-		if rec.ReadBuf.Len() == 0 {
-			// The peer sent nothing at all: answer its silence and close.
-			if onSilent != nil {
-				onSilent(tlsConn)
-			} else {
-				tlsConn.Close()
-			}
-			return nil, nil, fmt.Errorf("%w: silent peer", ErrHandled)
-		}
 		return nil, buildReplayConn(tlsConn, rec), err // ErrAuth -> decoy
 	}
 	rec.Stop()
+	if !marked {
+		m.Compat.SawLegacy()
+	}
 	return rec, nil, nil // yamux runs directly over the TLS conn (single crypto layer)
 }
 
@@ -167,19 +181,13 @@ func (m *TLSMimic) handshakeFailed(conn net.Conn, prefix []byte, err error) {
 	conn.Close()
 }
 
-// greetAfter stretches GreetAfter on a slow path: the tunnel's auth record can
-// trail the TLS Finished by a retransmission, which takes a few RTTs.
+// greetAfter is the grace an older hub's auth record gets on a server-first
+// port: it can trail the TLS Finished by a retransmission (see graceWait).
 func (m *TLSMimic) greetAfter(conn net.Conn) time.Duration {
-	w := m.GreetAfter
-	if rtt, ok := tcpRTT(conn); ok {
-		if r := 4*rtt + 300*time.Millisecond; r > w {
-			w = r
-		}
+	if w := graceWait(conn); w > m.GreetAfter {
+		return w
 	}
-	if w > firstPacketWaitMax {
-		w = firstPacketWaitMax
-	}
-	return w
+	return m.GreetAfter
 }
 
 func (m *TLSMimic) authTimeout() time.Duration {
@@ -288,6 +296,9 @@ func (c *TLSClient) Dial(conn net.Conn) (net.Conn, error) {
 	cfg := &utls.Config{ServerName: c.ServerName, InsecureSkipVerify: true}
 	uconn, err := c.Profile.uclient(conn, cfg)
 	if err != nil {
+		return nil, fmt.Errorf("tls hello: %w", err)
+	}
+	if err := markHello(uconn, c.Token, c.Profile == HelloDatabase); err != nil {
 		return nil, fmt.Errorf("tls hello: %w", err)
 	}
 	if err := uconn.Handshake(); err != nil {

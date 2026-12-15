@@ -183,6 +183,7 @@ func cmdEditForeign(args []string) {
 	domain := fs.String("domain", cfg.Domain, "real domain for a Let's Encrypt cert ('' = self-signed)")
 	acmeEmail := fs.String("acme-email", cfg.ACMEEmail, "Let's Encrypt account email")
 	decoyStyle := fs.String("decoy-style", cfg.DecoyStyle, "camouflage persona: apache|directadmin")
+	legacyHubs := fs.String("legacy-hubs", cfg.LegacyHubs, "grace for hubs of v0.11 and older: auto (until 7 days after the last one) | on | off")
 	egressMode := fs.String("egress-mode", cfg.EgressIPMode, "egress family: ipv4|ipv6|dual")
 	bindIP := fs.String("egress-bind-ip", cfg.EgressBindIP, "egress source IP")
 	httpDecoyPort := fs.Int("http-decoy-port", cfg.HTTPDecoyPort, "plaintext web decoy port (0 disables)")
@@ -208,6 +209,11 @@ func cmdEditForeign(args []string) {
 	case "ipv4", "ipv6", "dual":
 	default:
 		fail("--egress-mode must be ipv4, ipv6, or dual")
+	}
+	switch *legacyHubs {
+	case "", "auto", "on", "off":
+	default:
+		fail("--legacy-hubs must be auto, on or off")
 	}
 	if *bindIP != "" {
 		if err := validIP(*bindIP); err != nil {
@@ -279,6 +285,7 @@ func cmdEditForeign(args []string) {
 	cfg.Domain = *domain
 	cfg.ACMEEmail = *acmeEmail
 	cfg.DecoyStyle = *decoyStyle
+	cfg.LegacyHubs = *legacyHubs
 	cfg.EgressIPMode = *egressMode
 	cfg.EgressBindIP = *bindIP
 	hd, herr := normalizeHTTPDecoyPort(*httpDecoyPort)

@@ -42,6 +42,11 @@ type AppConfig struct {
 	// DirectAdmin hosting box — "webserver is functioning normally" on the web ports
 	// and the DirectAdmin panel on :2222).
 	DecoyStyle string `json:"decoy_style,omitempty"`
+	// LegacyHubs decides whether silent peers get a grace period for hubs of
+	// v0.11 and older, which a current hub does not need: "auto" (default; kept
+	// for 7 days after the last such hub authenticated), "on" or "off". Without
+	// the grace a banner-only probe gets sshd's or Dovecot's answer at once.
+	LegacyHubs string `json:"legacy_hubs,omitempty"`
 	// Persona is the coherent server identity the foreign wears — "cpanel",
 	// "directadmin", or "devops" — which determines the mimic set (SSH + 9). Empty
 	// means a custom mimic set was chosen explicitly (via --mimics) rather than a

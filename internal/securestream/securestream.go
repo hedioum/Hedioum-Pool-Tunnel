@@ -145,6 +145,11 @@ func ClientHandshake(conn net.Conn, r io.Reader, token string) (*SecureConn, err
 	if subtle.ConstantTimeCompare(saltS, saltC) == 1 {
 		return nil, errors.New("securestream: server echoed the client salt (reflection)")
 	}
+	// A server that handed us to its real sshd answers with an SSH KEXINIT
+	// packet instead of a salt: fail the dial now rather than at the first ping.
+	if n := binary.BigEndian.Uint32(saltS[:4]); n >= 16 && n <= 35000 && saltS[4] >= 4 && uint32(saltS[4]) < n && saltS[5] == 20 {
+		return nil, errors.New("securestream: server answered with an SSH key exchange (handed to sshd)")
+	}
 	rKey, err := deriveKey(psk, saltS)
 	if err != nil {
 		return nil, err

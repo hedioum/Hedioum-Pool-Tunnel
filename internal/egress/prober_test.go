@@ -181,24 +181,34 @@ func TestProberWebDecoyIsApache(t *testing.T) {
 	}
 }
 
+// silentGreeting dials addr with TLS, stays silent and returns the first bytes
+// and how long after the handshake they came.
+func silentGreeting(t *testing.T, addr string) ([]byte, time.Duration) {
+	t.Helper()
+	c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	start := time.Now()
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	buf := make([]byte, 256)
+	n, _ := c.Read(buf)
+	return buf[:n], time.Since(start)
+}
+
 func TestProberMailImplicitTLSGreets(t *testing.T) {
+	// No older hubs left: Postfix and Dovecot greet at once, as the real ones do.
+	compat = mimic.NewCompat("off", "")
+	t.Cleanup(func() { compat = nil })
 	for ty, greet := range map[string]string{"smtps": "220 ", "imaps": "* OK [CAPABILITY "} {
 		t.Run(ty, func(t *testing.T) {
 			addr := proberListener(t, ty)
-			// A silent client is greeted right after the short window.
-			c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
-			if err != nil {
-				t.Fatal(err)
+			got, d := silentGreeting(t, addr)
+			if !bytes.HasPrefix(got, []byte(greet)) {
+				t.Fatalf("silent client: want the %s greeting, got %q", ty, got)
 			}
-			start := time.Now()
-			_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-			buf := make([]byte, 256)
-			n, err := c.Read(buf)
-			c.Close()
-			if err != nil || !bytes.HasPrefix(buf[:n], []byte(greet)) {
-				t.Fatalf("silent client: want the %s greeting, got %q (%v)", ty, buf[:n], err)
-			}
-			if d := time.Since(start); d > 2*time.Second {
+			if d > 300*time.Millisecond {
 				t.Fatalf("greeting took %v", d)
 			}
 			// Any other first record: greeting, then the protocol's own reply.
@@ -374,5 +384,17 @@ func TestProberTypesStillAuthenticate(t *testing.T) {
 				t.Fatalf("tunnel client rejected: %v", err)
 			}
 		})
+	}
+}
+
+// TestMailGreetingDuringLegacyGrace: while hubs of v0.11 or older may dial, a
+// silent client is greeted after the grace (2-8 s), never later.
+func TestMailGreetingDuringLegacyGrace(t *testing.T) {
+	compat = mimic.NewCompat("on", "")
+	t.Cleanup(func() { compat = nil })
+	addr := proberListener(t, "imaps")
+	got, d := silentGreeting(t, addr)
+	if !bytes.HasPrefix(got, []byte("* OK ")) || d < 2*time.Second || d > 3500*time.Millisecond {
+		t.Fatalf("greeting %q after %v", got, d)
 	}
 }
