@@ -6,11 +6,13 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 VERSION=$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/client/helper.go)
 APP=out/Hedioum.app
+# The release key the app trusts for updates (docs/UPDATES.md); without it updates are off.
+UPDATE_KEY=${HEDIOUM_UPDATE_KEY:-$(sed -n 2p packaging/minisign.pub 2>/dev/null || true)}
 rm -rf "$APP" out/dmg && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 PARTS=$(mktemp -d)
 for arch in arm64 x86_64; do
-	CGO_ENABLED=0 GOOS=darwin GOARCH=${arch/x86_64/amd64} go build -trimpath -ldflags="-s -w" -o "$PARTS/client-$arch" ./cmd/hedioum-client
+	CGO_ENABLED=0 GOOS=darwin GOARCH=${arch/x86_64/amd64} go build -trimpath -ldflags="-s -w -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/update.PublicKey=$UPDATE_KEY" -o "$PARTS/client-$arch" ./cmd/hedioum-client
 	swiftc -O -swift-version 5 -target $arch-apple-macos13.0 -o "$PARTS/app-$arch" apps/macos/Sources/*.swift
 done
 lipo -create -output "$APP/Contents/MacOS/hedioum-client" "$PARTS"/client-*

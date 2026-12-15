@@ -11,12 +11,14 @@ case $(uname -m) in
 	*) echo "unsupported: $(uname -m)" >&2; exit 2 ;;
 esac
 NAME=hedioum-client-$VERSION-linux-$ARCH
+# The release key the app trusts for updates (docs/UPDATES.md); without it updates are off.
+UPDATE_KEY=${HEDIOUM_UPDATE_KEY:-$(sed -n 2p packaging/minisign.pub 2>/dev/null || true)}
 export TREE=out/$NAME
 (cd apps/mobile && flutter build linux --release)
 rm -rf "$TREE" "out/$NAME".*
 install -d "$TREE"/usr/{bin,lib/systemd/system,share/applications,share/doc/hedioum-client,share/icons/hicolor/{256x256,512x512,scalable}/apps}
 cp -R "apps/mobile/build/linux/$flutter/release/bundle" "$TREE/usr/lib/hedioum-app"
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/client.Version=$VERSION" -o "$TREE/usr/bin/hedioum-client" ./cmd/hedioum-client
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/client.Version=$VERSION -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/update.PublicKey=$UPDATE_KEY" -o "$TREE/usr/bin/hedioum-client" ./cmd/hedioum-client
 P=packaging/linux
 cp $P/hedioum-client.service "$TREE/usr/lib/systemd/system/"
 cp $P/com.hedioum.app.desktop "$TREE/usr/share/applications/"
