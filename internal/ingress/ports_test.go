@@ -10,10 +10,10 @@ import (
 )
 
 func TestPortsAndProbe(t *testing.T) {
-	// One port refuses, one accepts and hangs up: neither is our server.
-	shut, _ := net.Listen("tcp", "127.0.0.1:0")
-	closed := shut.Addr().String()
-	shut.Close()
+	// One port refuses, one accepts and hangs up: neither is our server. The refusing
+	// one is port 1, which only root may bind: a port freed by this test could be taken
+	// by a test of another package running alongside, which then answers.
+	const closed = "127.0.0.1:1"
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -61,4 +61,12 @@ func TestClientSpeedTest(t *testing.T) {
 	if ports, _ := hub.Ports(); len(ports) != 1 || ports[0].Pipes < 3 {
 		t.Errorf("the pool lost pipes: %+v", ports)
 	}
+	// The apps' "test all ports" (LocalHub.Probe) dials each port with ProbeEndpoint and
+	// must find this server working, every time: a probe that failed against a real
+	// server would show good ports as down. Each try is a fresh login for the replay filter.
+	for i := range 3 {
+		if rtt, err := ingress.ProbeEndpoint(node.Endpoints[0], key); err != nil || rtt <= 0 {
+			t.Errorf("probe %d of a working server: %v, %v", i, rtt, err)
+		}
+	}
 }
