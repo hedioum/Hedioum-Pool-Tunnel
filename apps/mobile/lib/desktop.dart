@@ -91,7 +91,7 @@ class Desktop {
 
   static File get _settings {
     final env = Platform.environment;
-    if (windows) return File('${env['APPDATA']}\\Hedioum\\language');
+    if (windows) return File('${env['APPDATA'] ?? '${env['USERPROFILE']}\\AppData\\Roaming'}\\Hedioum\\language');
     return File('${env['XDG_CONFIG_HOME'] ?? '${env['HOME']}/.config'}/hedioum/language');
   }
 
