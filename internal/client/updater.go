@@ -68,7 +68,11 @@ type updatePlatform struct {
 	restore func(ctx context.Context) error
 	kept    func() bool // whether restore has something to bring back
 	auto    bool        // may install without the user
-	ready   string      // a phone: apply only moves the file here, for the system installer
+	// prepare runs right before the status says "installing", which windows may act on;
+	// aborted runs when an install failed and this process goes on. Both may be nil.
+	prepare func()
+	aborted func()
+	ready   string // a phone: apply only moves the file here, for the system installer
 }
 
 // updateRecord survives restarts, next to the helper's state.
@@ -411,6 +415,9 @@ func (u *updater) install(ctx context.Context, auto bool) {
 	if u.plat.keepOld {
 		old = u.keepOld(ctx, src)
 	}
+	if u.plat.prepare != nil {
+		u.plat.prepare()
+	}
 	u.mu.Lock()
 	u.rec.Installing, u.rec.From, u.rec.To, u.rec.At = m.Version, Version, m.Version, u.now().Unix()
 	u.rec.Attempt, u.rec.Connected, u.rec.Old = 0, false, old
@@ -441,6 +448,9 @@ func (u *updater) apply(ctx context.Context, file string, a update.Asset, with f
 	case <-ctx.Done():
 		return
 	case <-time.After(2 * time.Second):
+	}
+	if u.plat.aborted != nil {
+		u.plat.aborted()
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -496,6 +506,9 @@ func (u *updater) rollback(ctx context.Context) {
 	// What is kept is about to run; nothing is left to go back to after it.
 	u.rec.Attempt, u.rec.Connected, u.rec.Skip, u.rec.Old = 0, true, Version, update.Asset{}
 	u.save()
+	if u.plat.prepare != nil {
+		u.plat.prepare()
+	}
 	u.st = UpdateStatus{Enabled: true, State: UpdateInstalling, Version: r.From, Checked: u.st.Checked}
 	u.latest = nil
 	u.mu.Unlock()

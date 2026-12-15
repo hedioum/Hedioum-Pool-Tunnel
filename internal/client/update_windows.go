@@ -53,6 +53,12 @@ func desktopUpdates(dir string) updatePlatform {
 	}
 	p.key = update.WindowsX64
 	p.apply = func(ctx context.Context, file string) error { return windowsInstall(ctx, file, p.dir) }
+	// Before the status says "installing", which makes the windows close by themselves:
+	// note where they are open, to open them there again.
+	p.prepare = func() { rememberWindows(p.dir) }
+	// The installer did not take over (or never started): this service runs on, so
+	// nothing else would open the windows again.
+	p.aborted = func() { reopenWindows(dir) }
 	// Once the service listens, the windows an update closed may come back.
 	go func() {
 		time.Sleep(3 * time.Second)
@@ -88,14 +94,12 @@ func windowsInstall(ctx context.Context, file, dir string) error {
 	if err := errors.Join(os.RemoveAll(tmp), os.Mkdir(tmp, 0o700)); err != nil {
 		return err
 	}
-	rememberWindows(dir)
 	closeWindows(10 * time.Second)
 	logFile := filepath.Join(dir, "setup.log")
 	// Fixed arguments, quoted for the command line; no shell.
 	args := []string{file, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/SP-", "/LOG=" + logFile}
 	proc, err := startDetached(args, tmp)
 	if err != nil {
-		reopenWindows(filepath.Dir(dir))
 		return fmt.Errorf("the installer could not start: %w", err)
 	}
 	// The handle belongs to this goroutine, which may outlive the call.
@@ -114,8 +118,6 @@ func windowsInstall(ctx context.Context, file, dir string) error {
 		if code == 0 {
 			return nil // installed; this service is replaced any moment
 		}
-		// The service runs on, so nothing else opens the windows it closed.
-		reopenWindows(filepath.Dir(dir))
 		why := setupExit[code]
 		if why == "" {
 			why = fmt.Sprintf("setup ended with code %d", code)
