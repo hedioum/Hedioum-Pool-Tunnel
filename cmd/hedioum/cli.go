@@ -144,10 +144,11 @@ func validTarget(s string) error {
 	return validPort(port)
 }
 
-// validToken requires a non-trivial hex string (the tokens we generate are 32 hex).
+// validToken requires at least 32 hex characters (128 bits, what we generate
+// and what pairing tokens carry): the token is the only key material.
 func validToken(s string) error {
-	if len(s) < 8 {
-		return fmt.Errorf("token too short (need >= 8 chars)")
+	if len(s) < 32 {
+		return fmt.Errorf("token too short (need at least 32 hex characters; generate one with: openssl rand -hex 16)")
 	}
 	for _, c := range s {
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {

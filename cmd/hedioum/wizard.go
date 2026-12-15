@@ -244,7 +244,7 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 		{
 			Name:     "authtoken",
 			Prompt:   &survey.Input{Message: "Pairing token from the egress server (carries IP/ports/persona; a legacy auth token also works):"},
-			Validate: survey.Required,
+			Validate: validPairingOrToken,
 		},
 	}
 
@@ -599,4 +599,15 @@ func containsStr(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// validPairingOrToken accepts a v2 pairing token or a legacy hex auth token of
+// at least 32 characters.
+func validPairingOrToken(ans interface{}) error {
+	v, _ := ans.(string)
+	v = strings.TrimSpace(v)
+	if _, isV2, err := pairing.Decode(v); err == nil && isV2 {
+		return nil
+	}
+	return validToken(v)
 }
