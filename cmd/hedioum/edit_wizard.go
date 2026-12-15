@@ -88,22 +88,30 @@ func editIranNode(cfg *config.AppConfig, node config.ForeignNode) {
 		color.Yellow("[!] New token: %s — update the foreign server to match.", tok)
 	}
 
-	cfg.UpdateForeignNode(config.ForeignNode{
-		Alias:               node.Alias,
-		LocalSocksPort:      socks,
-		AuthToken:           tok,
-		Endpoints:           buildEndpoints(ip, types, portMap, sni),
-		MinConnections:      minC,
-		MaxConnections:      maxC,
-		BandwidthLimitMbps:  bw,
-		BandwidthJitterMbps: jit,
-	})
+	cfg.UpdateForeignNode(editedNode(node, socks, tok, buildEndpoints(ip, types, portMap, sni), minC, maxC, bw, jit))
 	color.Green("[✓] Node %q updated (target %s, mimics: %s).", node.Alias, ip, strings.Join(types, ","))
 }
 
+// editedNode applies the answers of the interactive edit to a copy of node.
+// Settings the wizard does not ask about (SOCKS bind address, TUN, DNS,
+// gateway, legacy target fields) are kept as they were.
+func editedNode(node config.ForeignNode, socks int, token string, eps []config.Endpoint, minC, maxC, bw, jit int) config.ForeignNode {
+	n := node
+	n.LocalSocksPort = socks
+	n.AuthToken = token
+	n.Endpoints = eps
+	n.MinConnections = minC
+	n.MaxConnections = maxC
+	n.BandwidthLimitMbps = bw
+	n.BandwidthJitterMbps = jit
+	return n
+}
+
 // editForeignConfig re-asks each foreign setup question, pre-filled with the current
-// values, and updates the config in place.
-func editForeignConfig(cfg *config.AppConfig) {
+// values, and updates the config in place. It returns false (and leaves cfg unchanged)
+// when the result does not fit the port-sharing settings, so nothing is saved.
+func editForeignConfig(cfg *config.AppConfig) bool {
+	orig := cloneSharingState(cfg)
 	color.HiBlue("\n--- Edit Foreign Configuration (press Enter to keep the current value) ---\n")
 	ports := currentForeignPorts(cfg)
 
@@ -149,5 +157,55 @@ func editForeignConfig(cfg *config.AppConfig) {
 	cfg.DecoyStyle = style
 	cfg.EgressIPMode = mode
 	cfg.AuthToken = tok
+	if !checkSharingAfterEdit(cfg) {
+		*cfg = *orig
+		color.Red("[x] Nothing was saved.")
+		return false
+	}
 	color.Green("[✓] Foreign configuration updated (mimics: %s, domain: %q, style: %s).", strings.Join(types, ","), domain, style)
+	return true
+}
+
+// checkSharingAfterEdit keeps the port-sharing settings in step with an edited mimic
+// set: entries for removed mimics are dropped, and a front proxy that no longer fits
+// (for example a new domain that differs from the tunnel SNI) is refused. The ports
+// asked above are always the public ports; a front-proxied listener keeps its local port.
+func checkSharingAfterEdit(cfg *config.AppConfig) bool {
+	for _, n := range pruneSharing(cfg) {
+		color.Yellow("[!] %s", n)
+	}
+	if err := validateSharing(cfg); err != nil {
+		color.Red("[x] Port sharing: %v", err)
+		return false
+	}
+	for _, w := range sharingWarnings(cfg) {
+		color.Yellow("[!] %s", w)
+	}
+	if len(cfg.FrontProxy) > 0 {
+		color.Cyan("[i] A front proxy is in use: print its config again (Advanced Settings > Front proxy > Show) in case the SNI or ports changed.")
+	}
+	return true
+}
+
+// cloneSharingState copies cfg deeply enough to undo an edit of the foreign settings
+// (the mimic list and the port-sharing maps, which pruneSharing changes in place).
+func cloneSharingState(cfg *config.AppConfig) *config.AppConfig {
+	c := *cfg
+	c.Mimics = append([]config.MimicListener(nil), cfg.Mimics...)
+	if cfg.FrontProxy != nil {
+		c.FrontProxy = map[string]int{}
+		for k, v := range cfg.FrontProxy {
+			c.FrontProxy[k] = v
+		}
+	}
+	if cfg.SNIPassthrough != nil {
+		c.SNIPassthrough = map[string]map[string]string{}
+		for ty, routes := range cfg.SNIPassthrough {
+			c.SNIPassthrough[ty] = map[string]string{}
+			for k, v := range routes {
+				c.SNIPassthrough[ty][k] = v
+			}
+		}
+	}
+	return &c
 }

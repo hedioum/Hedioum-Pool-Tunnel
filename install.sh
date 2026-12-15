@@ -42,6 +42,34 @@ EOF
   exit 1
 fi
 
+# Verify the binary against the release's SHA256SUMS. A mismatch, a missing
+# entry, or a SHA256SUMS that exists but cannot be downloaded stops the install.
+# Only a release that publishes no SHA256SUMS at all (HTTP 404: releases before
+# the file was introduced) installs, with a warning.
+SUMS_URL="https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest/download/SHA256SUMS"
+SUMS="$(mktemp)"
+trap 'rm -f "$TMP" "$SUMS"' EXIT
+code="$(curl -sL --connect-timeout 15 -o "$SUMS" -w '%{http_code}' "$SUMS_URL" || true)"
+case "$code" in
+  200)
+    want="$(awk -v a="$ASSET" '$2 == a || $2 == "*"a {print tolower($1)}' "$SUMS" | head -n1)"
+    got="$(sha256sum "$TMP" | awk '{print $1}')"
+    if [ -z "$want" ] || [ "$want" != "$got" ]; then
+      echo "[x] SHA-256 check failed for ${ASSET} (got ${got}, want ${want:-no entry}); not installing."
+      exit 1
+    fi
+    echo "[✓] SHA-256 verified."
+    ;;
+  404)
+    echo "[-] This release publishes no SHA256SUMS; the binary is not checksum-verified."
+    ;;
+  *)
+    echo "[x] Could not download SHA256SUMS (HTTP ${code:-none}); not installing an unverified binary."
+    echo "    Retry later, or verify ${ASSET} by hand against the release page."
+    exit 1
+    ;;
+esac
+
 chmod +x "$TMP"
 
 echo "[*] Installing (the binary sets up the service, firewall, and config paths)..."

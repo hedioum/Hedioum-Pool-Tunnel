@@ -2,37 +2,109 @@ package mimic
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 // errNoStartTLS means the peer did not perform the expected STARTTLS handshake
-// (e.g. a probe speaking a different protocol) — the caller routes it to a decoy.
+// (e.g. a probe speaking a different protocol).
 var errNoStartTLS = errors.New("mimic: peer did not request STARTTLS")
 
-// STARTTLS mimics (SMTP, IMAP): a short plaintext protocol prologue that upgrades
-// to TLS via STARTTLS, after which the TLS mimic (real TLS + channel-bound token
-// auth) takes over. So on the wire the link looks like a mail server negotiating
-// STARTTLS, with no domain required.
+// STARTTLS mimics (SMTP, IMAP, PostgreSQL, MySQL): a short plaintext protocol
+// prologue that upgrades to TLS, after which the TLS mimic (real TLS +
+// channel-bound token auth) takes over. So on the wire the link looks like a mail
+// or database server negotiating TLS, with no domain required.
+//
+// A peer that is not the tunnel client is answered in the mimicked protocol at
+// every stage: before TLS by the protocol dialogue itself (mail.go,
+// starttls_db.go), after TLS by the same protocol inside TLS. It never gets an
+// HTTP page.
 
-const starttlsTimeout = 8 * time.Second
+const starttlsTimeout = 8 * time.Second // client side: the whole prologue
 
 // StartTLSMimic is the server side; it wraps a TLSMimic for the post-STARTTLS half.
 type StartTLSMimic struct {
 	Proto string // "smtp" | "imap" | "postgres" | "mysql"
 	TLS   *TLSMimic
+	// Host is the name the mail persona announces (see MailHost); "" = MailHost("").
+	Host string
+	// Seed makes the MySQL greeting per-install (version, connection ids).
+	Seed string
+
+	threads atomic.Uint32 // MySQL connection id counter
 }
 
-func (m *StartTLSMimic) Accept(conn net.Conn) (net.Conn, net.Conn, error) {
-	if err := serverStartTLSPrologue(conn, m.Proto); err != nil {
-		return nil, conn, err // not our client / bad prologue
+func (m *StartTLSMimic) host() string {
+	if m.Host != "" {
+		return m.Host
 	}
-	return m.TLS.Accept(conn) // TLS handshake + channel auth begins on conn
+	return MailHost("")
 }
 
-func (m *StartTLSMimic) ProxyDecoy(replay net.Conn) { m.TLS.ProxyDecoy(replay) }
-func (m *StartTLSMimic) Name() string               { return m.Proto }
+// Accept runs the plaintext prologue (answering a non-client in the protocol and
+// closing), then the TLS mimic.
+func (m *StartTLSMimic) Accept(conn net.Conn) (net.Conn, net.Conn, error) {
+	if err := m.serverPrologue(conn); err != nil {
+		conn.Close()
+		return nil, nil, fmt.Errorf("%w: %v", ErrHandled, err)
+	}
+	return m.TLS.accept(conn, m.onSilent) // TLS handshake + channel auth begins on conn
+}
+
+// ProxyDecoy answers an unauthenticated peer inside TLS in the mimicked protocol
+// (or forwards it to a configured backend).
+func (m *StartTLSMimic) ProxyDecoy(replay net.Conn) {
+	if m.TLS.DecoyAddr != "" {
+		m.TLS.ProxyDecoy(replay)
+		return
+	}
+	defer replay.Close()
+	switch m.Proto {
+	case "smtp":
+		runSMTP(replay, m.host(), true, false)
+	case "imap":
+		runIMAP(replay, true, false)
+	case "postgres":
+		postgresInTLS(replay)
+	case "mysql":
+		mysqlInTLS(replay)
+	}
+}
+
+// StartTLSSilence is how long the real server waits for the first command after
+// the TLS handshake before it gives up on a silent client: Postfix's
+// smtpd_timeout, Dovecot's pre-login idle time, PostgreSQL's
+// authentication_timeout, MySQL's connect_timeout.
+func StartTLSSilence(proto string) time.Duration {
+	switch proto {
+	case "smtp":
+		return smtpIdleTimeout
+	case "imap":
+		return imapIdleTimeout
+	case "postgres":
+		return pgAuthTimeout
+	case "mysql":
+		return mysqlConnTimeout
+	}
+	return 0
+}
+
+// onSilent answers a peer that completed STARTTLS + TLS and then sent nothing.
+func (m *StartTLSMimic) onSilent(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	switch m.Proto {
+	case "smtp":
+		_ = stWrite(conn, "421 4.4.2 "+m.host()+" Error: timeout exceeded")
+	case "imap":
+		_ = stWrite(conn, "* BYE Disconnected for inactivity.")
+	}
+}
+
+func (m *StartTLSMimic) Name() string { return m.Proto }
 
 // StartTLSClient is the client side; it wraps a TLSClient.
 type StartTLSClient struct {
@@ -72,73 +144,26 @@ func stWrite(conn net.Conn, line string) error {
 	return err
 }
 
-func serverStartTLSPrologue(conn net.Conn, proto string) error {
-	_ = conn.SetDeadline(time.Now().Add(starttlsTimeout))
+// serverPrologue runs the plaintext part. It returns nil when the peer asked for
+// TLS and the handshake follows; otherwise the peer has been answered in the
+// protocol (or the protocol's own silence) and the caller closes.
+func (m *StartTLSMimic) serverPrologue(conn net.Conn) error {
 	defer conn.SetDeadline(time.Time{})
-
-	switch proto {
+	switch m.Proto {
 	case "postgres":
 		return serverPostgresPrologue(conn)
 	case "mysql":
-		return serverMySQLPrologue(conn)
+		return serverMySQLPrologue(conn, m.Seed, m.threads.Add(1))
 	case "smtp":
-		if err := stWrite(conn, "220 mail ESMTP"); err != nil {
-			return err
-		}
-		if _, err := stReadLine(conn); err != nil { // EHLO/HELO
-			return err
-		}
-		_ = stWrite(conn, "250-mail")
-		_ = stWrite(conn, "250-STARTTLS")
-		if err := stWrite(conn, "250 OK"); err != nil {
-			return err
-		}
-		line, err := stReadLine(conn)
-		if err != nil {
-			return err
-		}
-		if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "STARTTLS") {
+		if !runSMTP(conn, m.host(), false, true) {
 			return errNoStartTLS
 		}
-		return stWrite(conn, "220 2.0.0 Ready to start TLS")
-
+		return nil
 	case "imap":
-		if err := stWrite(conn, "* OK [CAPABILITY IMAP4rev1 STARTTLS] ready"); err != nil {
-			return err
+		if !runIMAP(conn, false, true) {
+			return errNoStartTLS
 		}
-		// Real IMAP clients (Thunderbird, openssl s_client -starttls imap, ...) issue
-		// CAPABILITY and/or NOOP before STARTTLS. Answer those and keep reading until
-		// STARTTLS, so a genuine client/probe is not bounced to the decoy after one
-		// command. Our own client sends "<tag> STARTTLS" directly and matches on the
-		// first iteration. Bounded to avoid an unbounded plaintext dialogue.
-		for i := 0; i < 5; i++ {
-			line, err := stReadLine(conn)
-			if err != nil {
-				return err
-			}
-			fields := strings.Fields(line)
-			if len(fields) < 2 {
-				return errNoStartTLS
-			}
-			tag, cmd := fields[0], strings.ToUpper(fields[1])
-			switch cmd {
-			case "STARTTLS":
-				return stWrite(conn, tag+" OK Begin TLS negotiation now")
-			case "CAPABILITY":
-				_ = stWrite(conn, "* CAPABILITY IMAP4rev1 STARTTLS")
-				if err := stWrite(conn, tag+" OK CAPABILITY completed"); err != nil {
-					return err
-				}
-			case "NOOP":
-				if err := stWrite(conn, tag+" OK NOOP completed"); err != nil {
-					return err
-				}
-			default:
-				return errNoStartTLS
-			}
-		}
-		return errNoStartTLS
-
+		return nil
 	default:
 		return errNoStartTLS
 	}
@@ -157,7 +182,10 @@ func clientStartTLSPrologue(conn net.Conn, proto string) error {
 		if _, err := stReadLine(conn); err != nil { // 220 greeting
 			return err
 		}
-		if err := stWrite(conn, "EHLO hedioum"); err != nil {
+		// A mail client without a resolvable name greets with its address literal
+		// (Thunderbird does this), which names nothing and matches the source IP
+		// an observer already sees.
+		if err := stWrite(conn, "EHLO "+ehloAddressLiteral(conn)); err != nil {
 			return err
 		}
 		for { // read 250 lines until the final one ("250 " with a space)
@@ -168,11 +196,17 @@ func clientStartTLSPrologue(conn net.Conn, proto string) error {
 			if strings.HasPrefix(l, "250 ") {
 				break
 			}
+			if !strings.HasPrefix(l, "250-") {
+				return fmt.Errorf("smtp: unexpected EHLO reply %q", l)
+			}
 		}
 		if err := stWrite(conn, "STARTTLS"); err != nil {
 			return err
 		}
-		_, err := stReadLine(conn) // 220 ready
+		l, err := stReadLine(conn) // 220 ready
+		if err == nil && !strings.HasPrefix(l, "220") {
+			return fmt.Errorf("smtp: STARTTLS refused: %q", l)
+		}
 		return err
 
 	case "imap":
@@ -182,10 +216,26 @@ func clientStartTLSPrologue(conn net.Conn, proto string) error {
 		if err := stWrite(conn, "a1 STARTTLS"); err != nil {
 			return err
 		}
-		_, err := stReadLine(conn) // a1 OK
+		l, err := stReadLine(conn) // a1 OK
+		if err == nil && !strings.HasPrefix(l, "a1 OK") {
+			return fmt.Errorf("imap: STARTTLS refused: %q", l)
+		}
 		return err
 
 	default:
 		return errNoStartTLS
 	}
+}
+
+// ehloAddressLiteral returns the RFC 5321 address literal of the connection's
+// local address: "[192.0.2.1]" or "[IPv6:2001:db8::1]".
+func ehloAddressLiteral(conn net.Conn) string {
+	ip := net.IPv4(127, 0, 0, 1)
+	if a, ok := conn.LocalAddr().(*net.TCPAddr); ok && a.IP != nil {
+		ip = a.IP
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		return "[" + ip4.String() + "]"
+	}
+	return "[IPv6:" + ip.String() + "]"
 }

@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Init installs the daemon slog handler as the default logger. debug forces the
@@ -102,7 +104,22 @@ func appendAttr(b *strings.Builder, a slog.Attr) {
 	b.WriteByte(' ')
 	b.WriteString(a.Key)
 	b.WriteByte('=')
-	b.WriteString(a.Value.String())
+	b.WriteString(quoteIfNeeded(a.Value.String()))
+}
+
+// quoteIfNeeded quotes a value with spaces, quotes, '=' or control characters,
+// so a value (a hostname from the hub, an error text) cannot forge extra
+// attributes or log lines.
+func quoteIfNeeded(v string) string {
+	if v == "" {
+		return `""`
+	}
+	for _, r := range v {
+		if r <= ' ' || r == '"' || r == '=' || r == 0x7f || !utf8.ValidRune(r) || unicode.IsControl(r) {
+			return strconv.Quote(v)
+		}
+	}
+	return v
 }
 
 // priorityPrefix maps a slog level to an sd-daemon syslog priority prefix.

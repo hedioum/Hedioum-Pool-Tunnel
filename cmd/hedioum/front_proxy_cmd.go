@@ -1,115 +1,284 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
 
-	"github.com/fatih/color"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 )
 
 // front-proxy prints the nginx / HAProxy configuration that routes the tunnel's SNI to
-// the foreign's listener, so the tunnel and other services (a panel, user configs...) can
-// share one public port such as 443. It only prints: it never edits the proxy's files.
+// the foreign's front-proxied listeners, so the tunnel and other services can share a
+// public port such as 443. It only prints: it never edits the proxy's files.
+//
+// Unless the operator names a backend for the other traffic (--backend), the default
+// route points at Hedioum's own listener too: a client without the tunnel SNI then gets
+// Hedioum's real TLS and decoy, exactly as when Hedioum owned the port itself.
 
-// frontSpec is what a front proxy needs to know about the tunnel listener it fronts.
-type frontSpec struct {
-	Upstream      string // host:port of the tunnel listener the proxy forwards to
-	SNI           string // the SNI that identifies tunnel traffic
-	ProxyProtocol bool   // whether the listener requires a PROXY protocol header
-	// Sources, when set, routes by the connecting IP instead of the SNI: these addresses
-	// (the hub) always go to the tunnel listener, every other client keeps going where the
-	// SNI sends it. This lets the tunnel use the SAME SNI as a real service on that port,
-	// which SNI routing alone cannot do.
+// frontEntry is one front-proxied listener: the proxy listens on Public and sends the
+// tunnel's SNI to Upstream.
+type frontEntry struct {
+	Type     string
+	Public   int
+	Upstream string
+}
+
+// frontEntries lists the front-proxied listeners, sorted by public port.
+func frontEntries(cfg *config.AppConfig) []frontEntry {
+	var out []frontEntry
+	for _, m := range cfg.Mimics {
+		if local, ok := cfg.FrontProxyLocal(m.Type); ok {
+			out = append(out, frontEntry{Type: m.Type, Public: m.Port, Upstream: net.JoinHostPort(cfg.FrontProxyBind(), strconv.Itoa(local))})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Public < out[j].Public })
+	return out
+}
+
+// frontPlan is everything the printers need.
+type frontPlan struct {
+	SNI           string
+	ProxyProtocol bool
+	Entries       []frontEntry
+	Backends      map[int]string // public port -> the operator's other service; absent = Hedioum
+	// Sources, when set, routes by the connecting address instead of the SNI: these
+	// addresses (the hub) always reach the tunnel whatever SNI they send, and the SNI map
+	// no longer names the tunnel, so the tunnel can share an SNI with a real service.
 	Sources []string
 }
 
-// nginxFor renders the nginx stream configuration for a spec.
-func nginxFor(sp frontSpec, publicPort int) string {
-	if len(sp.Sources) > 0 {
-		return nginxBySource(sp, publicPort)
+// defaultBackend is where a public port sends traffic without the tunnel SNI.
+func (p frontPlan) defaultBackend(e frontEntry) (addr string, own bool) {
+	if be, ok := p.Backends[e.Public]; ok {
+		return be, false
 	}
+	return e.Upstream, true
+}
+
+// parseBackends reads --backend: "HOST:PORT" for every proxied port, or
+// "PORT=HOST:PORT,..." per public port.
+func parseBackends(cfg *config.AppConfig, spec string, entries []frontEntry) (map[int]string, error) {
+	out := map[int]string{}
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return out, nil
+	}
+	ports := map[int]bool{}
+	for _, e := range entries {
+		ports[e.Public] = true
+	}
+	if !strings.Contains(spec, "=") {
+		if err := validBackend(cfg, spec); err != nil {
+			return nil, fmt.Errorf("%s: %v", spec, err)
+		}
+		for p := range ports {
+			out[p] = spec
+		}
+		return out, nil
+	}
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		kv := strings.SplitN(part, "=", 2)
+		p, err := strconv.Atoi(strings.TrimSpace(kv[0]))
+		if len(kv) != 2 || err != nil {
+			return nil, fmt.Errorf("%q is not PORT=HOST:PORT", part)
+		}
+		if !ports[p] {
+			return nil, fmt.Errorf("port %d is not a front-proxied public port", p)
+		}
+		be := strings.TrimSpace(kv[1])
+		if err := validBackend(cfg, be); err != nil {
+			return nil, fmt.Errorf("%s: %v", be, err)
+		}
+		out[p] = be
+	}
+	return out, nil
+}
+
+// proxyTimeout keeps idle tunnel pipes open: well above the hub's 20-45 s keep-alive
+// ping, so the proxy never cuts a healthy pipe.
+const proxyTimeout = "10m"
+
+// nginxConfig renders the nginx stream configuration.
+func nginxConfig(p frontPlan) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# nginx (needs the stream and ssl_preread modules)\n")
-	fmt.Fprintf(&b, "# 1) If you already have a stream block listening on :%d with ssl_preread, add ONE line\n", publicPort)
-	fmt.Fprintf(&b, "#    to its map and keep everything else as it is:\n\n")
-	fmt.Fprintf(&b, "    %s  %s;\n\n", sp.SNI, sp.Upstream)
-	if sp.ProxyProtocol {
-		fmt.Fprintf(&b, "# The tunnel listener requires the PROXY protocol, so the stream server that listens on :%d must\n", publicPort)
-		fmt.Fprintf(&b, "# have `proxy_protocol on;` (every upstream of that server then receives the header).\n\n")
-	} else {
-		fmt.Fprintf(&b, "# The tunnel listener does NOT use the PROXY protocol, so the stream server on :%d must NOT have\n", publicPort)
-		fmt.Fprintf(&b, "# `proxy_protocol on;`. If it does (other upstreams need it), enable the PROXY protocol on the\n")
-		fmt.Fprintf(&b, "# tunnel listener too (--proxy-protocol), which is simpler than a helper server.\n\n")
+	b.WriteString("# nginx (needs the stream and ssl_preread modules; Debian/Ubuntu: libnginx-mod-stream).\n")
+	b.WriteString("# If a stream server already listens on one of these ports with ssl_preread, do not add a\n")
+	b.WriteString("# second one: add the tunnel line to its map and check its default.\n")
+	if p.ProxyProtocol {
+		b.WriteString("# `proxy_protocol on;` sends the PROXY header to EVERY upstream of that server: a --backend\n")
+		b.WriteString("# must accept it too (xray: acceptProxyProtocol), or turn the PROXY protocol off on both sides.\n")
 	}
-	fmt.Fprintf(&b, "# 2) Or, with no stream block yet, a complete minimal one (the default upstream is where\n")
-	fmt.Fprintf(&b, "#    :%d traffic went before; replace 127.0.0.1:8444 with it):\n\n", publicPort)
-	fmt.Fprintf(&b, "stream {\n")
-	fmt.Fprintf(&b, "    map $ssl_preread_server_name $backend {\n")
-	fmt.Fprintf(&b, "        %s  %s;\n", sp.SNI, sp.Upstream)
-	fmt.Fprintf(&b, "        default  127.0.0.1:8444;\n")
-	fmt.Fprintf(&b, "    }\n")
-	fmt.Fprintf(&b, "    server {\n")
-	fmt.Fprintf(&b, "        listen %d;\n", publicPort)
-	fmt.Fprintf(&b, "        ssl_preread on;\n")
-	fmt.Fprintf(&b, "        proxy_pass $backend;\n")
-	if sp.ProxyProtocol {
-		fmt.Fprintf(&b, "        proxy_protocol on;\n")
+	b.WriteString("stream {\n")
+	for _, e := range p.Entries {
+		be, own := p.defaultBackend(e)
+		v := fmt.Sprintf("$hedioum_%d", e.Public)
+		fmt.Fprintf(&b, "    # %s: public port %d -> Hedioum listener %s\n", e.Type, e.Public, e.Upstream)
+		fmt.Fprintf(&b, "    map $ssl_preread_server_name %s {\n", v)
+		if len(p.Sources) == 0 {
+			fmt.Fprintf(&b, "        %s  %s;   # the tunnel\n", p.SNI, e.Upstream)
+		}
+		if own {
+			fmt.Fprintf(&b, "        default  %s;   # Hedioum answers other clients itself (put your other service here)\n", be)
+		} else {
+			fmt.Fprintf(&b, "        default  %s;   # your other service\n", be)
+		}
+		b.WriteString("    }\n")
+		pass := v
+		if len(p.Sources) > 0 {
+			pass = fmt.Sprintf("$hedioum_src_%d", e.Public)
+			fmt.Fprintf(&b, "    map $remote_addr %s {   # the hub's addresses reach the tunnel whatever SNI they send\n", pass)
+			for _, ip := range p.Sources {
+				fmt.Fprintf(&b, "        %s  %s;\n", ip, e.Upstream)
+			}
+			fmt.Fprintf(&b, "        default  %s;\n", v)
+			b.WriteString("    }\n")
+		}
+		b.WriteString("    server {\n")
+		fmt.Fprintf(&b, "        listen %d;\n", e.Public)
+		fmt.Fprintf(&b, "        listen [::]:%d;   # IPv6; remove if this host has no IPv6\n", e.Public)
+		b.WriteString("        ssl_preread on;\n")
+		fmt.Fprintf(&b, "        proxy_pass %s;\n", pass)
+		b.WriteString("        proxy_connect_timeout 5s;\n")
+		fmt.Fprintf(&b, "        proxy_timeout %s;\n", proxyTimeout)
+		if p.ProxyProtocol {
+			b.WriteString("        proxy_protocol on;\n")
+		}
+		b.WriteString("    }\n")
 	}
-	fmt.Fprintf(&b, "    }\n}\n\n")
-	fmt.Fprintf(&b, "# Then: nginx -t && systemctl reload nginx\n")
+	b.WriteString("}\n# Then: nginx -t && systemctl reload nginx\n")
 	return b.String()
 }
 
-// nginxBySource renders the nginx configuration that sends the listed source IPs to the
-// tunnel listener whatever SNI they present, and everyone else by SNI as before.
-func nginxBySource(sp frontSpec, publicPort int) string {
+// haproxyConfig renders the HAProxy configuration (TCP passthrough, TLS not terminated).
+func haproxyConfig(p frontPlan) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# nginx (needs the stream and ssl_preread modules): route by SOURCE IP, so the tunnel can share\n")
-	fmt.Fprintf(&b, "# an SNI with a real service. These addresses go to the tunnel; everyone else goes where the\n")
-	fmt.Fprintf(&b, "# SNI sends them, exactly as before.\n\n")
-	fmt.Fprintf(&b, "# 1) In your existing stream block, keep your SNI map (called $by_sni here; use your own name)\n")
-	fmt.Fprintf(&b, "#    and add this map after it:\n\n")
-	fmt.Fprintf(&b, "    map $remote_addr $tunnel_or_sni {\n")
-	for _, ip := range sp.Sources {
-		fmt.Fprintf(&b, "        %s  %s;\n", ip, sp.Upstream)
+	b.WriteString("# HAProxy (mode tcp: TLS is passed through, not terminated)\n")
+	for _, e := range p.Entries {
+		be, own := p.defaultBackend(e)
+		hb := "hedioum_" + strings.ReplaceAll(e.Type, "-", "_")
+		def := hb
+		if !own {
+			def = fmt.Sprintf("other_%d", e.Public)
+		}
+		fmt.Fprintf(&b, "frontend hedioum_%d\n", e.Public)
+		fmt.Fprintf(&b, "    bind :::%d v4v6   # IPv4 + IPv6; use `bind :%d` if this host has no IPv6\n", e.Public, e.Public)
+		b.WriteString("    mode tcp\n")
+		fmt.Fprintf(&b, "    timeout client %s\n", proxyTimeout)
+		b.WriteString("    tcp-request inspect-delay 5s\n")
+		b.WriteString("    tcp-request content accept if { req_ssl_hello_type 1 }\n")
+		if len(p.Sources) > 0 {
+			fmt.Fprintf(&b, "    use_backend %s if { src %s }\n", hb, strings.Join(p.Sources, " "))
+		} else {
+			fmt.Fprintf(&b, "    use_backend %s if { req_ssl_sni -i %s }\n", hb, p.SNI)
+		}
+		fmt.Fprintf(&b, "    default_backend %s\n\n", def)
+		send := ""
+		if p.ProxyProtocol {
+			send = " send-proxy"
+		}
+		writeHAProxyBackend(&b, hb, e.Upstream, send)
+		if !own {
+			writeHAProxyBackend(&b, def, be, "")
+		}
 	}
-	fmt.Fprintf(&b, "        default  $by_sni;\n")
-	fmt.Fprintf(&b, "    }\n\n")
-	fmt.Fprintf(&b, "#    then change `proxy_pass $by_sni;` of the :%d server to `proxy_pass $tunnel_or_sni;`.\n", publicPort)
-	if sp.ProxyProtocol {
-		fmt.Fprintf(&b, "#    The tunnel listener requires the PROXY protocol, so that server needs `proxy_protocol on;`.\n\n")
-	} else {
-		fmt.Fprintf(&b, "#    The tunnel listener does NOT use the PROXY protocol, so that server must NOT have\n")
-		fmt.Fprintf(&b, "#    `proxy_protocol on;` (or enable --proxy-protocol on the tunnel listener).\n\n")
-	}
-	fmt.Fprintf(&b, "# 2) Or, with no stream block yet, a complete minimal one (replace 127.0.0.1:8444 with where\n")
-	fmt.Fprintf(&b, "#    :%d traffic went before):\n\n", publicPort)
-	fmt.Fprintf(&b, "stream {\n")
-	fmt.Fprintf(&b, "    map $ssl_preread_server_name $by_sni {\n")
-	fmt.Fprintf(&b, "        default  127.0.0.1:8444;\n")
-	fmt.Fprintf(&b, "    }\n")
-	fmt.Fprintf(&b, "    map $remote_addr $tunnel_or_sni {\n")
-	for _, ip := range sp.Sources {
-		fmt.Fprintf(&b, "        %s  %s;\n", ip, sp.Upstream)
-	}
-	fmt.Fprintf(&b, "        default  $by_sni;\n")
-	fmt.Fprintf(&b, "    }\n")
-	fmt.Fprintf(&b, "    server {\n")
-	fmt.Fprintf(&b, "        listen %d;\n", publicPort)
-	fmt.Fprintf(&b, "        ssl_preread on;\n")
-	fmt.Fprintf(&b, "        proxy_pass $tunnel_or_sni;\n")
-	if sp.ProxyProtocol {
-		fmt.Fprintf(&b, "        proxy_protocol on;\n")
-	}
-	fmt.Fprintf(&b, "    }\n}\n\n")
-	fmt.Fprintf(&b, "# Note: the source address is the TCP peer nginx sees, so this only works when clients reach\n")
-	fmt.Fprintf(&b, "# nginx directly (not through a CDN or another proxy). If a listed IP changes, update the map.\n")
-	fmt.Fprintf(&b, "# Then: nginx -t && systemctl reload nginx\n")
 	return b.String()
+}
+
+func writeHAProxyBackend(b *strings.Builder, name, addr, send string) {
+	fmt.Fprintf(b, "backend %s\n", name)
+	b.WriteString("    mode tcp\n")
+	b.WriteString("    timeout connect 5s\n")
+	fmt.Fprintf(b, "    timeout server %s\n", proxyTimeout)
+	fmt.Fprintf(b, "    server s1 %s%s\n\n", addr, send)
+}
+
+// printFrontProxy prints the proxy configuration (kind nginx, haproxy or both) and the
+// notes for the hub and for Let's Encrypt.
+func printFrontProxy(w io.Writer, cfg *config.AppConfig, kind string, backends map[int]string, sources []string) error {
+	if err := validateSharing(cfg); err != nil {
+		return err
+	}
+	entries := frontEntries(cfg)
+	if len(entries) == 0 {
+		return fmt.Errorf("no listener is behind a front proxy (edit-foreign --front-proxy TYPE, or the menu)")
+	}
+	for _, warn := range sharingWarnings(cfg) {
+		fmt.Fprintf(w, "# WARNING: %s\n", warn)
+	}
+	p := frontPlan{SNI: foreignSNI(cfg), ProxyProtocol: cfg.ProxyProtocol, Entries: entries, Backends: backends, Sources: sources}
+	fmt.Fprintln(w, "# Front-proxy configuration (printed only; nothing was changed)")
+	if len(backends) == 0 {
+		fmt.Fprintln(w, "# No --backend given: the default route goes to Hedioum too, so a client without the tunnel")
+		fmt.Fprintln(w, "# SNI still gets Hedioum's real TLS and decoy. To share the port, replace that default with")
+		fmt.Fprintln(w, "# your other service, or re-run with --backend HOST:PORT.")
+	}
+	fmt.Fprintln(w)
+	if kind != "haproxy" {
+		fmt.Fprintln(w, nginxConfig(p))
+	}
+	if kind != "nginx" {
+		fmt.Fprintln(w, haproxyConfig(p))
+	}
+	if len(sources) > 0 {
+		fmt.Fprintln(w, "# Routed by source address: only works when the hub reaches the proxy directly (no CDN in")
+		fmt.Fprintln(w, "# between); update the list when a hub address changes. If the tunnel shares its SNI with")
+		fmt.Fprintln(w, "# a real service, Let's Encrypt checks for that name reach the real service, not Hedioum.")
+	}
+	fmt.Fprintf(w, "# Hub: the public ports do not change; the hub must send the SNI %s:\n", p.SNI)
+	fmt.Fprintf(w, "#   hedioum-tunnel edit-node --alias NAME --tls-servername %s\n", p.SNI)
+	fmt.Fprintln(w, "#   (or re-pair with the token from `hedioum-tunnel pairing-token` on this foreign)")
+	if cfg.Domain != "" {
+		on443 := false
+		for _, e := range entries {
+			on443 = on443 || e.Public == 443
+		}
+		fmt.Fprintf(w, "# Let's Encrypt (%s): the tunnel SNI is the domain, so the proxy routes it to Hedioum.\n", cfg.Domain)
+		if !on443 {
+			fmt.Fprintln(w, "# No proxied listener is on port 443, so the TLS-ALPN-01 check cannot reach Hedioum there.")
+		}
+		fmt.Fprintf(w, "# HTTP-01 uses port 80: leave it to Hedioum's HTTP decoy (now %d), or forward\n", cfg.HTTPDecoyPort)
+		fmt.Fprintln(w, "# /.well-known/acme-challenge/ from the web server that owns port 80 to it.")
+	}
+	return nil
+}
+
+// cmdFrontProxy prints the front-proxy configuration for this foreign.
+func cmdFrontProxy(args []string) {
+	fs := flag.NewFlagSet("front-proxy", flag.ExitOnError)
+	kind := fs.String("kind", "nginx", "front proxy: nginx | haproxy")
+	sourceIPs := fs.String("source-ips", "", "comma separated exact IPs of the Iran hub(s): route them to the tunnel by source address instead of the SNI, so the tunnel can share an SNI with a real service")
+	backend := fs.String("backend", "", "where clients without the tunnel SNI go: HOST:PORT, or PORT=HOST:PORT,... per public port (default: Hedioum itself)")
+	_ = fs.Parse(args)
+	if *kind != "nginx" && *kind != "haproxy" {
+		fail("--kind must be nginx or haproxy")
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg.Role != "foreign" {
+		fail("no foreign config (run this on the foreign server)")
+	}
+	bes, err := parseBackends(cfg, *backend, frontEntries(cfg))
+	if err != nil {
+		fail("--backend: %v", err)
+	}
+	var sources []string
+	if *sourceIPs != "" {
+		if sources, err = parseSourceIPs(*sourceIPs); err != nil || len(sources) == 0 {
+			fail("--source-ips: give exact IP addresses (%v)", err)
+		}
+	}
+	if err := printFrontProxy(os.Stdout, cfg, *kind, bes, sources); err != nil {
+		fail("%v", err)
+	}
 }
 
 // parseSourceIPs validates a comma separated list of exact IP addresses.
@@ -131,85 +300,4 @@ func parseSourceIPs(spec string) ([]string, error) {
 		}
 	}
 	return out, nil
-}
-
-// haproxyFor renders the HAProxy configuration for a spec.
-func haproxyFor(sp frontSpec, publicPort int) string {
-	send := ""
-	if sp.ProxyProtocol {
-		send = " send-proxy"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "# HAProxy: route the tunnel's SNI to the tunnel listener (TCP passthrough, TLS not terminated)\n")
-	fmt.Fprintf(&b, "frontend tls_in\n")
-	fmt.Fprintf(&b, "    bind :%d\n", publicPort)
-	fmt.Fprintf(&b, "    mode tcp\n")
-	fmt.Fprintf(&b, "    tcp-request inspect-delay 5s\n")
-	fmt.Fprintf(&b, "    tcp-request content accept if { req_ssl_hello_type 1 }\n")
-	if len(sp.Sources) > 0 {
-		// Source routing: these addresses go to the tunnel whatever SNI they send, so the
-		// tunnel can share an SNI with a real service.
-		fmt.Fprintf(&b, "    use_backend hedioum if { src %s }\n", strings.Join(sp.Sources, " "))
-	} else {
-		fmt.Fprintf(&b, "    use_backend hedioum if { req_ssl_sni -i %s }\n", sp.SNI)
-	}
-	fmt.Fprintf(&b, "    default_backend web   # your existing backend for everything else\n\n")
-	fmt.Fprintf(&b, "backend hedioum\n")
-	fmt.Fprintf(&b, "    mode tcp\n")
-	fmt.Fprintf(&b, "    server hub %s%s\n", sp.Upstream, send)
-	return b.String()
-}
-
-// cmdFrontProxy prints the front-proxy configuration for the foreign's own listener.
-func cmdFrontProxy(args []string) {
-	fs := flag.NewFlagSet("front-proxy", flag.ExitOnError)
-	kind := fs.String("kind", "nginx", "front proxy: nginx | haproxy")
-	port := fs.Int("public-port", 443, "the public port the front proxy listens on")
-	sources := fs.String("source-ips", "", "comma separated exact IPs of the Iran hub(s): route them to the tunnel by source address instead of the SNI, so the tunnel can share an SNI with a real service")
-	_ = fs.Parse(args)
-
-	if err := validPort(*port); err != nil {
-		fail("--public-port: %v", err)
-	}
-	if *kind != "nginx" && *kind != "haproxy" {
-		fail("--kind must be nginx or haproxy")
-	}
-	cfg, err := config.LoadConfig()
-	if err != nil || cfg.Role != "foreign" {
-		fail("no foreign config (run this on the foreign server)")
-	}
-	sp, err := foreignFrontSpec(cfg)
-	if err != nil && !errors.Is(err, errNoSNIListener) {
-		fail("%v", err)
-	}
-	fw := foreignDedicatedForwards(cfg)
-
-	if *sources != "" {
-		ips, perr := parseSourceIPs(*sources)
-		if perr != nil {
-			fail("--source-ips: %v", perr)
-		}
-		if len(ips) == 0 {
-			fail("--source-ips: no addresses given")
-		}
-		sp.Sources = ips
-	}
-
-	color.HiCyan("# Front-proxy configuration (printed only; nothing was changed)\n")
-	if err == nil {
-		if *kind == "haproxy" {
-			fmt.Println(haproxyFor(sp, *port))
-		} else {
-			fmt.Println(nginxFor(sp, *port))
-		}
-		printHubHintForForeign(cfg, sp, *port)
-	}
-	if len(fw) > 0 {
-		if *kind == "haproxy" {
-			fmt.Println(haproxyDedicated(fw, cfg.ProxyProtocol))
-		} else {
-			fmt.Println(nginxDedicated(fw, cfg.ProxyProtocol))
-		}
-		printDedicatedHubHint(fw)
-	}
 }

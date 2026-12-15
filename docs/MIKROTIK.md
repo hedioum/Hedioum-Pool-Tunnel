@@ -177,7 +177,14 @@ INFO pipe established node=FR mimic=tls target=<foreign-ip>:443
 
 - **SOCKS5:** point clients at **`172.20.0.2:40001`** (the address you set with
   `--socks-bind`). Any SOCKS5-aware app, or an Xray/sing-box outbound, can use it. DNS is
-  resolved remotely (no leak).
+  resolved remotely (no leak). SOCKS5 UDP works too: the UDP relay binds the same address
+  the client connected to. A non-loopback SOCKS bind serves clients from private, CGNAT
+  and link-local ranges and the hub's own addresses only (never the open internet). To
+  serve other networks (a LAN with global IPv6 addresses, a panel on another server
+  behind a firewall allow-list) add them with
+  `hedioum-tunnel edit-node --alias FR --socks-allow 2001:db8:5::/64,203.0.113.7/32`
+  (`socks_allow` in the config; `0.0.0.0/0,::/0` serves everyone, which is an open
+  proxy unless a firewall restricts the port).
 - **Whole-LAN routing:** turn on **gateway mode** and mark+route the LAN to the container — no extra proxy needed. See section 9.
 - **TUN + DNS (optional):** the container also exposes `hedioum0` (10.200.0.1/24) and a
   `:53` forwarder **inside** the container. These are most useful when a transparent-proxy

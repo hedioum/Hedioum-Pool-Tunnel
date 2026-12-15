@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -9,19 +10,14 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/persona"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 )
 
 // conventionalPorts is the default port per mimic type when a config does not
 // already pin one.
-func conventionalPorts() map[string]int {
-	return map[string]int{
-		"ssh": 22, "tls": 443, "smtp": 587, "imap": 143, "smtps": 465, "imaps": 993,
-		"directadmin": 2222, "https-alt": 8443, "docker": 5000, "grafana": 3000, "prometheus": 9090,
-		"cpanel": 2083, "whm": 2087, "webmail": 2096, "postgres": 5432, "mysql": 3306,
-	}
-}
+func conventionalPorts() map[string]int { return mimic.DefaultPorts() }
 
 // currentForeignPorts returns the port per mimic type, using the foreign config's
 // existing listeners where present and the conventional default otherwise.
@@ -160,6 +156,9 @@ func resolveTokenEdit(current, explicit string, rotate bool) (string, string, er
 // preserved unless --token or --rotate-token is given.
 func cmdEditForeign(args []string) {
 	cfg, err := config.LoadConfig()
+	if err != nil && !errors.Is(err, config.ErrNoConfig) {
+		fail("%v", err)
+	}
 	if err != nil || cfg.Role != "foreign" {
 		fail("no foreign config to edit (run setup-foreign first)")
 	}
@@ -184,18 +183,19 @@ func cmdEditForeign(args []string) {
 	domain := fs.String("domain", cfg.Domain, "real domain for a Let's Encrypt cert ('' = self-signed)")
 	acmeEmail := fs.String("acme-email", cfg.ACMEEmail, "Let's Encrypt account email")
 	decoyStyle := fs.String("decoy-style", cfg.DecoyStyle, "camouflage persona: apache|directadmin")
+	legacyHubs := fs.String("legacy-hubs", cfg.LegacyHubs, "grace for hubs of v0.11 and older: auto (until 7 days after the last one) | on | off")
 	egressMode := fs.String("egress-mode", cfg.EgressIPMode, "egress family: ipv4|ipv6|dual")
 	bindIP := fs.String("egress-bind-ip", cfg.EgressBindIP, "egress source IP")
 	httpDecoyPort := fs.Int("http-decoy-port", cfg.HTTPDecoyPort, "plaintext web decoy port (0 disables)")
 	token := fs.String("token", "", "set a specific new auth token (default: keep current)")
 	rotateToken := fs.Bool("rotate-token", false, "generate a fresh auth token")
-	portsSpec := fs.String("ports", "", "set listener ports as TYPE=PORT,... (any mimic type)")
-	bind := fs.String("bind", cfg.ListenBind, "address the listeners bind to (127.0.0.1 behind a front proxy; '' = all interfaces)")
-	proxyProto := fs.Bool("proxy-protocol", cfg.ProxyProtocol, "require a PROXY protocol header from a front proxy (nginx proxy_protocol on / HAProxy send-proxy)")
-	fpAuto := fs.String("front-proxy-auto", "", "put these mimic types behind the front proxy in one step (comma list, or 'all'): each keeps its public port and listens locally on public+offset on 127.0.0.1")
-	fpOffset := fs.Int("front-proxy-offset", defaultFrontProxyOffset, "with --front-proxy-auto: local port = public port + this (8443 -> 48443)")
-	fpOff := fs.String("front-proxy-off", "", "take these mimic types out from behind the front proxy (comma list): they go back to their public port")
-	advertise := fs.String("advertise-ports", formatTypePorts(cfg.AdvertisePorts), "public ports a hub should dial as TYPE=PORT,... when a front proxy forwards them to the listeners")
+	portsSpec := fs.String("ports", "", "set mimic public ports as TYPE=PORT,... (any mimic type)")
+	fpOn := fs.String("front-proxy", "", "put these implicit-TLS mimics behind a front proxy (comma list, or 'all'): each keeps its public port and listens on 127.0.0.1:(20000 + port%10000)")
+	fpOff := fs.String("front-proxy-off", "", "take these mimics out from behind the front proxy (comma list, or 'all')")
+	fpLocal := fs.String("front-proxy-local", "", "choose the local port of front-proxied mimics yourself: TYPE=PORT,...")
+	bind := fs.String("bind", cfg.ListenBind, "address the front-proxied listeners bind to ('' = 127.0.0.1)")
+	proxyProto := fs.Bool("proxy-protocol", cfg.ProxyProtocol, "front-proxied listeners require a PROXY protocol header (nginx proxy_protocol on / HAProxy send-proxy); loopback bind only")
+	passthrough := fs.String("sni-passthrough", formatPassthrough(cfg.SNIPassthrough), "native port sharing without nginx: [TYPE:]SNI=HOST:PORT,... (TYPE defaults to tls; SNI * = any non-tunnel SNI; '' = off)")
 	_ = fs.Parse(args)
 	setFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -209,6 +209,11 @@ func cmdEditForeign(args []string) {
 	case "ipv4", "ipv6", "dual":
 	default:
 		fail("--egress-mode must be ipv4, ipv6, or dual")
+	}
+	switch *legacyHubs {
+	case "", "auto", "on", "off":
+	default:
+		fail("--legacy-hubs must be auto, on or off")
 	}
 	if *bindIP != "" {
 		if err := validIP(*bindIP); err != nil {
@@ -280,6 +285,7 @@ func cmdEditForeign(args []string) {
 	cfg.Domain = *domain
 	cfg.ACMEEmail = *acmeEmail
 	cfg.DecoyStyle = *decoyStyle
+	cfg.LegacyHubs = *legacyHubs
 	cfg.EgressIPMode = *egressMode
 	cfg.EgressBindIP = *bindIP
 	hd, herr := normalizeHTTPDecoyPort(*httpDecoyPort)
@@ -289,39 +295,28 @@ func cmdEditForeign(args []string) {
 	cfg.HTTPDecoyPort = hd
 	cfg.AuthToken = newToken
 
-	advMap, aerr := parseTypePortList(*advertise)
-	if aerr != nil {
-		fail("--advertise-ports: %v", aerr)
-	}
-	warns, perr := applyForeignFrontProxy(cfg, foreignProxyOpts{Bind: bind, ProxyProtocol: proxyProto, Advertise: advMap, AdvertiseSet: true})
-	if perr != nil {
-		fail("%v", perr)
-	}
-	for _, w := range warns {
-		color.Yellow("[!] %s", w)
-	}
-	if *fpOff != "" {
-		if err := removeFrontProxy(cfg, strings.Split(*fpOff, ",")); err != nil {
-			fail("--front-proxy-off: %v", err)
-		}
-	}
-	if *fpAuto != "" {
-		autoWarns, err := autoFrontProxy(cfg, strings.Split(*fpAuto, ","), *fpOffset, *proxyProto)
-		if err != nil {
-			fail("--front-proxy-auto: %v", err)
-		}
-		for _, w := range autoWarns {
-			color.Yellow("[!] %s", w)
-		}
+	if err := applySharingFlags(cfg, sharingFlags{
+		On: *fpOn, Off: *fpOff, Local: *fpLocal,
+		Bind: *bind, BindSet: setFlags["bind"],
+		ProxyProtocol: *proxyProto, ProxyProtocolSet: setFlags["proxy-protocol"],
+		Passthrough: *passthrough,
+	}); err != nil {
+		fail("%v", err)
 	}
 
 	if err := config.SaveConfig(cfg); err != nil {
 		fail("failed to save config: %v", err)
 	}
 	color.Green("[✓] Foreign config updated (mimics: %s, domain: %q, style: %s).", strings.Join(types, ","), *domain, *decoyStyle)
-	color.Cyan("    Auth token: %s (%s)", cfg.AuthToken, tokenNote)
-	if tokenNote != "unchanged" {
-		color.Yellow("    [!] The token changed — update every Iran hub node that dials this server.")
+	if tokenNote == "unchanged" {
+		color.Cyan("    Auth token: %s (unchanged)", maskToken(cfg.AuthToken))
+	} else {
+		color.Cyan("    Auth token: %s (%s)", cfg.AuthToken, tokenNote)
+		color.Yellow("    [!] The token changed — update every Iran hub node that dials this server")
+		color.Yellow("        (print the new pairing token with: hedioum-tunnel pairing-token).")
+	}
+	if len(cfg.FrontProxy) > 0 {
+		color.Cyan("    [i] A front proxy is in use: if the SNI or a port changed, print its config again (hedioum-tunnel front-proxy).")
 	}
 	restartDaemon()
 }
@@ -365,6 +360,7 @@ func cmdEditNode(args []string) {
 	nodePorts := fs.String("ports", "", "set endpoint ports as TYPE=PORT,... (any mimic type, e.g. https-alt=443)")
 	socksPort := fs.Int("socks-port", node.LocalSocksPort, "local SOCKS5 bind port")
 	socksBind := fs.String("socks-bind", node.SocksBind, "SOCKS5 bind address (container veth IP / 0.0.0.0 for LAN clients; trusted networks only)")
+	socksAllow := fs.String("socks-allow", strings.Join(node.SocksAllow, ","), "extra client networks served on a non-loopback SOCKS bind, comma-separated CIDRs (\"\" clears; 0.0.0.0/0,::/0 = everyone)")
 	minC := fs.Int("min", node.MinConnections, "min warm-up connections")
 	maxC := fs.Int("max", node.MaxConnections, "max connections")
 	bw := fs.Int("bw", node.BandwidthLimitMbps, "per-connection Mbps cap")
@@ -448,24 +444,31 @@ func cmdEditNode(args []string) {
 		fail("--token: %v", err)
 	}
 
-	cfg.UpdateForeignNode(config.ForeignNode{
-		Alias:               alias,
-		LocalSocksPort:      *socksPort,
-		SocksBind:           *socksBind,
-		AuthToken:           newToken,
-		Endpoints:           buildEndpoints(*targetIP, types, portMap, *tlsServerName),
-		TunEnabled:          tunEnabled,
-		TunName:             tName,
-		TunAddr:             tAddr,
-		DNSEnabled:          *dns,
-		GatewayEnabled:      *gateway,
-		GatewayIface:        *gatewayIface,
-		GatewayLAN:          gatewayLANs,
-		MinConnections:      *minC,
-		MaxConnections:      *maxC,
-		BandwidthLimitMbps:  *bw,
-		BandwidthJitterMbps: *jitter,
-	})
+	allowList, err := parseCIDRList(*socksAllow)
+	if err != nil {
+		fail("--socks-allow: %v", err)
+	}
+
+	// Start from the node as it is, so settings without a flag here survive.
+	edited := *node
+	edited.TargetIP, edited.TargetPort = "", 0 // legacy fields; Endpoints rule
+	edited.LocalSocksPort = *socksPort
+	edited.SocksBind = *socksBind
+	edited.SocksAllow = allowList
+	edited.AuthToken = newToken
+	edited.Endpoints = buildEndpoints(*targetIP, types, portMap, *tlsServerName)
+	edited.TunEnabled = tunEnabled
+	edited.TunName = tName
+	edited.TunAddr = tAddr
+	edited.DNSEnabled = *dns
+	edited.GatewayEnabled = *gateway
+	edited.GatewayIface = *gatewayIface
+	edited.GatewayLAN = gatewayLANs
+	edited.MinConnections = *minC
+	edited.MaxConnections = *maxC
+	edited.BandwidthLimitMbps = *bw
+	edited.BandwidthJitterMbps = *jitter
+	cfg.UpdateForeignNode(edited)
 	if err := config.SaveConfig(cfg); err != nil {
 		fail("failed to save config: %v", err)
 	}
@@ -499,4 +502,84 @@ func normalizeHTTPDecoyPort(hd int) (int, error) {
 		return 0, err
 	}
 	return hd, nil
+}
+
+// sharingFlags are edit-foreign's port-sharing flags.
+type sharingFlags struct {
+	On, Off, Local   string
+	Bind             string
+	BindSet          bool
+	ProxyProtocol    bool
+	ProxyProtocolSet bool
+	Passthrough      string
+}
+
+// applySharingFlags applies the port-sharing flags to an edited config and checks the
+// final state once (so `--front-proxy tls --proxy-protocol` works on a fresh config).
+// Entries for mimics the edit removed are dropped with a note.
+func applySharingFlags(cfg *config.AppConfig, f sharingFlags) error {
+	if f.BindSet {
+		cfg.ListenBind = f.Bind
+	}
+	if f.ProxyProtocolSet {
+		cfg.ProxyProtocol = f.ProxyProtocol
+	}
+	if err := validBind(cfg.ListenBind); err != nil {
+		return fmt.Errorf("--bind: %v", err)
+	}
+	if f.Off != "" {
+		if err := removeFrontProxy(cfg, strings.Split(f.Off, ",")); err != nil {
+			return fmt.Errorf("--front-proxy-off: %v", err)
+		}
+		if f.BindSet {
+			cfg.ListenBind = f.Bind
+		}
+		if f.ProxyProtocolSet {
+			cfg.ProxyProtocol = f.ProxyProtocol
+		}
+	}
+	if f.Local != "" {
+		ports, err := parseTypePortList(f.Local)
+		if err != nil {
+			return fmt.Errorf("--front-proxy-local: %v", err)
+		}
+		if err := setFrontProxyLocal(cfg, ports); err != nil {
+			return fmt.Errorf("--front-proxy-local: %v", err)
+		}
+	}
+	if f.On != "" {
+		if err := addFrontProxy(cfg, strings.Split(f.On, ",")); err != nil {
+			return fmt.Errorf("--front-proxy: %v", err)
+		}
+	}
+	pt, err := parsePassthrough(f.Passthrough)
+	if err != nil {
+		return fmt.Errorf("--sni-passthrough: %v", err)
+	}
+	cfg.SNIPassthrough = pt
+	for _, n := range pruneSharing(cfg) {
+		color.Yellow("[!] %s", n)
+	}
+	if err := validateSharing(cfg); err != nil {
+		return err
+	}
+	for _, w := range sharingWarnings(cfg) {
+		color.Yellow("[!] %s", w)
+	}
+	return nil
+}
+
+// parseCIDRList parses a comma-separated CIDR list ("" = none).
+func parseCIDRList(v string) ([]string, error) {
+	var out []string
+	for _, c := range strings.Split(v, ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(c); err != nil {
+			return nil, fmt.Errorf("invalid network %q (want a CIDR such as 203.0.113.0/24)", c)
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }

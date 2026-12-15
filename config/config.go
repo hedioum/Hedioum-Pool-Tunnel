@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // AppConfig represents the root structure of the application configuration
@@ -41,6 +42,11 @@ type AppConfig struct {
 	// DirectAdmin hosting box — "webserver is functioning normally" on the web ports
 	// and the DirectAdmin panel on :2222).
 	DecoyStyle string `json:"decoy_style,omitempty"`
+	// LegacyHubs decides whether silent peers get a grace period for hubs of
+	// v0.11 and older, which a current hub does not need: "auto" (default; kept
+	// for 7 days after the last such hub authenticated), "on" or "off". Without
+	// the grace a banner-only probe gets sshd's or Dovecot's answer at once.
+	LegacyHubs string `json:"legacy_hubs,omitempty"`
 	// Persona is the coherent server identity the foreign wears — "cpanel",
 	// "directadmin", or "devops" — which determines the mimic set (SSH + 9). Empty
 	// means a custom mimic set was chosen explicitly (via --mimics) rather than a
@@ -49,37 +55,46 @@ type AppConfig struct {
 	// Mimics lists the camouflage listeners the foreign runs (SSH, TLS, ...). If
 	// empty, a single SSH listener is synthesized from ForeignListenPort/DecoyPort.
 	Mimics []MimicListener `json:"mimics,omitempty"`
-	// ListenBind is the address the mimic listeners bind to ("" = all interfaces). Use
-	// "127.0.0.1" when a front proxy (nginx stream, HAProxy) owns the public port and
-	// forwards the tunnel's SNI to the listener.
+	// FrontProxy puts mimic listeners behind a TCP front proxy (nginx stream, HAProxy)
+	// that owns their public port and routes by TLS SNI. It maps a mimic type to the
+	// LOCAL port its listener binds on ListenBind; the mimic's Port stays the public
+	// port the hub dials (and the proxy listens on). Empty = no front proxy.
+	FrontProxy map[string]int `json:"front_proxy,omitempty"`
+	// ListenBind is the address the front-proxied listeners bind to ("" = 127.0.0.1).
+	// It does not affect listeners that are not behind the proxy.
 	ListenBind string `json:"listen_bind,omitempty"`
-	// ProxyProtocol makes the TLS-family mimic listeners require a PROXY protocol header
-	// (v1 or v2), as sent by a front proxy with `proxy_protocol on` (nginx) / `send-proxy`
-	// (HAProxy). Connections without one are dropped, so use it with a loopback ListenBind.
+	// ProxyProtocol makes the front-proxied listeners require a PROXY protocol header
+	// (v1 or v2), as sent by nginx `proxy_protocol on;` / HAProxy `send-proxy`. Only
+	// allowed with a loopback ListenBind.
 	ProxyProtocol bool `json:"proxy_protocol,omitempty"`
-	// AdvertisePorts maps a mimic type to the public port a hub should dial when it
-	// differs from the port the listener binds (a front proxy listens on 443 and forwards
-	// to the listener). Used for the pairing token and the hub commands.
-	AdvertisePorts map[string]int `json:"advertise_ports,omitempty"`
+	// SNIPassthrough is the native alternative to a front proxy: the listener of a
+	// mimic type keeps its public port, reads the TLS ClientHello SNI and forwards
+	// connections whose SNI is listed, raw and unmodified, to a local backend (a panel,
+	// xray, a website). Keyed by mimic type, then by lower-case SNI ("*" = any SNI
+	// other than the tunnel's) to "host:port". The tunnel SNI, the ACME domain and
+	// hellos without SNI always stay with Hedioum. Empty = off.
+	SNIPassthrough map[string]map[string]string `json:"sni_passthrough,omitempty"`
 
 	// Iran Node specific properties
 	ForeignNodes []ForeignNode `json:"foreign_nodes,omitempty"`
 }
 
-// FrontProxied reports whether the listener of a mimic type sits behind the front proxy:
-// bound to ListenBind and, when ProxyProtocol is set, requiring the PROXY header. When
-// AdvertisePorts names types, only those are behind the proxy and every other listener
-// stays public as usual; when it names none, the older rule applies and every non-SSH
-// listener follows ListenBind / ProxyProtocol. SSH has no SNI, so it is never proxied.
-func (c *AppConfig) FrontProxied(ty string) bool {
+// FrontProxyLocal returns the local port of a front-proxied listener type. SSH has no
+// SNI, so it is never behind the proxy.
+func (c *AppConfig) FrontProxyLocal(ty string) (int, bool) {
 	if ty == "ssh" {
-		return false
+		return 0, false
 	}
-	if len(c.AdvertisePorts) > 0 {
-		_, ok := c.AdvertisePorts[ty]
-		return ok
+	p, ok := c.FrontProxy[ty]
+	return p, ok && p > 0
+}
+
+// FrontProxyBind is the address front-proxied listeners bind to.
+func (c *AppConfig) FrontProxyBind() string {
+	if c.ListenBind == "" {
+		return "127.0.0.1"
 	}
-	return c.ListenBind != "" || c.ProxyProtocol
+	return c.ListenBind
 }
 
 // MimicListener is one camouflage listener on the foreign node.
@@ -111,6 +126,13 @@ type ForeignNode struct {
 	// and clients on the LAN/router must reach the SOCKS port — only ever on a
 	// trusted network, since a non-loopback bind exposes an open proxy.
 	SocksBind string `json:"socks_bind,omitempty"`
+	// SocksAllow lists extra client networks (CIDRs) served on a non-loopback
+	// SOCKS bind, beyond the private, loopback, link-local and CGNAT ranges and the
+	// host's own addresses that are always served: a LAN with global IPv6
+	// addresses, or a panel on another server reaching the hub through a
+	// firewall allow-list. "0.0.0.0/0" and "::/0" serve everyone (an open proxy:
+	// only behind a firewall).
+	SocksAllow []string `json:"socks_allow,omitempty"`
 	// TUN mode (optional, per node — mirrors the per-node SOCKS port). When enabled,
 	// this node also exposes an OS-level virtual interface whose traffic is tunnelled
 	// to THIS node's foreign exit. Each node gets its own interface name and /24 so
@@ -163,18 +185,33 @@ func getConfigPath() string {
 	return fileName
 }
 
-// LoadConfig reads the configuration state from the persistent storage layer
-func LoadConfig() (*AppConfig, error) {
-	configPath := getConfigPath()
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		return nil, errors.New("configuration file does not exist")
-	}
+// configPath is the config file location; a variable so tests can redirect it.
+var configPath = getConfigPath
 
-	data, err := os.ReadFile(configPath)
+// ErrNoConfig means no configuration file exists yet (a fresh install). Any
+// other LoadConfig error means a file exists but cannot be used, and callers
+// must not overwrite it with a new configuration.
+var ErrNoConfig = errors.New("configuration file does not exist")
+
+// Path returns the configuration file path.
+func Path() string { return configPath() }
+
+// LoadConfig reads the configuration state from the persistent storage layer.
+// It returns ErrNoConfig when the file does not exist.
+func LoadConfig() (*AppConfig, error) {
+	path := configPath()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNoConfig
+	}
 	if err != nil {
 		return nil, err
 	}
-	return parseConfig(data)
+	cfg, err := parseConfig(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not a valid configuration (the previous version is kept as %s.bak): %w", path, path, err)
+	}
+	return cfg, nil
 }
 
 // parseConfig unmarshals config JSON and applies backward-compatible defaults.
@@ -245,8 +282,16 @@ func parseConfig(data []byte) (*AppConfig, error) {
 }
 
 // SaveConfig persists the current application configuration state atomically to disk
+//
+// The write is atomic: the new file is written to a temp file in the same
+// directory, synced and renamed over the old one, so a crash or a full disk
+// never leaves a truncated config. The previous config is kept as <path>.bak
+// (an unreadable one as <path>.corrupt-<time>, leaving .bak alone).
 func SaveConfig(cfg *AppConfig) error {
-	configPath := getConfigPath()
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("not saved: %w", err)
+	}
+	path := configPath()
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -254,12 +299,56 @@ func SaveConfig(cfg *AppConfig) error {
 	}
 
 	// Ensure the parent directory exists if using localized paths
-	dir := filepath.Dir(configPath)
+	dir := filepath.Dir(path)
 	if dir != "." {
 		_ = os.MkdirAll(dir, 0755)
 	}
 
-	return os.WriteFile(configPath, data, 0600)
+	if old, err := os.ReadFile(path); err == nil && len(old) > 0 {
+		backup := path + ".bak"
+		if _, perr := parseConfig(old); perr != nil {
+			// An unreadable config (replaced only on purpose, e.g. setup-foreign
+			// --force) gets its own dated copy, so the last good .bak survives.
+			backup = path + ".corrupt-" + time.Now().UTC().Format("20060102T150405Z")
+		}
+		if err := writeAtomic(backup, old, 0600); err != nil {
+			return fmt.Errorf("back up %s: %w", path, err)
+		}
+	}
+	return writeAtomic(path, data, 0600)
+}
+
+// writeAtomic writes data to path through a synced temp file and a rename.
+func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// Persist the rename itself.
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
 }
 
 // UpdateForeignNode rewrites an existing node configuration or appends it if missing

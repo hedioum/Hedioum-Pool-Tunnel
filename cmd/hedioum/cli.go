@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/fatih/color"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 )
 
 // runSubcommand dispatches a non-flag first argument to a management command.
@@ -35,6 +36,14 @@ func runSubcommand(name string, args []string) {
 		cmdPairingToken(args)
 	case "install":
 		cmdInstall(args)
+	case "reconcile-unit":
+		// Internal: run by `update` with the new binary so its systemd unit
+		// (sandbox, restart policy) replaces the old one.
+		cfg, err := config.LoadConfig()
+		if err != nil {
+			fail("%v", err)
+		}
+		reconcileUnit(cfg.Role)
 	case "uninstall":
 		cmdUninstall(args)
 	case "update":
@@ -83,16 +92,17 @@ Usage:
   hedioum-tunnel edit-node --alias NAME [flags]  Edit a node in place (only the flags
       you pass change; token kept unless --token/--rotate-token)
   hedioum-tunnel remove-node --alias NAME
-  hedioum-tunnel front-proxy [--kind nginx|haproxy] [--public-port 443] [--source-ips HUB_IP]   (foreign)
-      Print the nginx/HAProxy config that routes the tunnel's SNI to this foreign's listener,
-      so the tunnel can share a port such as 443 with a panel or user configs. Pair it with
-      edit-foreign --advertise-ports TYPE=443 --bind 127.0.0.1 [--proxy-protocol].
-      --source-ips routes the hub by its address so the tunnel can share an SNI with a real service
+  hedioum-tunnel front-proxy [--kind nginx|haproxy] [--backend HOST:PORT] [--source-ips HUB_IP]   (foreign)
+      Print the nginx/HAProxy config that routes the tunnel's SNI to this foreign's
+      front-proxied listeners (edit-foreign --front-proxy TYPE[,TYPE] [--proxy-protocol]),
+      so the tunnel can share a port such as 443 with a panel or a website. Without
+      --backend, other clients go to Hedioum itself. --source-ips routes the hub by its
+      address so the tunnel can share an SNI with a real service. See docs/FRONT_PROXY.md.
   hedioum-tunnel pairing-token [--public-ip IP]
-      (foreign) Print the paste-only pairing token for the hub, honoring --advertise-ports
+      (foreign) Print the paste-only pairing token for the hub
   hedioum-tunnel speedtest [--node NAME] [--mimic ssh|tls] [--seconds N] [--dir down|up|both]
   hedioum-tunnel probe     [--node NAME]    Test each endpoint (mimic) and report reachability
-  hedioum-tunnel check-ip                   Report the egress IP's reputation (clean vs flagged)
+  hedioum-tunnel check-ip [--node NAME]    Report the egress IP's reputation (on a hub: through the node's tunnel)
 
 Flags for the default mode:
   --reset            Wipe the config and re-run the setup wizard
@@ -135,10 +145,11 @@ func validTarget(s string) error {
 	return validPort(port)
 }
 
-// validToken requires a non-trivial hex string (the tokens we generate are 32 hex).
+// validToken requires at least 32 hex characters (128 bits, what we generate
+// and what pairing tokens carry): the token is the only key material.
 func validToken(s string) error {
-	if len(s) < 8 {
-		return fmt.Errorf("token too short (need >= 8 chars)")
+	if len(s) < 32 {
+		return fmt.Errorf("token too short (need at least 32 hex characters; generate one with: openssl rand -hex 16)")
 	}
 	for _, c := range s {
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {

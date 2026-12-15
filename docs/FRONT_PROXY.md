@@ -1,136 +1,203 @@
-# Sharing a port with the tunnel (nginx / HAProxy in front)
+# Sharing a port with the tunnel
 
 The foreign egress listens and the Iran hub dials it, and the best port for that is 443.
-But 443 is usually needed for something else on the same server too: a panel, user
-configs, a website. If Hedioum owns 443, nothing else can.
+But 443 is often wanted for something else on the same server too: a panel, user
+configs, a website. Two ways let them share the port. Both route by the TLS **SNI** and
+never terminate TLS; both are off unless you turn them on, and nothing changes for an
+existing install.
 
-The foreign listener can sit behind a TCP front proxy. The proxy owns 443, reads only the TLS
-**SNI** (it does not terminate TLS) and forwards each connection to the right place. The
-tunnel gets its own SNI; everything else keeps going where it went before.
+| | native pass-through | front proxy (nginx / HAProxy) |
+| --- | --- | --- |
+| who owns 443 | Hedioum | nginx or HAProxy |
+| extra software | none | nginx `stream` + `ssl_preread`, or HAProxy |
+| set up with | `edit-foreign --sni-passthrough` | `edit-foreign --front-proxy`, then `front-proxy` prints the config |
+
+What a client sees stays the same as without sharing: a client with the tunnel SNI and
+the token gets the tunnel; a client with the tunnel SNI (or no SNI) but no token gets
+Hedioum's real TLS certificate and decoy page. Only the names you route elsewhere reach
+your other service.
+
+Only implicit-TLS mimics can share a port (`tls`, `https-alt`, `smtps`, `imaps`,
+`docker`, `grafana`, `prometheus`, `cpanel`, `whm`, `webmail`, `directadmin`). SSH and the
+STARTTLS mimics (`smtp`, `imap`, `postgres`, `mysql`) start in plaintext, so there is no
+SNI to route on; they keep their own ports.
+
+The tunnel SNI is the foreign's `--tls-servername` (or the `--domain` when no SNI is
+set). It must not be a name your other service uses. With a Let's Encrypt domain the
+tunnel SNI must be that domain (see [Let's Encrypt](#lets-encrypt)).
+
+## Native pass-through (no nginx)
+
+Hedioum keeps the public port, reads the ClientHello and forwards connections whose SNI
+you list, raw and unmodified, to a local backend that does its own TLS:
 
 ```
-dialer ──443, SNI=cdn.example.com──▶ nginx/HAProxy ──▶ 127.0.0.1:8443  (tunnel listener)
-users  ──443, any other SNI───────▶ nginx/HAProxy ──▶ your panel / xray / website
+hedioum-tunnel edit-foreign --sni-passthrough 'panel.example.com=127.0.0.1:2053'
+hedioum-tunnel edit-foreign --sni-passthrough 'panel.example.com=127.0.0.1:2053,*=127.0.0.1:8080'
+hedioum-tunnel edit-foreign --sni-passthrough 'https-alt:panel.example.com=127.0.0.1:2053'
+hedioum-tunnel edit-foreign --sni-passthrough ''        # off
 ```
 
-Rules of thumb:
+- Each entry is `[TYPE:]SNI=HOST:PORT`; TYPE is the mimic whose port is shared (default
+  `tls`). `*` means any SNI other than the tunnel's.
+- The tunnel SNI, the `--domain`, ClientHellos without SNI and anything that is not TLS
+  always stay with Hedioum. A listed SNI whose backend is down is served by Hedioum too.
+- The backend sees `127.0.0.1` as the client address (no PROXY header is sent).
+- Check every hub's SNI first (`edit-node --tls-servername`, or the token from
+  `pairing-token`): a hub that sends a name other than the foreign's tunnel SNI is sent
+  to the backend under `*` (or a listed name), and only that mimic stops working. The
+  same holds after you change the tunnel SNI later.
+- The tunnel's own traffic is not changed in any way; only connections with a listed SNI
+  take the other path.
 
-- The proxy must **pass TCP through** (nginx `stream` + `ssl_preread`, HAProxy `mode tcp`).
-  The tunnel does its own TLS and authentication; terminating TLS in the proxy breaks it.
-- The tunnel's SNI must not be a name your other services use, otherwise the proxy cannot
-  tell them apart. Any name works (it needs no DNS record and no certificate).
-- One SNI maps to one listener, so behind a proxy a server fronts one mimic type per
-  public port. SSH cannot be routed by SNI, so the SSH mimic is left alone: `--bind` and
-  `--proxy-protocol` never apply to it, and it keeps listening on its own public port (the
-  usual 22) while the other mimics sit behind the proxy.
+## Front proxy (nginx / HAProxy)
 
-Four settings on the foreign:
+nginx or HAProxy owns the public port. The chosen Hedioum listeners move to a local port
+on 127.0.0.1; their public port does not change, so the hub keeps dialling the same port
+and the pairing token stays the same. The local port is `20000 + port % 10000`
+(443 -> 20443, 8443 -> 28443, 2083 -> 22083): below Linux's default ephemeral port range
+(32768-60999), where an outgoing connection could hold it when Hedioum restarts (you are
+warned if your kernel's range covers it). Choose it yourself with
+`--front-proxy-local TYPE=PORT` if it is taken.
 
-| setting | what it does |
+```
+hedioum-tunnel edit-foreign --tls-servername cdn.example.com --front-proxy tls
+hedioum-tunnel front-proxy --kind nginx                            # or --kind haproxy
+hedioum-tunnel front-proxy --kind nginx --backend 127.0.0.1:10001  # your other service
+```
+
+| flag (edit-foreign) | what it does |
 | --- | --- |
-| listen port | where the tunnel listener binds (a free local port, e.g. 8443) |
-| advertise port | the port the hub is told to dial (the proxy's public port, 443) |
-| bind `127.0.0.1` | keeps the listener off the public interface; the host firewall opens nothing for it |
-| PROXY protocol | the listener requires a PROXY header (v1/v2) from a proxy that sends one (nginx `proxy_protocol on;`, HAProxy `send-proxy`); connections without one are dropped |
+| `--front-proxy TYPE[,TYPE]` or `all` | puts these mimics behind the proxy |
+| `--front-proxy-off TYPE[,TYPE]` or `all` | takes them out again (back on their public port) |
+| `--front-proxy-local TYPE=PORT` | sets the local port yourself |
+| `--proxy-protocol` | the listeners require a PROXY header from the proxy (only adds the client address to Hedioum's log) |
+| `--bind IP` | the local address the listeners bind to (default 127.0.0.1) |
 
-These are remembered; a later edit keeps them unless you change them. `front-proxy`
-prints the proxy configuration (it only prints, it never edits your files); the
-interactive menu asks the same questions.
+`--proxy-protocol` is refused unless the bind address is loopback: on a public address it
+would drop every client that reaches the listener directly. Keep it off unless you want
+the client address in the log; if you turn it on, the proxy must send the header too.
 
-## Foreign (direct mode)
+`front-proxy` only prints; it never edits the proxy's files. **Without `--backend`, the
+printed default route goes to Hedioum as well**, so the port behaves exactly as it did
+when Hedioum owned it. Replace that default with your other service (or pass
+`--backend HOST:PORT`, or `--backend 443=HOST:PORT,8443=HOST:PORT` per port). Do not
+leave a default that points at nothing: every client without the tunnel SNI would then
+get its connection closed without a TLS answer, which is easy to spot.
 
-```
-hedioum-tunnel edit-foreign --tls-servername cdn.example.com \
-    --ports tls=8443 --advertise-ports tls=443 --bind 127.0.0.1 [--proxy-protocol]
-hedioum-tunnel front-proxy --kind nginx          # config for this foreign
-hedioum-tunnel pairing-token                     # new paste-only token (advertised ports)
-```
+The printed configuration listens on IPv4 and IPv6 (`listen 443; listen [::]:443;` for
+nginx, `bind :::443 v4v6` for HAProxy); drop the IPv6 part if the host has no IPv6. Its
+timeouts (10 minutes) keep idle tunnel pipes open.
 
-On the Iran hub point the existing node at the proxy, or add it with the new token:
-
-```
-hedioum-tunnel edit-node --alias NAME --ports tls=443 --tls-servername cdn.example.com
-```
-
-Menu: **Advanced Settings** (foreign menu 7) > **Front proxy**, shown as ON or OFF. It asks for the proxy's public port, the local port the tunnel listens on, the SNI, whether the proxy sends the PROXY protocol, and whether to bind to 127.0.0.1.
-
-## Choosing which mimics go behind the proxy
-
-You do not have to put every mimic behind the proxy. Pick the ones you want; ports are
-assigned for you. Each chosen mimic keeps its public port (what the hub dials) and listens
-on `public + 40000` on 127.0.0.1:
+On the hub nothing changes except that it must send the tunnel SNI:
 
 ```
-hedioum-tunnel edit-foreign --front-proxy-auto tls,https-alt,imap --proxy-protocol
-#   8443 -> 48443,  143 -> 40143,  2020 -> 42020   (--front-proxy-auto all for every non-SSH mimic)
-#   --front-proxy-offset N changes the 40000;  --front-proxy-off TYPE[,TYPE] takes a mimic back out
+hedioum-tunnel edit-node --alias NAME --tls-servername cdn.example.com
 ```
 
-Only the mimics you chose are bound to loopback and require the PROXY header. The others
-stay on their own public port, plain, and the firewall still opens them. (Before this
-change a front proxy made every non-advertised mimic loopback-only; now those stay public.)
-SSH is never put behind the proxy.
+(or re-pair with the token from `hedioum-tunnel pairing-token` on the foreign).
 
-An SNI is needed only for the mimic that shares port 443 with your other services: the
-proxy tells it apart by name. Every other chosen mimic gets a port of its own on the proxy
-(`listen 8443;` -> `127.0.0.1:48443`) and needs no SNI. `front-proxy` prints both parts.
-Menu: **Advanced Settings > Front proxy > Choose which mimics go behind the proxy**.
-
-## nginx
-
-If you already have a `stream` block listening on 443 with `ssl_preread on;`, add one line
-to its `map`:
+### nginx
 
 ```
-map $ssl_preread_server_name $backend {
-    cdn.example.com   127.0.0.1:8443;    # the tunnel
-    app.example.com   127.0.0.1:10001;   # what was already there
-    default           127.0.0.1:10001;
+stream {
+    # tls: public port 443 -> Hedioum listener 127.0.0.1:20443
+    map $ssl_preread_server_name $hedioum_443 {
+        cdn.example.com  127.0.0.1:20443;   # the tunnel
+        default  127.0.0.1:10001;   # your other service
+    }
+    server {
+        listen 443;
+        listen [::]:443;
+        ssl_preread on;
+        proxy_pass $hedioum_443;
+        proxy_connect_timeout 5s;
+        proxy_timeout 10m;
+    }
 }
 ```
 
-PROXY protocol must match on both sides: if that stream server has `proxy_protocol on;`
-(each upstream then receives the header), enable the PROXY protocol on the tunnel listener
-too. If it does not, leave it off. Then `nginx -t && systemctl reload nginx`.
+If a stream server already listens on 443 with `ssl_preread`, do not add a second one:
+add the tunnel line to its map. `proxy_protocol on;` sends the PROXY header to every
+upstream of that server, so your other service must accept it as well. Then
+`nginx -t && systemctl reload nginx`.
 
-## HAProxy
+### HAProxy
 
 ```
-frontend tls_in
-    bind :443
+frontend hedioum_443
+    bind :::443 v4v6
     mode tcp
+    timeout client 10m
     tcp-request inspect-delay 5s
     tcp-request content accept if { req_ssl_hello_type 1 }
-    use_backend hedioum if { req_ssl_sni -i cdn.example.com }
-    default_backend web
+    use_backend hedioum_tls if { req_ssl_sni -i cdn.example.com }
+    default_backend other_443
 
-backend hedioum
+backend hedioum_tls
     mode tcp
-    server hub 127.0.0.1:8443 send-proxy     # drop send-proxy if the listener has no PROXY protocol
+    timeout connect 5s
+    timeout server 10m
+    server s1 127.0.0.1:20443          # add send-proxy with --proxy-protocol
+
+backend other_443
+    mode tcp
+    timeout connect 5s
+    timeout server 10m
+    server s1 127.0.0.1:10001
 ```
 
-## Sharing an SNI with a real service (route by source IP)
+### Sharing an SNI with a real service (route by source IP)
 
-SNI routing needs the tunnel to have its own SNI. If you want the tunnel on the **same**
-name as a real service on that port (say `i1.example.com`, which also carries user
-configs), the proxy cannot tell them apart by SNI. It can tell them apart by who connects:
-the tunnel's peer is your own Iran hub, with a known address. `front-proxy --source-ips`
-prints a configuration that sends those addresses to the tunnel listener whatever SNI they
-present, while every other client keeps following the SNI map exactly as before.
+SNI routing needs the tunnel to have its own SNI. If the tunnel should use the **same**
+name as a real service on that port, the proxy cannot tell them apart by SNI, but it can
+by who connects: the tunnel's peer is your own Iran hub, with a known address.
 
 ```
-hedioum-tunnel front-proxy --source-ips 203.0.113.10 --kind haproxy
+hedioum-tunnel front-proxy --source-ips 203.0.113.10 --kind haproxy --backend 127.0.0.1:10001
 ```
 
-For nginx this is a second `map $remote_addr $tunnel_or_sni` whose default is your existing
-SNI map; HAProxy gets `use_backend hedioum if { src ... }` ahead of the SNI rules. Only exact
-addresses are accepted. The source address is the TCP peer the proxy sees, so it only works
-when clients reach the proxy directly (not through a CDN), and a listed address that changes
-has to be updated in the proxy. The tunnel's TLS and token authentication are untouched.
-Menu: **Advanced Settings** > "Share an SNI with a real service".
+nginx gets a `map $remote_addr` whose default is the SNI map (which then no longer names
+the tunnel); HAProxy gets `use_backend ... if { src ... }` instead of the SNI rule. Only
+exact addresses are accepted. The source address is the TCP peer the proxy sees, so it
+only works when the hub reaches the proxy directly (not through a CDN), and a changed hub
+address must be updated in the proxy. Let's Encrypt checks for a shared name reach the
+real service, not Hedioum. Menu: **Advanced Settings** > "Share an SNI with a real
+service: proxy config routed by the hub's IP".
+
+### Firewall
+
+Hedioum opens the ports on the host firewall (ufw, firewalld or iptables) every time
+the service starts. With a front proxy on the same host it keeps opening the public ports
+(443, 8443, ...) and the HTTP decoy port 80, not the local ones, so an iptables-only host
+still works after a reboot. With `--bind` set to a non-loopback address (a proxy on
+another host) it opens the local listener ports instead.
+
+### Menu
+
+**Advanced Settings** (foreign menu 7) > **Front proxy (nginx / HAProxy shares a port
+such as 443)**, shown as ON or OFF:
+
+- **Choose which mimics go behind the proxy**: tick the mimics; it asks for the tunnel
+  SNI if none is set and whether your proxy sends the PROXY protocol (default no), then
+  saves, restarts and prints the nginx and HAProxy configs.
+- **Show the nginx / HAProxy config**
+- **Remove the front proxy (every listener back on its public port)**: afterwards remove
+  the Hedioum entries from nginx / HAProxy, since the listeners own their ports again.
+
+## Let's Encrypt
+
+With `--domain`, Hedioum gets its certificate through ACME: TLS-ALPN-01 on port 443 with
+the domain as SNI, or HTTP-01 on port 80.
+
+- The tunnel SNI must be the domain (edit-foreign refuses anything else while a front
+  proxy is in use), so the proxy routes the domain, and its TLS-ALPN-01 check, to Hedioum.
+- HTTP-01 needs port 80. Leave it to Hedioum's HTTP decoy, or, if your web server owns
+  port 80, move the decoy (`--http-decoy-port 8081`) and forward
+  `/.well-known/acme-challenge/` to it.
+- Native pass-through never routes the domain away, so ACME keeps working there as is.
 
 ## Going back
 
-`edit-foreign --advertise-ports "" --bind "" --proxy-protocol=false`, then point the hub
-node back at the listener port (`edit-node --ports TYPE=PORT`). The menu entry has a
-"Remove the front-proxy settings" choice.
+`edit-foreign --front-proxy-off all` (or the menu's Remove) and remove the Hedioum entries
+from the proxy; `edit-foreign --sni-passthrough ''` turns the native mode off.

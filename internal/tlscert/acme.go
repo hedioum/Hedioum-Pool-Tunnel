@@ -1,7 +1,11 @@
 package tlscert
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"net"
@@ -16,27 +20,48 @@ import (
 
 // CertManager decides, per TLS handshake, which certificate the mimic presents:
 //
-//   - If a Domain is configured AND its A/AAAA records point at this server, a real
-//     Let's Encrypt certificate is obtained and auto-renewed via ACME (the strongest
-//     defence against passive certificate fingerprinting).
-//   - Otherwise (no domain, DNS not yet pointing, or any ACME failure) it falls back
-//     to the self-signed cert. The handshake is NEVER broken by an ACME problem.
+//   - If a Domain is configured, a Let's Encrypt certificate is obtained and renewed
+//     via ACME in the background, and served once it exists (from memory).
+//   - Otherwise (no domain, no certificate yet, or any ACME failure) the self-signed
+//     certificate is served.
 //
-// It self-heals: if the domain does not resolve to us at boot, a background loop
-// keeps checking and activates ACME the moment DNS is corrected — no restart needed.
+// The handshake path never talks to Let's Encrypt and never waits for an order:
+// it only reads a certificate that is already in memory. Issuance and renewal run
+// in a background loop. The only exception is the acme-tls/1 validation handshake,
+// whose token certificate autocert keeps in memory.
 type CertManager struct {
 	selfSigned tls.Certificate
 	selfFP     [32]byte
 	domain     string
 
-	mu     sync.RWMutex
-	mgr    *autocert.Manager // nil until a domain is configured
-	active bool              // true once DNS is confirmed to point here
+	mgr *autocert.Manager // nil when no domain is configured
+
+	mu   sync.RWMutex
+	acme *tls.Certificate // the Let's Encrypt cert served to clients (nil until obtained)
+
 }
 
+// renewBefore is how long before expiry the background loop asks autocert for a
+// fresh certificate (autocert itself renews 30 days ahead).
+const renewBefore = 30 * 24 * time.Hour
+
 // NewCertManager always loads/creates the self-signed fallback. If domain != "" it
-// prepares an ACME manager and starts the DNS-gated activation loop.
+// prepares an ACME manager, serves a cached certificate at once when one exists,
+// and starts the background loop that obtains and renews it.
 func NewCertManager(dir, domain, email, serverName string) (*CertManager, error) {
+	cm, err := newCertManager(dir, domain, email, serverName, "")
+	if err != nil {
+		return nil, err
+	}
+	if cm.mgr != nil {
+		go cm.activateWhenDNSReady()
+	}
+	return cm, nil
+}
+
+// newCertManager builds the manager without starting the background loop.
+// directoryURL overrides the ACME directory (tests); "" means Let's Encrypt.
+func newCertManager(dir, domain, email, serverName, directoryURL string) (*CertManager, error) {
 	self, err := LoadOrCreate(dir, serverName)
 	if err != nil {
 		return nil, err
@@ -58,101 +83,123 @@ func NewCertManager(dir, domain, email, serverName string) (*CertManager, error)
 		HostPolicy: autocert.HostWhitelist(domain),
 		Email:      email,
 	}
-	go cm.activateWhenDNSReady()
+	if directoryURL != "" {
+		cm.mgr.Client = &acme.Client{DirectoryURL: directoryURL}
+	}
+	if c, kind := cm.loadCached(); c != nil {
+		cm.setACME(c)
+		slog.Info("serving the cached Let's Encrypt certificate", "domain", domain, "key", kind, "not_after", c.Leaf.NotAfter.Format(time.DateOnly))
+	}
 	return cm, nil
 }
 
-// GetCertificate is the tls.Config callback. ACME TLS-ALPN-01 challenges are always
-// served (they must be, for issuance to work); real certs are served once DNS is
-// confirmed; everything else falls back to self-signed.
+// GetCertificate is the tls.Config callback. It never blocks on ACME: an
+// acme-tls/1 validation handshake gets autocert's in-memory token cert; every
+// other handshake gets the in-memory Let's Encrypt cert when there is a valid one
+// for the requested name, otherwise the self-signed cert.
 func (cm *CertManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	cm.mu.RLock()
-	mgr, active := cm.mgr, cm.active
-	cm.mu.RUnlock()
-
-	if mgr != nil {
-		// A TLS-ALPN-01 validation handshake — must be answered by autocert.
-		for _, p := range hello.SupportedProtos {
-			if p == acme.ALPNProto {
-				if c, err := mgr.GetCertificate(hello); err == nil {
-					return c, nil
-				}
-				return &cm.selfSigned, nil
-			}
+	if cm.mgr != nil && offersACMEProto(hello) {
+		// autocert answers a token-cert request from memory or its disk cache; it
+		// does not start an order here.
+		if c := cm.tokenCert(hello); c != nil {
+			return c, nil
 		}
-		if active {
-			h := hello
-			if hello.ServerName == "" { // serve the real cert even to no-SNI probes
-				hc := *hello
-				hc.ServerName = cm.domain
-				h = &hc
-			}
-			if c, err := mgr.GetCertificate(h); err == nil && c != nil {
-				return c, nil
-			}
-			// Any ACME error: fall through to self-signed, never break the handshake.
-		}
+		return &cm.selfSigned, nil
+	}
+	if c := cm.current(); c != nil {
+		// Every name gets the real certificate, as a web server with one site does
+		// (a second, self-signed certificate for unknown names would mark it).
+		return c, nil
 	}
 	return &cm.selfSigned, nil
+}
+
+// current returns the in-memory ACME certificate if it is still valid.
+func (cm *CertManager) current() *tls.Certificate {
+	cm.mu.RLock()
+	c := cm.acme
+	cm.mu.RUnlock()
+	if c == nil || c.Leaf == nil || time.Now().After(c.Leaf.NotAfter) {
+		return nil
+	}
+	return c
+}
+
+func (cm *CertManager) setACME(c *tls.Certificate) {
+	cm.mu.Lock()
+	cm.acme = c
+	cm.mu.Unlock()
+}
+
+func offersACMEProto(hello *tls.ClientHelloInfo) bool {
+	for _, p := range hello.SupportedProtos {
+		if p == acme.ALPNProto {
+			return true
+		}
+	}
+	return false
 }
 
 // SelfSignedFingerprint returns the fallback cert's leaf fingerprint.
 func (cm *CertManager) SelfSignedFingerprint() [32]byte { return cm.selfFP }
 
-// SelfSignedCertificate is a GetCertificate callback that always serves the
-// self-signed cert, regardless of domain/ACME. Used by the DirectAdmin (:2222)
-// mimic, where a self-signed certificate is authentic (real panels use one) and a
-// real CA cert would be out of place.
-func (cm *CertManager) SelfSignedCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	return &cm.selfSigned, nil
-}
+// ACMEConfigured reports whether a domain-backed ACME manager exists, so callers
+// can wire the HTTP-01 handler.
+func (cm *CertManager) ACMEConfigured() bool { return cm.mgr != nil }
 
-// ACMEConfigured reports whether a domain-backed ACME manager exists (regardless of
-// current activation), so callers can wire the HTTP-01 handler / ALPN proto.
-func (cm *CertManager) ACMEConfigured() bool {
-	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-	return cm.mgr != nil
-}
+// NextProtos returns the ALPN protocols every handshake may select: HTTP/1.1 only
+// (the decoys speak HTTP/1.1; h2 would break a real browser hitting the decoy).
+func (cm *CertManager) NextProtos() []string { return []string{"http/1.1"} }
 
-// NextProtos returns the ALPN protocols the mimic's tls.Config should advertise.
-// HTTP/1.1 only (the decoys speak HTTP/1.1; advertising h2 would break a real
-// browser hitting the decoy), plus the ACME proto so TLS-ALPN-01 works on :443.
-func (cm *CertManager) NextProtos() []string {
-	if cm.ACMEConfigured() {
-		return []string{"http/1.1", acme.ALPNProto}
+// ALPNFor returns extra ALPN protocols for one hello: acme-tls/1, but only when
+// autocert holds a TLS-ALPN-01 token certificate for the hello's name, that is
+// while a validation for it is pending (an order of ours or one of autocert's own
+// renewals), so a prober cannot use it to spot an autocert server.
+func (cm *CertManager) ALPNFor(hello *tls.ClientHelloInfo) []string {
+	if cm.mgr != nil && offersACMEProto(hello) && cm.tokenCert(hello) != nil {
+		return []string{acme.ALPNProto}
 	}
-	return []string{"http/1.1"}
+	return nil
+}
+
+// tokenCert returns autocert's TLS-ALPN-01 token certificate for the hello's
+// name, or nil. autocert treats a hello as a validation request only when
+// acme-tls/1 is its sole protocol; asking with exactly that keeps every other
+// hello away from autocert's issuing path (which blocks on the CA).
+func (cm *CertManager) tokenCert(hello *tls.ClientHelloInfo) *tls.Certificate {
+	if hello.ServerName == "" {
+		return nil
+	}
+	q := &tls.ClientHelloInfo{ServerName: hello.ServerName, SupportedProtos: []string{acme.ALPNProto}}
+	c, err := cm.mgr.GetCertificate(q)
+	if err != nil {
+		return nil
+	}
+	return c
 }
 
 // HTTPChallengeHandler wraps the given fallback with autocert's HTTP-01 handler
 // (serving /.well-known/acme-challenge/...). Returns fallback unchanged if no ACME.
 func (cm *CertManager) HTTPChallengeHandler(fallback http.Handler) http.Handler {
-	cm.mu.RLock()
-	mgr := cm.mgr
-	cm.mu.RUnlock()
-	if mgr == nil {
+	if cm.mgr == nil {
 		return fallback
 	}
-	return mgr.HTTPHandler(fallback)
+	return cm.mgr.HTTPHandler(fallback)
 }
 
-// activateWhenDNSReady blocks ACME until the domain actually resolves to this
-// server, then warms the certificate and keeps it renewed. This avoids hammering
-// Let's Encrypt's rate limits with challenges that cannot possibly pass.
+// activateWhenDNSReady waits until the domain resolves to this server, then runs
+// the obtain/renew loop. This avoids hammering Let's Encrypt's rate limits with
+// orders that cannot possibly pass. A cached certificate is served meanwhile.
 func (cm *CertManager) activateWhenDNSReady() {
 	backoff := 15 * time.Second
 	for {
-		if ok, detail := dnsPointsHere(cm.domain); ok {
+		ok, detail := dnsPointsHere(cm.domain)
+		if ok {
 			slog.Info("domain resolves to this server; enabling ACME", "domain", cm.domain, "detail", detail)
-			cm.mu.Lock()
-			cm.active = true
-			cm.mu.Unlock()
 			cm.warmAndRenew()
 			return
-		} else {
-			slog.Warn("domain does not point here yet; serving self-signed and re-checking (no ACME attempt)", "domain", cm.domain, "detail", detail, "retry_in", backoff.String())
 		}
+		slog.Warn("domain does not point here yet; re-checking (no ACME attempt)", "domain", cm.domain, "detail", detail, "retry_in", backoff.String())
 		time.Sleep(backoff)
 		if backoff < 10*time.Minute {
 			backoff *= 2
@@ -160,52 +207,150 @@ func (cm *CertManager) activateWhenDNSReady() {
 	}
 }
 
-// warmAndRenew obtains the certificate up front (with backoff on failure) and then
-// re-checks periodically so renewal happens well before expiry. autocert renews
-// lazily; this forces the check and logs failures without ever breaking traffic.
+// warmAndRenew obtains the certificate (with backoff on failure) and then checks
+// it twice a day, so renewal happens well before expiry. Failures are logged and
+// never affect handshakes: they keep the last good certificate or the
+// self-signed one.
 func (cm *CertManager) warmAndRenew() {
+	rsaKey := cm.preferRSA()
 	backoff := 30 * time.Second
 	for {
-		if err := cm.obtain(); err == nil {
-			slog.Info("ACME certificate ready", "domain", cm.domain)
+		c, err := cm.obtain(rsaKey)
+		if err == nil {
+			cm.setACME(c)
+			slog.Info("ACME certificate ready", "domain", cm.domain, "key", keyKind(c), "not_after", c.Leaf.NotAfter.Format(time.DateOnly))
 			break
+		}
+		if cm.current() != nil {
+			slog.Warn("ACME order failed; the cached certificate is still served", "domain", cm.domain, "err", err, "retry_in", backoff.String())
 		} else {
-			slog.Warn("ACME issuance failed; retrying (self-signed served meanwhile)", "domain", cm.domain, "err", err, "retry_in", backoff.String())
-			time.Sleep(backoff)
-			if backoff < 30*time.Minute {
-				backoff *= 2
-			}
+			slog.Warn("ACME order failed; serving the self-signed certificate meanwhile", "domain", cm.domain, "err", err, "retry_in", backoff.String())
+		}
+		time.Sleep(backoff)
+		if backoff < 30*time.Minute {
+			backoff *= 2
 		}
 	}
 	ticker := time.NewTicker(12 * time.Hour)
 	defer ticker.Stop()
 	for range ticker.C {
-		if err := cm.obtain(); err != nil {
-			slog.Warn("ACME renew check failed; cached cert still served until it nears expiry", "domain", cm.domain, "err", err)
+		c, err := cm.obtain(rsaKey)
+		if err != nil {
+			slog.Warn("ACME renew check failed; the current certificate is kept until it expires", "domain", cm.domain, "err", err)
+			continue
 		}
+		cm.setACME(c)
 	}
 }
 
-// obtain forces autocert to fetch-or-renew the domain cert.
-func (cm *CertManager) obtain() error {
-	cm.mu.RLock()
-	mgr := cm.mgr
-	cm.mu.RUnlock()
-	if mgr == nil {
-		return fmt.Errorf("acme manager not configured")
+// obtain asks autocert for the domain certificate of the given key type: it comes
+// from autocert's memory or disk cache, or from a new order. It runs only in the
+// background loop.
+func (cm *CertManager) obtain(rsaKey bool) (*tls.Certificate, error) {
+	if cm.mgr == nil {
+		return nil, fmt.Errorf("acme manager not configured")
 	}
-	_, err := mgr.GetCertificate(&tls.ClientHelloInfo{
-		ServerName:      cm.domain,
-		SupportedProtos: []string{"http/1.1"},
-	})
-	return err
+	c, err := cm.mgr.GetCertificate(backgroundHello(cm.domain, rsaKey))
+	if err != nil {
+		return nil, err
+	}
+	if c.Leaf == nil {
+		if len(c.Certificate) == 0 {
+			return nil, fmt.Errorf("acme: empty certificate")
+		}
+		leaf, err := x509.ParseCertificate(c.Certificate[0])
+		if err != nil {
+			return nil, err
+		}
+		c.Leaf = leaf
+	}
+	return c, nil
+}
+
+// backgroundHello is the hello the background loop presents to autocert. autocert
+// picks the key type from the hello, so it must describe the type we serve: a
+// hello without ECDSA support makes autocert fetch an RSA certificate, which is
+// what an earlier version did by mistake (it then ordered the ECDSA one inside a
+// client's handshake).
+func backgroundHello(domain string, rsaKey bool) *tls.ClientHelloInfo {
+	h := &tls.ClientHelloInfo{ServerName: domain, SupportedProtos: []string{"http/1.1"}}
+	if rsaKey {
+		h.SignatureSchemes = []tls.SignatureScheme{tls.PSSWithSHA256, tls.PKCS1WithSHA256}
+		h.CipherSuites = []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}
+	} else {
+		h.SignatureSchemes = []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.PSSWithSHA256}
+		h.SupportedCurves = []tls.CurveID{tls.X25519, tls.CurveP256}
+		h.CipherSuites = []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}
+	}
+	return h
+}
+
+// preferRSA reports whether the cache holds only an RSA certificate. Then that one
+// is kept (renewed by autocert) instead of ordering a second, ECDSA certificate.
+func (cm *CertManager) preferRSA() bool {
+	if _, err := cm.readCache(cm.domain); err == nil {
+		return false
+	}
+	_, err := cm.readCache(cm.domain + "+rsa")
+	return err == nil
+}
+
+// loadCached returns a still-valid certificate from autocert's disk cache (ECDSA
+// first, then RSA) without any network access.
+func (cm *CertManager) loadCached() (*tls.Certificate, string) {
+	for _, key := range []string{cm.domain, cm.domain + "+rsa"} {
+		c, err := cm.readCache(key)
+		if err != nil {
+			continue
+		}
+		if time.Now().Before(c.Leaf.NotAfter) {
+			return c, keyKind(c)
+		}
+	}
+	return nil, ""
+}
+
+// readCache parses one autocert cache entry (private key PEM followed by the
+// certificate chain PEM).
+func (cm *CertManager) readCache(key string) (*tls.Certificate, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	data, err := cm.mgr.Cache.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	c, err := tls.X509KeyPair(data, data)
+	if err != nil {
+		return nil, err
+	}
+	if c.Leaf == nil {
+		if c.Leaf, err = x509.ParseCertificate(c.Certificate[0]); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.Leaf.VerifyHostname(cm.domain); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func keyKind(c *tls.Certificate) string {
+	switch c.PrivateKey.(type) {
+	case *ecdsa.PrivateKey:
+		return "ecdsa"
+	case *rsa.PrivateKey:
+		return "rsa"
+	}
+	return "unknown"
 }
 
 // dnsPointsHere reports whether the domain's A/AAAA records include one of this
 // server's public IPs. If the server has no determinable public IP (e.g. behind
 // NAT) it does not block ACME — it returns true with an explanatory detail.
 func dnsPointsHere(domain string) (bool, string) {
-	ips, err := net.LookupIP(domain)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", domain)
 	if err != nil {
 		return false, "DNS lookup failed: " + err.Error()
 	}

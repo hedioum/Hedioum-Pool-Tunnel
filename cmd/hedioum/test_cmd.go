@@ -201,9 +201,17 @@ func socksHTTPClient(socksAddr string) *http.Client {
 
 // tunHTTPClient builds an HTTP client whose sockets are bound to the TUN gateway IP,
 // so its traffic is routed into that node's tunnel.
+//
+// Hostnames are resolved over DNS-over-TCP to a public resolver from the same
+// TUN address, so the lookup also goes through the tunnel instead of leaking
+// to the hub's system resolver.
 func tunHTTPClient(gatewayIP string) *http.Client {
 	local := &net.TCPAddr{IP: net.ParseIP(gatewayIP)}
-	dialer := &net.Dialer{Timeout: 15 * time.Second, LocalAddr: local}
+	dnsDialer := &net.Dialer{Timeout: 10 * time.Second, LocalAddr: local}
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dnsDialer.DialContext(ctx, "tcp", "1.1.1.1:53")
+	}}
+	dialer := &net.Dialer{Timeout: 15 * time.Second, LocalAddr: local, Resolver: resolver}
 	return &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DialContext: dialer.DialContext}}
 }
 

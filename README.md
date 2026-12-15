@@ -27,15 +27,15 @@ Hedioum Pool Tunnel is a high-performance, enterprise-grade connection multiplex
 - **Paste-only onboarding (v2 pairing token):** `setup-foreign` prints a single self-contained **pairing token** (base64url) that already carries the exit IP, every mimic→port mapping, the persona and the auth key — so the hub is onboarded by pasting one string: `setup-iran --token <PAIRING_TOKEN> --socks-port 40001`. No `--target-ip`/`--mimics`/`--persona` to match by hand.
 - **Multi-port connect-race:** the hub dials a node across all its mimic ports with a weighted, innocuous-first race and per-endpoint reachability memory (cooldown/backoff), so if one port (e.g. `:22`) is blocked or throttled on your path, the tunnel still comes up over the others and recovers automatically.
 - **No DNS Leak by Design:** the SOCKS5 ingress forwards the destination **domain** (never a locally-resolved IP) through the tunnel, so DNS is resolved on the **foreign** node — configure your client for remote DNS (`domainStrategy: AsIs`) and the Iran box emits no DNS query for tunneled destinations. See the verification steps in [docs/MIMICS.md](docs/MIMICS.md).
-- **Channel-Bound Token Auth (no double crypto):** The TLS mimic authenticates the peer with an HMAC bound to the server's live certificate fingerprint — proving knowledge of the token *without ever sending it* and defeating MITM — while keeping a **single** crypto layer (the TLS session itself) for uniform, high-throughput performance. The client uses **uTLS** (a real Chrome ClientHello) to defeat JA3 fingerprinting.
+- **Channel-Bound Token Auth (no double crypto):** The TLS mimic authenticates the peer with an HMAC bound to the server's live certificate fingerprint — proving knowledge of the token *without ever sending it* and defeating MITM — while keeping a **single** crypto layer (the TLS session itself) for uniform, high-throughput performance. The client uses **uTLS** with the ClientHello of the client a real user of that port runs (Chrome on web ports, a mail client's on mail ports, a Go driver's on database ports).
 - **Throughput Engineering:** BBR congestion control + `fq` qdisc are enabled on install, Yamux stream windows are widened to 16 MB for high bandwidth-delay-product links, and a built-in `speedtest` command measures real end-to-end egress throughput (un-shaped) per endpoint.
-- **Share port 443 with a front proxy (nginx / HAProxy):** the foreign listener can sit behind a TCP front proxy that routes by SNI, so the tunnel and your panel / user configs / website share one public port. `edit-foreign --ports … --advertise-ports TYPE=443 --bind 127.0.0.1 [--proxy-protocol]` and `front-proxy` (prints the nginx or HAProxy config). See **[docs/FRONT_PROXY.md](docs/FRONT_PROXY.md)**.
+- **Share port 443 with another service:** route by TLS SNI either inside Hedioum (`edit-foreign --sni-passthrough panel.example.com=127.0.0.1:2053`: listed SNIs are forwarded raw to your panel, xray or website) or with an nginx / HAProxy front proxy (`edit-foreign --front-proxy tls` and `front-proxy`, which prints the config). Probes without the tunnel SNI still get Hedioum's real TLS and decoy unless you route them elsewhere. See **[docs/FRONT_PROXY.md](docs/FRONT_PROXY.md)**.
 
 ## 🏗 Architecture Topology
 
 1. **X-UI (Iran):** Authenticates the user, splits domestic traffic, and forwards international traffic to the local SOCKS5 Bridge.
 2. **Hedioum Hub (Iran):** Receives the SOCKS5 payload, evaluates pool health, and multiplexes the stream (via HashiCorp Yamux) over an authenticated, encrypted physical connection pool using the Chaos Mesh algorithm.
-3. **Hedioum Egress (Foreign):** Authenticates the Hub via the channel-bound handshake (unauthenticated probes are diverted to a protocol-appropriate decoy — the real `sshd`, or a plausible web page for the TLS/mail mimics), enforces SSRF protections (resolve-once, blocks private/link-local/CGNAT), resolves the destination DNS here (no leak in Iran), and dials the open internet over IPv4/IPv6/dual per `egress_ip_mode`.
+3. **Hedioum Egress (Foreign):** Authenticates the Hub via the channel-bound handshake (unauthenticated probes are diverted to a protocol-appropriate decoy — the real `sshd`, an Apache-shaped site on web ports, a mail or database dialogue on mail and database ports), enforces SSRF protections (resolve-once, blocks private/link-local/CGNAT), resolves the destination DNS here (no leak in Iran), and dials the open internet over IPv4/IPv6/dual per `egress_ip_mode`.
 
 ## 🚀 Installation & Updates
 
@@ -80,7 +80,7 @@ rollback-safe (`hedioum-tunnel update`, or `update --file <path>` when GitHub is
 
     hedioum-tunnel probe     --node DE-01                 # per-mimic reachability of every endpoint (hub)
     hedioum-tunnel speedtest --node DE-01 --mimic tls     # real un-shaped egress throughput (hub)
-    hedioum-tunnel check-ip                               # egress IP reputation: CLEAN / LIKELY-FLAGGED (foreign)
+    hedioum-tunnel check-ip                               # egress IP reputation: CLEAN / LIKELY-FLAGGED (foreign; on a hub, through --node's tunnel)
 
 ## ⚙️ Management Dashboard
 

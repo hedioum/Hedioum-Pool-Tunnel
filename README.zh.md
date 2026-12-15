@@ -29,7 +29,7 @@ Hedioum 是一款高性能、企业级的连接多路复用隧道，用于**绕�
 - **仅需粘贴的接入（v2 配对令牌）：** `setup-foreign` 打印一个自包含的**配对令牌**（base64url），已携带出口 IP、每个 伪装→端口 映射、人格与认证密钥——因此中枢只需粘贴一行即可接入：`setup-iran --token <PAIRING_TOKEN> --socks-port 40001`。无需手动 `--target-ip`/`--mimics`/`--persona`。
 - **多端口连接竞速（connect-race）：** 中枢以「无害优先」的加权竞速并结合每端点可达性记忆（冷却/退避）在一个节点的所有伪装端口上拨号；因此若某个端口（如 `:22`）在你的链路上被封或限速，隧道仍会经由其他端口建立并自动恢复。
 - **设计上不泄露 DNS：** SOCKS5 入口把**目标域名**（而非本地解析出的 IP）透传进隧道，DNS 在**境外节点**解析——客户端设为远程 DNS（`domainStrategy: AsIs`）即可。
-- **信道绑定令牌认证（无双重加密）：** TLS 伪装用绑定到服务器实时证书指纹的 HMAC 认证对端，**证明持有令牌却从不发送它**，同时只保留**单层**加密以获得统一高吞吐。客户端用 **uTLS**（真实 Chrome ClientHello）击败 JA3 指纹。
+- **信道绑定令牌认证（无双重加密）：** TLS 伪装用绑定到服务器实时证书指纹的 HMAC 认证对端，**证明持有令牌却从不发送它**，同时只保留**单层**加密以获得统一高吞吐。客户端用 **uTLS**，按端口使用真实用户会用的客户端 ClientHello（Web 端口用 Chrome，邮件端口用邮件客户端，数据库端口用 Go 驱动）。
 - **吞吐工程：** 安装时启用 BBR + `fq`，Yamux 流窗口放宽到 16MB，内置 `speedtest` 与 `probe` 命令。
 
 ## 🚀 安装与更新
@@ -59,7 +59,7 @@ Hedioum 是一款高性能、企业级的连接多路复用隧道，用于**绕�
 
     hedioum-tunnel probe     --node DE-01       # 每种伪装的可达性（中枢）
     hedioum-tunnel speedtest --node DE-01       # 真实的无整形出口吞吐（中枢）
-    hedioum-tunnel check-ip                     # 出口 IP 信誉：CLEAN / LIKELY-FLAGGED（境外）
+    hedioum-tunnel check-ip                     # 出口 IP 信誉：CLEAN / LIKELY-FLAGGED（境外；在 hub 上经 --node 的隧道检测）
 
 ## ⚙️ 管理面板
 

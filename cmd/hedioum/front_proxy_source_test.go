@@ -1,33 +1,46 @@
 package main
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
 
 // Routing by source IP lets the tunnel share an SNI with a real service: the listed
-// addresses go to the tunnel, everyone else keeps following the SNI map.
-func TestFrontProxyBySourceSnippets(t *testing.T) {
-	sp := frontSpec{Upstream: "127.0.0.1:8443", SNI: "i1.example.test", ProxyProtocol: true, Sources: []string{"203.0.113.10", "203.0.113.20"}}
-	ng := nginxFor(sp, 443)
+// addresses go to the tunnel, everyone else follows the SNI map, whose default is still
+// Hedioum unless a --backend is named.
+func TestFrontProxyBySource(t *testing.T) {
+	p := testPlan(true, map[int]string{443: "127.0.0.1:10001"})
+	p.Sources = []string{"203.0.113.10", "2001:db8::1"}
+	ng := nginxConfig(p)
 	for _, want := range []string{
-		"map $remote_addr $tunnel_or_sni {", "203.0.113.10  127.0.0.1:8443;", "203.0.113.20  127.0.0.1:8443;",
-		"default  $by_sni;", "proxy_pass $tunnel_or_sni;", "proxy_protocol on;",
+		"map $remote_addr $hedioum_src_443 {", "203.0.113.10  127.0.0.1:20443;", "2001:db8::1  127.0.0.1:20443;",
+		"default  $hedioum_443;", "proxy_pass $hedioum_src_443;", "default  127.0.0.1:10001;",
+		"proxy_pass $hedioum_src_8443;", "default  127.0.0.1:28443;",
 	} {
 		if !strings.Contains(ng, want) {
-			t.Errorf("nginx by-source config is missing %q:\n%s", want, ng)
+			t.Errorf("nginx by-source config lacks %q:\n%s", want, ng)
 		}
 	}
-	hp := haproxyFor(sp, 443)
-	if !strings.Contains(hp, "use_backend hedioum if { src 203.0.113.10 203.0.113.20 }") || strings.Contains(hp, "req_ssl_sni") {
-		t.Errorf("haproxy by-source rule wrong:\n%s", hp)
+	if strings.Contains(ng, "# the tunnel") || strings.Contains(ng, "8444") {
+		t.Errorf("by source, the SNI map must not name the tunnel and no placeholder may remain:\n%s", ng)
 	}
-	if !strings.Contains(hp, "server hub 127.0.0.1:8443 send-proxy") {
-		t.Errorf("haproxy must keep send-proxy:\n%s", hp)
+	hp := haproxyConfig(p)
+	if !strings.Contains(hp, "use_backend hedioum_tls if { src 203.0.113.10 2001:db8::1 }") || strings.Contains(hp, "req_ssl_sni") ||
+		!strings.Contains(hp, "default_backend other_443") || strings.Contains(hp, " web") {
+		t.Errorf("haproxy by-source config wrong:\n%s", hp)
 	}
-	// Without sources nothing changes.
-	sp.Sources = nil
-	if ng = nginxFor(sp, 443); strings.Contains(ng, "$remote_addr") {
+	defined := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^backend (\S+)$`).FindAllStringSubmatch(hp, -1) {
+		defined[m[1]] = true
+	}
+	for _, m := range regexp.MustCompile(`(?m)(?:use_backend|default_backend) (\S+)`).FindAllStringSubmatch(hp, -1) {
+		if !defined[m[1]] {
+			t.Errorf("backend %s used but not defined:\n%s", m[1], hp)
+		}
+	}
+	p.Sources = nil
+	if strings.Contains(nginxConfig(p), "$remote_addr") {
 		t.Error("SNI routing must not mention the source address")
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/AlecAivazis/survey/v2"
@@ -22,7 +23,7 @@ func onOff(b bool) string {
 
 // foreignProxyOn reports whether any front-proxy setting is active on a foreign.
 func foreignProxyOn(cfg *config.AppConfig) bool {
-	return len(cfg.AdvertisePorts) > 0 || cfg.ListenBind != "" || cfg.ProxyProtocol
+	return len(cfg.FrontProxy) > 0
 }
 
 // runForeignAdvancedMenu is the foreign's "Advanced Settings" entry.
@@ -30,7 +31,7 @@ func runForeignAdvancedMenu(cfg *config.AppConfig) {
 	for {
 		optProxy := fmt.Sprintf("Front proxy (nginx / HAProxy shares a port such as 443)   [%s]", onOff(foreignProxyOn(cfg)))
 		optSource := "Share an SNI with a real service: proxy config routed by the hub's IP"
-		optToken := "Pairing token for the hub (with the proxy's public port)"
+		optToken := "Pairing token for the hub"
 		var choice string
 		if err := survey.AskOne(&survey.Select{
 			Message: "Advanced settings (everything here is off unless you turn it on):",
@@ -53,11 +54,6 @@ func runForeignAdvancedMenu(cfg *config.AppConfig) {
 // to the tunnel whatever SNI it presents, so the tunnel can share an SNI with a real
 // service. It only prints.
 func showForeignConfigBySource(cfg *config.AppConfig) {
-	sp, err := foreignFrontSpec(cfg)
-	if err != nil {
-		color.Red("[x] %v", err)
-		return
-	}
 	var spec string
 	_ = survey.AskOne(&survey.Input{Message: "IP address(es) of the Iran hub, comma separated:"}, &spec)
 	ips, err := parseSourceIPs(strings.TrimSpace(spec))
@@ -65,13 +61,10 @@ func showForeignConfigBySource(cfg *config.AppConfig) {
 		color.Red("[x] Enter at least one exact IP address.")
 		return
 	}
-	sp.Sources = ips
 	var kind string
 	_ = survey.AskOne(&survey.Select{Message: "Which proxy?", Options: []string{"nginx", "haproxy"}}, &kind)
 	fmt.Println()
-	if kind == "haproxy" {
-		fmt.Println(haproxyFor(sp, 443))
-	} else {
-		fmt.Println(nginxFor(sp, 443))
+	if err := printFrontProxy(os.Stdout, cfg, kind, nil, ips); err != nil {
+		color.Red("[x] %v", err)
 	}
 }
