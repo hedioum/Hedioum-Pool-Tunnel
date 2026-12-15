@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -168,14 +169,14 @@ func dispatch(cmd string, args []string) error {
 		if arg == "" {
 			resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"})
 			if err != nil || resp.Status == nil {
-				return notRunning(err)
+				return refusedOr(resp, err)
 			}
 			return json.NewEncoder(os.Stdout).Encode(resp.Status.Settings)
 		}
 		// Start from the current settings, so a partial JSON changes only what it names.
 		resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"})
 		if err != nil || resp.Status == nil {
-			return notRunning(err)
+			return refusedOr(resp, err)
 		}
 		s := resp.Status.Settings
 		if err := json.Unmarshal([]byte(arg), &s); err != nil {
@@ -372,8 +373,16 @@ func answerError(err error, asJSON bool) error {
 	return json.NewEncoder(os.Stdout).Encode(resp)
 }
 
+// refusedOr reports the service's own refusal, or that it does not answer.
+func refusedOr(resp client.Response, err error) error {
+	if err == nil && resp.Error != "" {
+		return errors.New(resp.Error)
+	}
+	return notRunning(err)
+}
+
 func notRunning(err error) error {
-	return fmt.Errorf("the background service is not running (%v); install it with: sudo hedioum-client install", err)
+	return fmt.Errorf("the background service is not running (%v); install it with: %s", err, installHint)
 }
 
 func call(req client.Request, asJSON bool) error {

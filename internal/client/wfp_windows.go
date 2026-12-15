@@ -205,7 +205,8 @@ func clearWFP(s *wf.Session, engineToo bool) error {
 
 func ignoreMissing(err error) error {
 	switch {
-	case errors.Is(err, windows.Errno(0x80320008)), // FWP_E_SUBLAYER_NOT_FOUND
+	case errors.Is(err, windows.Errno(0x80320007)), // FWP_E_SUBLAYER_NOT_FOUND
+		errors.Is(err, windows.Errno(0x80320008)), // FWP_E_NOT_FOUND
 		errors.Is(err, windows.Errno(0x80320005)), // FWP_E_PROVIDER_NOT_FOUND
 		errors.Is(err, windows.Errno(0x80320003)): // FWP_E_FILTER_NOT_FOUND
 		return nil

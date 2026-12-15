@@ -22,3 +22,5 @@ func serveHelper(run func(context.Context) error) error {
 }
 
 func systemCommand(cmd string) error { return fmt.Errorf("%s is only for Windows", cmd) }
+
+const installHint = "sudo hedioum-client install"
