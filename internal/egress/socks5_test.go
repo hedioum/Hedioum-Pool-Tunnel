@@ -492,3 +492,20 @@ func TestConfigureUpstream(t *testing.T) {
 		}
 	}
 }
+
+// A UDP name target is vetted on the foreign: the proxy is told the vetted IP, and
+// the reply is reported to the hub under the name, as on the direct path.
+func TestUpstreamUDPNameSendsVettedIP(t *testing.T) {
+	allowLoopback(t) // "echo.test" vets to 127.0.0.1
+	f := startFakeSocks(t, nil)
+	withUpstream(t, f.ln.Addr().String(), true) // names opt-in is TCP only
+	hub := startUDP(t)
+	named := tunproto.Addr{Domain: "echo.test", Port: 5353}
+	from, got := udpRoundTrip(t, hub, named, "q")
+	if got != "q" || from.HostPort() != named.HostPort() {
+		t.Fatalf("reply %q from %s, want q from %s", got, from.HostPort(), named.HostPort())
+	}
+	if d := nextDest(t, f); d != "127.0.0.1:5353" {
+		t.Fatalf("proxy was told %q, want the vetted IP", d)
+	}
+}
