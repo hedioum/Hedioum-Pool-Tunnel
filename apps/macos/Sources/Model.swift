@@ -342,6 +342,28 @@ final class Model: ObservableObject {
         }
     }
 
+    private var relaunching = false
+
+    /// After an update the service put a new app where this one was and restarted with
+    /// it. This window is still the old program: it opens the new one and ends.
+    private func relaunchIfUpdated(to running: String) -> Bool {
+        if relaunching { return true }
+        let plist = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
+        guard !running.isEmpty, running != version,
+              let info = NSDictionary(contentsOf: plist),
+              info["HedioumClientVersion"] as? String == running else { return false }
+        relaunching = true
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
+            let failed = error != nil
+            Task { @MainActor in
+                if failed { self.relaunching = false } else { NSApp.terminate(nil) }
+            }
+        }
+        return true
+    }
+
     private func apply(_ r: Response?) {
         guard let r else {
             service = .missing
@@ -355,6 +377,7 @@ final class Model: ObservableObject {
             return
         }
         service = s.version == version ? .ready : .outdated
+        if service == .outdated && relaunchIfUpdated(to: s.version) { return }
         let now = Date()
         if let l = last, s.state == "connected", s.rx >= l.rx, s.tx >= l.tx {
             let dt = max(now.timeIntervalSince(l.time), 0.2)
