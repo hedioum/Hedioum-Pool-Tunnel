@@ -88,17 +88,23 @@ func editIranNode(cfg *config.AppConfig, node config.ForeignNode) {
 		color.Yellow("[!] New token: %s — update the foreign server to match.", tok)
 	}
 
-	cfg.UpdateForeignNode(config.ForeignNode{
-		Alias:               node.Alias,
-		LocalSocksPort:      socks,
-		AuthToken:           tok,
-		Endpoints:           buildEndpoints(ip, types, portMap, sni),
-		MinConnections:      minC,
-		MaxConnections:      maxC,
-		BandwidthLimitMbps:  bw,
-		BandwidthJitterMbps: jit,
-	})
+	cfg.UpdateForeignNode(editedNode(node, socks, tok, buildEndpoints(ip, types, portMap, sni), minC, maxC, bw, jit))
 	color.Green("[✓] Node %q updated (target %s, mimics: %s).", node.Alias, ip, strings.Join(types, ","))
+}
+
+// editedNode applies the answers of the interactive edit to a copy of node.
+// Settings the wizard does not ask about (SOCKS bind address, TUN, DNS,
+// gateway, legacy target fields) are kept as they were.
+func editedNode(node config.ForeignNode, socks int, token string, eps []config.Endpoint, minC, maxC, bw, jit int) config.ForeignNode {
+	n := node
+	n.LocalSocksPort = socks
+	n.AuthToken = token
+	n.Endpoints = eps
+	n.MinConnections = minC
+	n.MaxConnections = maxC
+	n.BandwidthLimitMbps = bw
+	n.BandwidthJitterMbps = jit
+	return n
 }
 
 // editForeignConfig re-asks each foreign setup question, pre-filled with the current
