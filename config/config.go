@@ -49,9 +49,46 @@ type AppConfig struct {
 	// Mimics lists the camouflage listeners the foreign runs (SSH, TLS, ...). If
 	// empty, a single SSH listener is synthesized from ForeignListenPort/DecoyPort.
 	Mimics []MimicListener `json:"mimics,omitempty"`
+	// FrontProxy puts mimic listeners behind a TCP front proxy (nginx stream, HAProxy)
+	// that owns their public port and routes by TLS SNI. It maps a mimic type to the
+	// LOCAL port its listener binds on ListenBind; the mimic's Port stays the public
+	// port the hub dials (and the proxy listens on). Empty = no front proxy.
+	FrontProxy map[string]int `json:"front_proxy,omitempty"`
+	// ListenBind is the address the front-proxied listeners bind to ("" = 127.0.0.1).
+	// It does not affect listeners that are not behind the proxy.
+	ListenBind string `json:"listen_bind,omitempty"`
+	// ProxyProtocol makes the front-proxied listeners require a PROXY protocol header
+	// (v1 or v2), as sent by nginx `proxy_protocol on;` / HAProxy `send-proxy`. Only
+	// allowed with a loopback ListenBind.
+	ProxyProtocol bool `json:"proxy_protocol,omitempty"`
+	// SNIPassthrough is the native alternative to a front proxy: the listener of a
+	// mimic type keeps its public port, reads the TLS ClientHello SNI and forwards
+	// connections whose SNI is listed, raw and unmodified, to a local backend (a panel,
+	// xray, a website). Keyed by mimic type, then by lower-case SNI ("*" = any SNI
+	// other than the tunnel's) to "host:port". The tunnel SNI, the ACME domain and
+	// hellos without SNI always stay with Hedioum. Empty = off.
+	SNIPassthrough map[string]map[string]string `json:"sni_passthrough,omitempty"`
 
 	// Iran Node specific properties
 	ForeignNodes []ForeignNode `json:"foreign_nodes,omitempty"`
+}
+
+// FrontProxyLocal returns the local port of a front-proxied listener type. SSH has no
+// SNI, so it is never behind the proxy.
+func (c *AppConfig) FrontProxyLocal(ty string) (int, bool) {
+	if ty == "ssh" {
+		return 0, false
+	}
+	p, ok := c.FrontProxy[ty]
+	return p, ok && p > 0
+}
+
+// FrontProxyBind is the address front-proxied listeners bind to.
+func (c *AppConfig) FrontProxyBind() string {
+	if c.ListenBind == "" {
+		return "127.0.0.1"
+	}
+	return c.ListenBind
 }
 
 // MimicListener is one camouflage listener on the foreign node.
