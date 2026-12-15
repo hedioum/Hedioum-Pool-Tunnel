@@ -504,10 +504,10 @@ func TestHelloMarkOnEveryProfile(t *testing.T) {
 		go func() { _, _ = c.Dial(a) }()
 		raw := <-got
 		a.Close()
-		if !helloIsMarked(raw, c.Token) {
+		if ok, _ := helloIsMarked(raw, c.Token); !ok {
 			t.Fatalf("profile %v: hello not marked", p)
 		}
-		if helloIsMarked(raw, "another-token-0123456789abcdef01") {
+		if ok, _ := helloIsMarked(raw, "another-token-0123456789abcdef01"); ok {
 			t.Fatalf("profile %v: mark accepted for another token", p)
 		}
 	}
