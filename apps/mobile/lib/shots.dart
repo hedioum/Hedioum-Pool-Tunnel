@@ -39,7 +39,14 @@ Future<void> runShots(List<String> args, {String? outDir}) async {
   runApp(_Host(key: host));
   await WidgetsBinding.instance.endOfFrame;
   final view = WidgetsBinding.instance.platformDispatcher.views.first;
+  // On Android the window gets its size a moment after the first frame; a 0×0 frame
+  // would paint nothing.
+  for (var i = 0; i < 100 && view.physicalSize.isEmpty; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  }
+  if (view.physicalSize.isEmpty) throw StateError('the window has no size');
   final phone = view.physicalSize / view.devicePixelRatio;
+  debugPrint('shots: ${phone.width}x${phone.height} at ${view.devicePixelRatio}x');
   final frames = Desktop.on
       ? const [_Frame('compact', Size(420, 820), 1), _Frame('wide', Size(1200, 800), 1)]
       : [_Frame('phone', phone, 1), _Frame('large-text', phone, 1.3)];
