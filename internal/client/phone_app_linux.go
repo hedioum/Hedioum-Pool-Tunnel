@@ -11,10 +11,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/update"
 )
 
 // PhoneApp is the service half of the Android app: the same Helper as on the Mac, with
@@ -84,6 +87,7 @@ func (a *PhoneApp) Run(ctx context.Context, socket string) error {
 		return err
 	}
 	go a.h.refreshIranList(ctx)
+	go a.h.upd.run(ctx)
 	go func() { <-ctx.Done(); ln.Close() }()
 	for {
 		c, err := ln.Accept()
@@ -121,4 +125,29 @@ func (a *PhoneApp) serve(c net.Conn) {
 func (a *PhoneApp) Do(req AppRequest) AppResponse {
 	resp, _ := req.answer(func(r Request) (Response, error) { return a.h.handle(r), nil })
 	return resp
+}
+
+// Updates turns on the updater, which keeps its files in dir: a folder of the app's own
+// that the system installer can be shown. Call it before Run.
+func (a *PhoneApp) Updates(dir string) {
+	if update.PublicKey != "" {
+		a.h.attachUpdater(phoneUpdates(dir))
+	}
+}
+
+// UpdateFile is where a verified release waits for the user to install it.
+func UpdateFile(dir string) string { return filepath.Join(dir, "hedioum.apk") }
+
+// phoneUpdates fetches and verifies a release and leaves it at UpdateFile; only the user
+// can install it, through Android's installer.
+func phoneUpdates(dir string) updatePlatform {
+	p := updatePlatform{dir: dir, ready: UpdateFile(dir)}
+	switch runtime.GOARCH {
+	case "arm64":
+		p.key = update.AndroidARM64
+	case "arm":
+		p.key = update.AndroidARMv7
+	}
+	p.apply = func(context.Context, string) error { return errors.New("the system installer installs it") }
+	return p
 }

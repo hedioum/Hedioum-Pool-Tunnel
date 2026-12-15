@@ -50,7 +50,7 @@ class TunnelService : VpnService() {
     }
 
     private fun startCore() {
-        val error = Core.start(noBackupFilesDir.resolve("state").path, StateKey.get(this))
+        val error = Core.start(noBackupFilesDir.resolve("state").path, StateKey.get(this), filesDir.resolve(UPDATES).path)
         if (error != "\"\"") android.util.Log.e("hedioum", "core: $error")
         Core.about("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}")
         followNetwork()

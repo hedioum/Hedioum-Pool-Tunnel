@@ -24,6 +24,7 @@ import android.os.PersistableBundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.core.content.FileProvider
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -140,6 +141,7 @@ class MainActivity : FlutterActivity() {
                 startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
                 result.success(null)
             }
+            "install_update" -> result.success(installUpdate())
             "battery" -> {
                 @SuppressLint("BatteryLife") // a tunnel that sleeps with the phone is of no use
                 val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
@@ -202,6 +204,29 @@ class MainActivity : FlutterActivity() {
             putBoolean(if (Build.VERSION.SDK_INT >= 33) ClipDescription.EXTRA_IS_SENSITIVE else "android.content.extra.IS_SENSITIVE", true)
         }
         getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    }
+
+    // MARK: updates
+
+    /**
+     * Opens Android's installer for the release that the service downloaded and verified
+     * against the signed manifest; it writes the file only after that. "started", "missing"
+     * when there is no verified file, or "permission" when the user must first let this app
+     * install applications (the settings page is open then).
+     */
+    private fun installUpdate(): String {
+        val apk = filesDir.resolve(UPDATES).resolve(UPDATE_FILE)
+        if (!apk.isFile || packageManager.getPackageArchiveInfo(apk.path, 0)?.packageName != packageName) return "missing"
+        if (!packageManager.canRequestPackageInstalls()) {
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return "permission"
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.update", apk)
+        startActivity(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+        )
+        return "started"
     }
 
     // MARK: QR codes

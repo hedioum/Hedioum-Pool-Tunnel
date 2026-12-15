@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the folder where the service leaves a verified update (Core.kt UPDATES). -->
+<paths>
+    <files-path name="update" path="update/" />
+</paths>

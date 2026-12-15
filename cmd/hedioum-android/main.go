@@ -49,20 +49,20 @@ func javaString(env *C.JNIEnv, v any) C.jstring {
 	return C.str(env, c)
 }
 
-// start opens the saved state in dir and serves the app on dir/service.sock. It returns
-// an error text, or "".
+// start opens the saved state in dir and serves the app on dir/service.sock; updates
+// wait in the folder updates. It returns an error text, or "".
 //
 //export Java_com_hedioum_app_Core_start
-func Java_com_hedioum_app_Core_start(env *C.JNIEnv, cls C.jclass, jdir C.jstring, jkey C.jbyteArray) C.jstring {
-	dir := goString(env, jdir)
+func Java_com_hedioum_app_Core_start(env *C.JNIEnv, cls C.jclass, jdir C.jstring, jkey C.jbyteArray, jupdates C.jstring) C.jstring {
+	dir, updates := goString(env, jdir), goString(env, jupdates)
 	key := make([]byte, int(C.len(env, jkey)))
 	if len(key) > 0 {
 		C.bytes(env, jkey, C.jsize(len(key)), unsafe.Pointer(&key[0]))
 	}
-	return javaString(env, start(dir, key))
+	return javaString(env, start(dir, key, updates))
 }
 
-func start(dir string, key []byte) string {
+func start(dir string, key []byte, updates string) string {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err.Error()
 	}
@@ -84,6 +84,7 @@ func start(dir string, key []byte) string {
 		slog.Error("cannot start", "err", err)
 		return err.Error()
 	}
+	app.Updates(updates)
 	slog.Info("service started", "version", client.Version)
 	go func() {
 		err := app.Run(context.Background(), filepath.Join(dir, "service.sock"))
