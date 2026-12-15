@@ -20,7 +20,7 @@ import (
 )
 
 // Version of the desktop client.
-var Version = "0.1.0-beta.5"
+var Version = "0.1.0-beta.6"
 
 const maxRequest = 64 << 10
 
