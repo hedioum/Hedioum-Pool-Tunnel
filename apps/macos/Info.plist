@@ -4,6 +4,7 @@
 <dict>
 	<key>CFBundleIdentifier</key><string>com.hedioum.app</string>
 	<key>CFBundleName</key><string>Hedioum</string>
+	<key>ATSApplicationFontsPath</key><string>Fonts</string>
 	<key>CFBundleExecutable</key><string>Hedioum</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>

@@ -11,6 +11,52 @@ struct Settings: Codable, Equatable {
     var socksPort = 10808
     var maxPipes = 20
     var killSwitch = true
+    // Optional: the service leaves them out when they have their default, and an older
+    // service does not know them.
+    var pipeMbps: Int?  // nil or 0: the default 60; -1: no limit
+    var updateCheck: String?  // nil or "": daily
+    var updateAuto: Bool?
+
+    /// Whether the speed settings are above what still looks like ordinary traffic.
+    var fastPipes: Bool { (pipeMbps ?? 0) == Speed.noLimit || (pipeMbps ?? 0) > Speed.safe }
+}
+
+/// The Speed section's choices; see internal/client/node.go.
+enum Speed {
+    static let noLimit = -1, defaultMbps = 60, safe = 75
+    static let minPipes = 3, maxPipes = 40, minMbps = 20, maxMbps = 200
+    static let presets: [(key: String, pipes: Int, mbps: Int)] = [("careful", 8, 40), ("balanced", 20, 0), ("fast", 30, 75)]
+
+    /// The preset these values are, or nil.
+    static func preset(_ pipes: Int, _ mbps: Int) -> String? {
+        presets.first { $0.pipes == pipes && ($0.mbps == mbps || ($0.mbps == 0 && mbps == defaultMbps)) }?.key
+    }
+}
+
+/// What a server says about itself inside the tunnel; see internal/client/compat.go.
+struct ServerVer: Codable, Equatable {
+    var proto: Int
+    var release: String?
+    var compat: String?  // nil, "update_server" or "update_app"
+
+    enum CodingKeys: String, CodingKey { case proto = "protocol", release, compat }
+}
+
+/// The updater's state; see the service's "update" status.
+struct UpdateInfo: Codable, Equatable {
+    struct Rollback: Codable, Equatable { var from: String; var to: String }
+    var enabled: Bool
+    var state: String?
+    var version: String?
+    var critical: Bool?
+    var progress: Int?
+    var checked: Int64?
+    var code: String?
+    var error: String?
+    var rollback: Rollback?
+    var offerRollback: Bool?
+
+    var available: Bool { !(version ?? "").isEmpty && state != "current" }
 }
 
 struct Server: Codable, Identifiable, Equatable {
@@ -18,6 +64,8 @@ struct Server: Codable, Identifiable, Equatable {
     var name: String
     var address: String
     var domain: String?
+    var setup: Bool?  // this app installed it, so it can update it
+    var seen: ServerVer?  // what it said about itself last time
 }
 
 /// One entry point of the server as seen from this Mac.
@@ -82,6 +130,12 @@ struct Status: Codable, Equatable {
     var active = ""
     var servers: [Server] = []
     var settings = Settings()
+    var update: UpdateInfo?
+    var serverVersion: ServerVer?  // of the connected server
+
+    var activeServer: Server? { servers.first { $0.id == active } }
+    /// What the active server said about itself, now or last time.
+    var activeVer: ServerVer? { serverVersion ?? activeServer?.seen }
 }
 
 struct Response: Codable {
@@ -203,6 +257,8 @@ struct SetupEvent: Codable, Equatable {
     var setsDomain: Bool?
     var cert: String?
     var closed: [String]?
+    var installed: String?  // Hedioum's version on the server
+    var outdated: Bool?
     var code: String?
     var error: String?
 }
@@ -245,6 +301,7 @@ final class Model: ObservableObject {
     @Published var form = ServerForm()
     @Published var stage = SetupStage.form
     @Published var setupFailure: SetupEvent?
+    @Published var updating = false  // the form updates an existing server
 
     var show: (() -> Void)?
     var visible = false { didSet { if visible { poll() } } }
@@ -334,8 +391,9 @@ final class Model: ObservableObject {
         }
     }
 
-    func resetSetup() {
+    func resetSetup(leaving: Bool = false) {
         guard !settingUp else { return }
+        if leaving { updating = false }
         stage = .form
         setupFailure = nil
         form.password = ""
@@ -364,10 +422,12 @@ final class Model: ObservableObject {
                 }
             }
             guard let ev, let token = ev.token else { return fail(ev) }
-            guard await send(["add", "--name", form.host], input: token) else {
+            // Added with --setup: this app can log in as root there, so it may update it later.
+            guard await send(["add", "--setup", "--name", form.host], input: token) else {
                 return fail(SetupEvent(error: message))
             }
             form = ServerForm()
+            updating = false
             stage = .done(ev)
         }
     }
@@ -383,6 +443,30 @@ final class Model: ObservableObject {
         p.showsHiddenFiles = true
         if p.runModal() == .OK, let u = p.url { form.keyFile = u.path }
         show?()  // the dialog closed the panel
+    }
+
+    /// Replaces Hedioum on a server that has an older one; its token stays the same.
+    func updateServer() {
+        stage = .running("connect")
+        Task {
+            let ev = await Tool.events(["server-update"], input: form.json) { e in
+                if let s = e.step { self.stage = .running(s) }
+            }
+            guard let ev, ev.code == nil, ev.error == nil else { return fail(ev) }
+            form = ServerForm()
+            updating = true
+            stage = .done(ev)
+        }
+    }
+
+    /// Opens the setup form for a server this app installed, to update it.
+    func startUpdate(_ server: Server) {
+        guard !settingUp else { return }
+        form = ServerForm()
+        form.host = server.address
+        stage = .form
+        setupFailure = nil
+        updating = true
     }
 
     func toggleIfOff() { if !isOn { toggle() } }

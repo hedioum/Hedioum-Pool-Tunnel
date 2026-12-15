@@ -17,6 +17,9 @@ lipo -create -output "$APP/Contents/MacOS/hedioum-client" "$PARTS"/client-*
 lipo -create -output "$APP/Contents/MacOS/Hedioum" "$PARTS"/app-*
 for f in "$APP"/Contents/MacOS/*; do lipo "$f" -verify_arch arm64 x86_64; done
 sed -e "s/@VERSION@/$VERSION/" -e "s/@SHORT@/${VERSION%%-*}/" apps/macos/Info.plist >"$APP/Contents/Info.plist"
+# Vazirmatn for Persian text; Info.plist's ATSApplicationFontsPath points at it.
+mkdir -p "$APP/Contents/Resources/Fonts"
+cp apps/mobile/fonts/Vazirmatn.ttf apps/mobile/fonts/Vazirmatn-OFL.txt "$APP/Contents/Resources/Fonts/"
 
 SET=$(mktemp -d)/AppIcon.iconset
 mkdir "$SET"

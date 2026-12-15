@@ -4,7 +4,7 @@
 set -euo pipefail
 [ "$(uname)" = Darwin ] && [ -n "${CI:-}" ] || { echo "only for a disposable CI Mac" >&2; exit 1; }
 mkdir -p "$1"; OUT=$(cd "$1" && pwd); W=$(mktemp -d); mkdir -p "$W/Contents/MacOS"
-swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -o "$W/flow" apps/macos/Sources/{Model,Text,Views}.swift apps/macos/Tests/main.swift
+swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -o "$W/flow" apps/macos/Sources/{Model,Text,Tokens,Views}.swift apps/macos/Tests/main.swift
 cat >"$W/Contents/MacOS/hedioum-client" <<'T'
 #!/bin/bash
 case "$1" in

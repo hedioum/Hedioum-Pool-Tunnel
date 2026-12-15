@@ -7,15 +7,90 @@ struct T {
     let lang: Lang
     func callAsFunction(_ en: String, _ fa: String) -> String { lang == .fa ? fa : en }
 
+    /// What the tunnel is; the button's action is action(_:).
     func state(_ s: String) -> String {
         switch s {
-        case "connected": return self("Connected", "وصل")
+        case "connected": return self("Connected", "وصل است")
         case "connecting": return self("Connecting…", "در حال اتصال…")
         case "reconnecting": return self("Reconnecting…", "در حال اتصال دوباره…")
         case "error": return self("Not connected", "وصل نشد")
-        default: return self("Disconnected", "قطع")
+        default: return self("Disconnected", "قطع است")
         }
     }
+
+    func action(_ on: Bool) -> String { on ? self("Disconnect", "قطع کردن") : self("Connect", "وصل شدن") }
+
+    /// A count inside a sentence: Persian digits in Persian prose. Addresses, ports and
+    /// measurements keep Latin digits everywhere.
+    func n(_ v: Int) -> String {
+        guard lang == .fa else { return String(v) }
+        let fa = Array("۰۱۲۳۴۵۶۷۸۹")
+        return String(String(v).map { c in c.wholeNumberValue.map { fa[$0] } ?? c })
+    }
+
+    /// Kept left to right inside right-to-left text.
+    func ltr(_ s: String) -> String { "\u{2066}" + s + "\u{2069}" }
+
+    func ms(_ v: Int?) -> String { v.map { $0 > 0 ? ltr("\($0) ms") : "—" } ?? "…" }
+
+    func portsOk(_ ok: Int, _ all: Int) -> String { self("\(ok) of \(all) ports OK", "\(n(ok)) از \(n(all)) پورت سالم") }
+
+    var protectionOn: String { self("Protection: internet is blocked if the tunnel drops", "محافظت: اگر تانل قطع شود اینترنت بسته می‌شود") }
+    var protectionOff: String { self("Protection off: your real address can leak", "محافظت خاموش: آی‌پی واقعی ممکن است لو برود") }
+    var aboveSafe: String { self("Speed above the safe zone", "سرعت بالاتر از محدوده‌ی امن") }
+
+    func preset(_ p: String) -> String {
+        switch p {
+        case "careful": return self("Careful", "محتاط")
+        case "fast": return self("Fast", "سریع")
+        default: return self("Balanced", "متعادل")
+        }
+    }
+
+    var speedWarning: String {
+        self("Above 75 Mbit/s the traffic is easier to detect. Your server may get blocked.",
+             "بالاتر از ۷۵ مگابیت، ترافیک راحت‌تر شناسایی می‌شود و ممکن است سرور فیلتر شود.")
+    }
+    var noLimitWarning: String { self("Only for server-to-server or very fast links.", "فقط برای ارتباط سرور به سرور یا خط خیلی سریع.") }
+    var speedTestCost: String {
+        self("It uses about 50 MB and makes heavy traffic. Use it rarely.", "حدود ۵۰ مگابایت مصرف می‌کند و ترافیک پرحجمی می‌سازد. کم استفاده کنید.")
+    }
+    func verdict(_ percent: Int) -> String { self("The tunnel gives \(percent)% of your line", "تانل \(n(percent))٪ از خط شما را می‌دهد") }
+
+    func updateReady(_ v: String) -> String { self("Version \(v) is ready", "نسخه‌ی \(v) آماده است") }
+
+    func updateProblem(_ code: String?, _ error: String?) -> String? {
+        switch code {
+        case nil, "": return error
+        case "offline": return self("The update server could not be reached.", "سرور به‌روزرسانی در دسترس نبود.")
+        case "bad_signature": return self("The download did not carry Hedioum's signature and was thrown away.", "فایل دانلودشده امضای هدیوم را نداشت و پاک شد.")
+        case "no_asset": return self("This version has no file for this device yet.", "این نسخه هنوز فایلی برای این دستگاه ندارد.")
+        default: return self("The update failed: ", "به‌روزرسانی انجام نشد: ") + (error ?? "")
+        }
+    }
+
+    func checkEvery(_ v: String) -> String {
+        switch v {
+        case "weekly": return self("Weekly", "هفتگی")
+        case "never": return self("Never", "هرگز")
+        default: return self("Daily", "روزانه")
+        }
+    }
+
+    /// Which side must update so the two work together again.
+    func compat(_ c: String?) -> String? {
+        switch c {
+        case "update_server": return self("This server runs a Hedioum too old for this app. The server must be updated.",
+                                          "هدیوم روی این سرور برای این برنامه قدیمی است. سرور باید به‌روز شود.")
+        case "update_app": return self("This server is newer than this app. Update the app.", "این سرور از این برنامه تازه‌تر است. برنامه را به‌روز کنید.")
+        default: return nil
+        }
+    }
+
+    /// The steps of setting up a server, in order; see step(_:).
+    static let steps = ["connect", "download", "configure", "verify"]
+
+    func stepOf(_ i: Int, _ of: Int) -> String { self("Step \(i) of \(of)", "مرحله‌ی \(n(i)) از \(n(of))") }
 
     func step(_ s: String) -> String {
         switch s {
@@ -64,7 +139,7 @@ struct T {
         default: why = self("not reachable", "در دسترس نیست")
         }
         switch p.state {
-        case "up": return self("\(p.pipes) in use", "\(p.pipes) اتصال") + (p.ping.map { $0 > 0 ? " · \($0) ms" : "" } ?? "")
+        case "up": return self("\(p.pipes) in use", "\(n(p.pipes)) اتصال") + (p.ping.map { $0 > 0 ? " · " + ltr("\($0) ms") : "" } ?? "")
         case "ready": return self("works, not in use", "سالم، بدون اتصال")
         case "unstable": return self("unstable: ", "ناپایدار: ") + why
         case "down": return why
