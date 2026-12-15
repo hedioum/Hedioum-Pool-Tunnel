@@ -120,6 +120,13 @@ type ForeignNode struct {
 	// and clients on the LAN/router must reach the SOCKS port — only ever on a
 	// trusted network, since a non-loopback bind exposes an open proxy.
 	SocksBind string `json:"socks_bind,omitempty"`
+	// SocksAllow lists extra client networks (CIDRs) served on a non-loopback
+	// SOCKS bind, beyond the private, loopback, link-local and CGNAT ranges and the
+	// host's own addresses that are always served: a LAN with global IPv6
+	// addresses, or a panel on another server reaching the hub through a
+	// firewall allow-list. "0.0.0.0/0" and "::/0" serve everyone (an open proxy:
+	// only behind a firewall).
+	SocksAllow []string `json:"socks_allow,omitempty"`
 	// TUN mode (optional, per node — mirrors the per-node SOCKS port). When enabled,
 	// this node also exposes an OS-level virtual interface whose traffic is tunnelled
 	// to THIS node's foreign exit. Each node gets its own interface name and /24 so

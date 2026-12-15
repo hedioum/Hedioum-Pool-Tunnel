@@ -349,6 +349,7 @@ func cmdEditNode(args []string) {
 	nodePorts := fs.String("ports", "", "set endpoint ports as TYPE=PORT,... (any mimic type, e.g. https-alt=443)")
 	socksPort := fs.Int("socks-port", node.LocalSocksPort, "local SOCKS5 bind port")
 	socksBind := fs.String("socks-bind", node.SocksBind, "SOCKS5 bind address (container veth IP / 0.0.0.0 for LAN clients; trusted networks only)")
+	socksAllow := fs.String("socks-allow", strings.Join(node.SocksAllow, ","), "extra client networks served on a non-loopback SOCKS bind, comma-separated CIDRs (\"\" clears; 0.0.0.0/0,::/0 = everyone)")
 	minC := fs.Int("min", node.MinConnections, "min warm-up connections")
 	maxC := fs.Int("max", node.MaxConnections, "max connections")
 	bw := fs.Int("bw", node.BandwidthLimitMbps, "per-connection Mbps cap")
@@ -432,24 +433,31 @@ func cmdEditNode(args []string) {
 		fail("--token: %v", err)
 	}
 
-	cfg.UpdateForeignNode(config.ForeignNode{
-		Alias:               alias,
-		LocalSocksPort:      *socksPort,
-		SocksBind:           *socksBind,
-		AuthToken:           newToken,
-		Endpoints:           buildEndpoints(*targetIP, types, portMap, *tlsServerName),
-		TunEnabled:          tunEnabled,
-		TunName:             tName,
-		TunAddr:             tAddr,
-		DNSEnabled:          *dns,
-		GatewayEnabled:      *gateway,
-		GatewayIface:        *gatewayIface,
-		GatewayLAN:          gatewayLANs,
-		MinConnections:      *minC,
-		MaxConnections:      *maxC,
-		BandwidthLimitMbps:  *bw,
-		BandwidthJitterMbps: *jitter,
-	})
+	allowList, err := parseCIDRList(*socksAllow)
+	if err != nil {
+		fail("--socks-allow: %v", err)
+	}
+
+	// Start from the node as it is, so settings without a flag here survive.
+	edited := *node
+	edited.TargetIP, edited.TargetPort = "", 0 // legacy fields; Endpoints rule
+	edited.LocalSocksPort = *socksPort
+	edited.SocksBind = *socksBind
+	edited.SocksAllow = allowList
+	edited.AuthToken = newToken
+	edited.Endpoints = buildEndpoints(*targetIP, types, portMap, *tlsServerName)
+	edited.TunEnabled = tunEnabled
+	edited.TunName = tName
+	edited.TunAddr = tAddr
+	edited.DNSEnabled = *dns
+	edited.GatewayEnabled = *gateway
+	edited.GatewayIface = *gatewayIface
+	edited.GatewayLAN = gatewayLANs
+	edited.MinConnections = *minC
+	edited.MaxConnections = *maxC
+	edited.BandwidthLimitMbps = *bw
+	edited.BandwidthJitterMbps = *jitter
+	cfg.UpdateForeignNode(edited)
 	if err := config.SaveConfig(cfg); err != nil {
 		fail("failed to save config: %v", err)
 	}
@@ -548,4 +556,19 @@ func applySharingFlags(cfg *config.AppConfig, f sharingFlags) error {
 		color.Yellow("[!] %s", w)
 	}
 	return nil
+}
+
+// parseCIDRList parses a comma-separated CIDR list ("" = none).
+func parseCIDRList(v string) ([]string, error) {
+	var out []string
+	for _, c := range strings.Split(v, ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(c); err != nil {
+			return nil, fmt.Errorf("invalid network %q (want a CIDR such as 203.0.113.0/24)", c)
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }

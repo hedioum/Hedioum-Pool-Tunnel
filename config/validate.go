@@ -79,6 +79,11 @@ func (cfg *AppConfig) Validate() error {
 				return fmt.Errorf("SOCKS address %s is used by both nodes %q and %q", key, other, n.Alias)
 			}
 			socks[key] = n.Alias
+			for _, c := range n.SocksAllow {
+				if _, _, err := net.ParseCIDR(c); err != nil {
+					return fmt.Errorf("node %q: socks_allow entry %q is not a CIDR", n.Alias, c)
+				}
+			}
 		}
 	}
 	return nil

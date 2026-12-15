@@ -145,20 +145,26 @@ func serveSocksListener(node config.ForeignNode, listener net.Listener, hubManag
 	listenAddr := listener.Addr().String()
 
 	public := bind != "127.0.0.1" && bind != "localhost" && bind != "::1"
+	allow := parseAllow(node)
 	if public {
-		slog.Warn("SOCKS5 bound to a non-loopback address: only clients from private, loopback and link-local ranges are served",
-			"node", node.Alias, "addr", listenAddr)
+		slog.Warn("SOCKS5 bound to a non-loopback address: only clients from private, loopback, link-local and CGNAT ranges, this host's own addresses and socks_allow are served",
+			"node", node.Alias, "addr", listenAddr, "socks_allow", node.SocksAllow)
 	}
 	slog.Info("SOCKS5 ingress active", "node", node.Alias, "addr", listenAddr)
 
 	limiter := netx.NewLimiter(maxSocksConns, 0)
-	var warned sync.Once
+	var lastWarn time.Time
+	var warnMu sync.Mutex
 	netx.AcceptLoop(listener, "socks "+node.Alias, func(c net.Conn) {
-		if public && !isLocalClient(c.RemoteAddr()) {
+		if public && !isAllowedClient(c.RemoteAddr(), allow) {
 			// An open SOCKS port on a public address would be an open proxy.
-			warned.Do(func() {
-				slog.Warn("refused a SOCKS5 client from a public address", "node", node.Alias, "client", c.RemoteAddr().String())
-			})
+			warnMu.Lock()
+			if time.Since(lastWarn) > time.Minute {
+				lastWarn = time.Now()
+				slog.Warn("refused a SOCKS5 client outside the served networks; add its network to socks_allow (edit-node --socks-allow) to serve it",
+					"node", node.Alias, "client", c.RemoteAddr().String())
+			}
+			warnMu.Unlock()
 			c.Close()
 			return
 		}
@@ -191,8 +197,25 @@ var localNets = func() []*net.IPNet {
 	return out
 }()
 
-// isLocalClient reports whether a SOCKS client address is in localNets.
-func isLocalClient(a net.Addr) bool {
+// parseAllow returns the node's socks_allow networks (invalid entries, which
+// config.Validate refuses on save, are skipped).
+func parseAllow(node config.ForeignNode) []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range node.SocksAllow {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// isLocalClient reports whether a SOCKS client address is in localNets or is
+// one of this host's own addresses (a client on the hub itself reaching a SOCKS
+// port bound to the host's public address comes from that address).
+func isLocalClient(a net.Addr) bool { return isAllowedClient(a, nil) }
+
+// isAllowedClient is isLocalClient plus the networks in allow.
+func isAllowedClient(a net.Addr, allow []*net.IPNet) bool {
 	ta, ok := a.(*net.TCPAddr)
 	if !ok {
 		return true
@@ -203,6 +226,25 @@ func isLocalClient(a net.Addr) bool {
 	}
 	for _, n := range localNets {
 		if n.Contains(ip) {
+			return true
+		}
+	}
+	for _, n := range allow {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return isOwnAddress(ip)
+}
+
+// isOwnAddress reports whether ip is assigned to one of this host's interfaces.
+var isOwnAddress = func(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
 			return true
 		}
 	}
