@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 )
 
 // TestRenderUnitCapabilities verifies the hub gains CAP_NET_ADMIN (for TUN) while
@@ -88,5 +90,23 @@ func TestWriteUnitIfChanged(t *testing.T) {
 	}
 	if reloads != 2 {
 		t.Fatalf("%d reloads, want 2", reloads)
+	}
+}
+
+func TestUsesLocalSSHDecoy(t *testing.T) {
+	cases := []struct {
+		mimics []config.MimicListener
+		want   bool
+	}{
+		{[]config.MimicListener{{Type: "ssh", Port: 22}}, true},
+		{[]config.MimicListener{{Type: "ssh", Port: 22, Decoy: "127.0.0.1:2222"}}, true},
+		{[]config.MimicListener{{Type: "ssh", Port: 22, Decoy: "[::1]:2222"}}, true},
+		{[]config.MimicListener{{Type: "ssh", Port: 22, Decoy: "10.0.0.5:22"}}, false},
+		{[]config.MimicListener{{Type: "tls", Port: 443}}, false},
+	}
+	for i, c := range cases {
+		if got := usesLocalSSHDecoy(&config.AppConfig{Mimics: c.mimics}); got != c.want {
+			t.Errorf("case %d: got %v, want %v", i, got, c.want)
+		}
 	}
 }
