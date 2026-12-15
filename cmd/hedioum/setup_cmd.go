@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -475,8 +476,10 @@ func cmdAddNode(args []string) {
 	}
 
 	cfg, err := config.LoadConfig()
-	if err != nil {
+	if errors.Is(err, config.ErrNoConfig) {
 		cfg = &config.AppConfig{Role: "iran"}
+	} else if err != nil {
+		fail("%v", err) // never replace an unreadable config with a one-node config
 	}
 	if cfg.Role == "" {
 		cfg.Role = "iran"

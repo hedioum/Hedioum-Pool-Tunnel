@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"log/slog"
 	"os"
@@ -73,6 +74,11 @@ func main() {
 
 	isFirstLaunch := false
 	cfg, err := config.LoadConfig()
+	if err != nil && !errors.Is(err, config.ErrNoConfig) {
+		// A config exists but cannot be read: never run the wizard over it (that
+		// would replace every token and node). Exit non-zero so systemd shows it.
+		fail("%v\nFix the file, or restore the previous version: cp %s.bak %s", err, config.Path(), config.Path())
+	}
 	if err != nil {
 		isFirstLaunch = true
 		// The setup wizard needs an interactive terminal. When stdin is not a TTY
