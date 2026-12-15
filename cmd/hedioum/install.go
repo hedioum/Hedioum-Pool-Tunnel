@@ -49,6 +49,11 @@ func writeUnitIfChanged(path, role string) bool {
 	if string(cur) == want {
 		return false
 	}
+	// Keep the replaced unit (it may hold the admin's own edits); put those in
+	// a drop-in (systemctl edit hedioum) so they survive updates.
+	if err := os.WriteFile(path+".bak", cur, 0644); err != nil {
+		return false
+	}
 	if err := os.WriteFile(path, []byte(want), 0644); err != nil {
 		return false
 	}

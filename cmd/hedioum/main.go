@@ -158,7 +158,7 @@ func handleOpenFirewall() {
 		return
 	}
 	if selfHealUnit(cfg.Role) {
-		color.Yellow("[-] The systemd unit was from an older version and has been replaced; restarting under the new unit.")
+		color.Yellow("[-] The systemd unit differed from this version's and has been replaced (the old one is kept as %s.bak; put your own changes in a drop-in with 'systemctl edit hedioum'); restarting under the new unit.", installUnitPath)
 		os.Exit(1)
 	}
 	if cfg.Role == "iran" {
