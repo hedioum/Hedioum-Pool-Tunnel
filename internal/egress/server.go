@@ -127,14 +127,20 @@ func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *
 	// Behind a front proxy that sends the PROXY protocol, take the real client address
 	// from its header and drop anything that did not come through the proxy.
 	requireProxy := proxied && cfg.ProxyProtocol
-	slog.Info("mimic listener active", "type", ml.Type, "addr", listenAddr, "proxy_protocol", requireProxy)
+	// Native SNI pass-through (opt-in): only on a listener that owns its public port.
+	var router *sniRouter
+	if !proxied {
+		router = newSNIRouter(cfg, ml.Type, m)
+	}
+	slog.Info("mimic listener active", "type", ml.Type, "addr", listenAddr, "proxy_protocol", requireProxy, "sni_passthrough", router != nil)
 
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			continue
 		}
-		if requireProxy {
+		switch {
+		case requireProxy:
 			go func(conn net.Conn) {
 				c, err := proxyproto.Accept(conn, proxyHeaderTimeout)
 				if err != nil {
@@ -144,9 +150,11 @@ func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *
 				}
 				handleIncomingConnection(c, m, ml.Type)
 			}(conn)
-			continue
+		case router != nil:
+			go router.handle(conn, m, ml.Type)
+		default:
+			go handleIncomingConnection(conn, m, ml.Type)
 		}
-		go handleIncomingConnection(conn, m, ml.Type)
 	}
 }
 

@@ -195,6 +195,7 @@ func cmdEditForeign(args []string) {
 	fpLocal := fs.String("front-proxy-local", "", "choose the local port of front-proxied mimics yourself: TYPE=PORT,...")
 	bind := fs.String("bind", cfg.ListenBind, "address the front-proxied listeners bind to ('' = 127.0.0.1)")
 	proxyProto := fs.Bool("proxy-protocol", cfg.ProxyProtocol, "front-proxied listeners require a PROXY protocol header (nginx proxy_protocol on / HAProxy send-proxy); loopback bind only")
+	passthrough := fs.String("sni-passthrough", formatPassthrough(cfg.SNIPassthrough), "native port sharing without nginx: [TYPE:]SNI=HOST:PORT,... (TYPE defaults to tls; SNI * = any non-tunnel SNI; '' = off)")
 	_ = fs.Parse(args)
 	setFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -292,6 +293,7 @@ func cmdEditForeign(args []string) {
 		On: *fpOn, Off: *fpOff, Local: *fpLocal,
 		Bind: *bind, BindSet: setFlags["bind"],
 		ProxyProtocol: *proxyProto, ProxyProtocolSet: setFlags["proxy-protocol"],
+		Passthrough: *passthrough,
 	}); err != nil {
 		fail("%v", err)
 	}
@@ -489,6 +491,7 @@ type sharingFlags struct {
 	BindSet          bool
 	ProxyProtocol    bool
 	ProxyProtocolSet bool
+	Passthrough      string
 }
 
 // applySharingFlags applies the port-sharing flags to an edited config and checks the
@@ -529,6 +532,11 @@ func applySharingFlags(cfg *config.AppConfig, f sharingFlags) error {
 			return fmt.Errorf("--front-proxy: %v", err)
 		}
 	}
+	pt, err := parsePassthrough(f.Passthrough)
+	if err != nil {
+		return fmt.Errorf("--sni-passthrough: %v", err)
+	}
+	cfg.SNIPassthrough = pt
 	for _, n := range pruneSharing(cfg) {
 		color.Yellow("[!] %s", n)
 	}

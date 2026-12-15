@@ -61,6 +61,13 @@ type AppConfig struct {
 	// (v1 or v2), as sent by nginx `proxy_protocol on;` / HAProxy `send-proxy`. Only
 	// allowed with a loopback ListenBind.
 	ProxyProtocol bool `json:"proxy_protocol,omitempty"`
+	// SNIPassthrough is the native alternative to a front proxy: the listener of a
+	// mimic type keeps its public port, reads the TLS ClientHello SNI and forwards
+	// connections whose SNI is listed, raw and unmodified, to a local backend (a panel,
+	// xray, a website). Keyed by mimic type, then by lower-case SNI ("*" = any SNI
+	// other than the tunnel's) to "host:port". The tunnel SNI, the ACME domain and
+	// hellos without SNI always stay with Hedioum. Empty = off.
+	SNIPassthrough map[string]map[string]string `json:"sni_passthrough,omitempty"`
 
 	// Iran Node specific properties
 	ForeignNodes []ForeignNode `json:"foreign_nodes,omitempty"`

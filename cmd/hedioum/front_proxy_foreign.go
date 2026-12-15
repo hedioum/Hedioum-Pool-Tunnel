@@ -16,10 +16,14 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 )
 
-// Front-proxy support on the FOREIGN: nginx stream / HAProxy owns a public port such
-// as 443, shared with another service (a panel, xray, a website), and routes by SNI.
-// The chosen listeners move to a local port (cfg.FrontProxy) on cfg.ListenBind; the
-// mimic's Port stays the public port the hub dials, so pairing does not change.
+// Port sharing on the FOREIGN. Two ways to share a public port such as 443 with
+// another service (a panel, xray, a website):
+//
+//   - Front proxy: nginx stream / HAProxy owns the public port and routes by SNI. The
+//     chosen listeners move to a local port (cfg.FrontProxy) on cfg.ListenBind; the
+//     mimic's Port stays the public port the hub dials, so pairing does not change.
+//   - Native pass-through (cfg.SNIPassthrough): Hedioum keeps the public port, reads
+//     the ClientHello SNI and forwards listed SNIs raw to a local backend.
 //
 // Only implicit-TLS mimics can take part: SSH and the STARTTLS family (smtp, imap,
 // postgres, mysql) start in plaintext, so there is no SNI to route on.
@@ -240,7 +244,7 @@ func removeFrontProxy(cfg *config.AppConfig, types []string) error {
 	return nil
 }
 
-// pruneSharing drops front-proxy entries for mimic types the foreign
+// pruneSharing drops front-proxy and pass-through entries for mimic types the foreign
 // no longer runs (a persona re-resolve or a --mimics edit can remove them), and
 // returns a note for each.
 func pruneSharing(cfg *config.AppConfig) []string {
@@ -256,10 +260,19 @@ func pruneSharing(cfg *config.AppConfig) []string {
 	if removed && len(cfg.FrontProxy) == 0 {
 		cfg.FrontProxy, cfg.ListenBind, cfg.ProxyProtocol = nil, "", false
 	}
+	for _, ty := range sortedKeys(cfg.SNIPassthrough) {
+		if _, ok := mimicByType(cfg, ty); !ok {
+			delete(cfg.SNIPassthrough, ty)
+			notes = append(notes, fmt.Sprintf("%s is no longer a mimic: its SNI pass-through was removed", ty))
+		}
+	}
+	if len(cfg.SNIPassthrough) == 0 {
+		cfg.SNIPassthrough = nil
+	}
 	return notes
 }
 
-// validateSharing checks the final front-proxy settings.
+// validateSharing checks the final front-proxy and pass-through settings.
 func validateSharing(cfg *config.AppConfig) error {
 	if err := validBind(cfg.ListenBind); err != nil {
 		return fmt.Errorf("--bind: %v", err)
@@ -268,9 +281,10 @@ func validateSharing(cfg *config.AppConfig) error {
 		if cfg.ProxyProtocol || cfg.ListenBind != "" {
 			return fmt.Errorf("--bind and --proxy-protocol only apply to listeners behind a front proxy, and none is (use --front-proxy TYPE)")
 		}
-		return nil
+	} else if err := validateFrontProxy(cfg); err != nil {
+		return err
 	}
-	return validateFrontProxy(cfg)
+	return validatePassthrough(cfg)
 }
 
 func validateFrontProxy(cfg *config.AppConfig) error {
@@ -317,7 +331,49 @@ func validateFrontProxy(cfg *config.AppConfig) error {
 	return nil
 }
 
-// validBackend checks a proxy backend: host:port that does not loop back
+// tunnelSNIs are the names that must always reach Hedioum itself.
+func tunnelSNIs(cfg *config.AppConfig) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range cfg.Mimics {
+		if m.ServerName != "" {
+			out[strings.ToLower(m.ServerName)] = true
+		}
+	}
+	if cfg.Domain != "" {
+		out[strings.ToLower(cfg.Domain)] = true
+	}
+	return out
+}
+
+func validatePassthrough(cfg *config.AppConfig) error {
+	tunnel := tunnelSNIs(cfg)
+	for _, ty := range sortedKeys(cfg.SNIPassthrough) {
+		routes := cfg.SNIPassthrough[ty]
+		if !implicitTLSTypes[ty] {
+			return fmt.Errorf("--sni-passthrough %s: only implicit-TLS listeners carry an SNI", ty)
+		}
+		if _, ok := mimicByType(cfg, ty); !ok {
+			return fmt.Errorf("--sni-passthrough %s: the foreign has no such listener", ty)
+		}
+		if _, ok := cfg.FrontProxyLocal(ty); ok {
+			return fmt.Errorf("--sni-passthrough %s: that listener is behind a front proxy; route by SNI there instead", ty)
+		}
+		if len(routes) == 0 {
+			return fmt.Errorf("--sni-passthrough %s: no route", ty)
+		}
+		for sni, be := range routes {
+			if tunnel[sni] {
+				return fmt.Errorf("--sni-passthrough: %s is the tunnel SNI or the certificate domain and always stays with Hedioum", sni)
+			}
+			if err := validBackend(cfg, be); err != nil {
+				return fmt.Errorf("--sni-passthrough %s=%s: %v", sni, be, err)
+			}
+		}
+	}
+	return nil
+}
+
+// validBackend checks a pass-through / proxy backend: host:port that does not loop back
 // into one of Hedioum's own listeners.
 func validBackend(cfg *config.AppConfig, be string) error {
 	host, ps, err := net.SplitHostPort(be)
@@ -337,6 +393,63 @@ func validBackend(cfg *config.AppConfig, be string) error {
 		}
 	}
 	return nil
+}
+
+// parsePassthrough parses "[TYPE:]SNI=HOST:PORT,..." (TYPE defaults to tls; SNI "*" =
+// any SNI that is not the tunnel's). An empty spec clears.
+func parsePassthrough(spec string) (map[string]map[string]string, error) {
+	out := map[string]map[string]string{}
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 || strings.TrimSpace(kv[1]) == "" {
+			return nil, fmt.Errorf("%q is not [TYPE:]SNI=HOST:PORT", part)
+		}
+		ty, sni := "tls", strings.ToLower(strings.TrimSpace(kv[0]))
+		if i := strings.Index(sni, ":"); i >= 0 {
+			ty, sni = sni[:i], sni[i+1:]
+		}
+		if !validSNIKey(sni) {
+			return nil, fmt.Errorf("%q is not a host name (or *)", sni)
+		}
+		if out[ty] == nil {
+			out[ty] = map[string]string{}
+		}
+		out[ty][sni] = strings.TrimSpace(kv[1])
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// formatPassthrough renders the pass-through map as parsePassthrough reads it.
+func formatPassthrough(m map[string]map[string]string) string {
+	var parts []string
+	for _, ty := range sortedKeys(m) {
+		for _, sni := range sortedKeys(m[ty]) {
+			parts = append(parts, fmt.Sprintf("%s:%s=%s", ty, sni, m[ty][sni]))
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func validSNIKey(s string) bool {
+	if s == "*" {
+		return true
+	}
+	if s == "" || len(s) > 253 || s[0] == '.' || s[0] == '-' || strings.HasSuffix(s, ".") {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // foreignPairingToken builds the paste-only pairing token for the hub. The mimic ports

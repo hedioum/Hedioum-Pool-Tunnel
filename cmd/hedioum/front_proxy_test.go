@@ -400,6 +400,65 @@ func TestPrintFrontProxy(t *testing.T) {
 	}
 }
 
+func TestPassthroughSpec(t *testing.T) {
+	m, err := parsePassthrough("Panel.Example.com=127.0.0.1:2053, https-alt:*=127.0.0.1:8080")
+	if err != nil || m["tls"]["panel.example.com"] != "127.0.0.1:2053" || m["https-alt"]["*"] != "127.0.0.1:8080" {
+		t.Fatalf("%v %v", m, err)
+	}
+	if got := formatPassthrough(m); got != "https-alt:*=127.0.0.1:8080,tls:panel.example.com=127.0.0.1:2053" {
+		t.Fatalf("format = %q", got)
+	}
+	if again, _ := parsePassthrough(formatPassthrough(m)); !reflect.DeepEqual(again, m) {
+		t.Fatal("format/parse round trip")
+	}
+	if m, err := parsePassthrough(""); err != nil || m != nil {
+		t.Fatal("empty clears")
+	}
+	for _, bad := range []string{"panel", "panel=", "bad name=127.0.0.1:1", ".x=127.0.0.1:1"} {
+		if _, err := parsePassthrough(bad); err == nil {
+			t.Errorf("%q must be rejected", bad)
+		}
+	}
+}
+
+func TestValidatePassthrough(t *testing.T) {
+	stubPorts(t)
+	with := func(spec string, mut func(*config.AppConfig)) error {
+		cfg := foreignTestCfg()
+		m, err := parsePassthrough(spec)
+		if err != nil {
+			return err
+		}
+		cfg.SNIPassthrough = m
+		if mut != nil {
+			mut(cfg)
+		}
+		return validateSharing(cfg)
+	}
+	if err := with("panel.example.com=127.0.0.1:2053,*=127.0.0.1:8080", nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		spec string
+		mut  func(*config.AppConfig)
+	}{
+		"tunnel SNI":       {"i3.example.test=127.0.0.1:2053", nil},
+		"ACME domain":      {"real.example.test=127.0.0.1:2053", func(c *config.AppConfig) { c.Domain = "real.example.test" }},
+		"STARTTLS mimic":   {"imap:panel.example.com=127.0.0.1:2053", nil},
+		"unknown mimic":    {"smtps:panel.example.com=127.0.0.1:2053", nil},
+		"front-proxied":    {"panel.example.com=127.0.0.1:2053", func(c *config.AppConfig) { c.FrontProxy = map[string]int{"tls": 20443} }},
+		"loop":             {"panel.example.com=127.0.0.1:8443", nil},
+		"bad backend":      {"panel.example.com=nowhere", nil},
+		"bad port":         {"panel.example.com=127.0.0.1:70000", nil},
+		"localhost loop":   {"panel.example.com=localhost:443", nil},
+		"unspecified loop": {"panel.example.com=0.0.0.0:22", nil},
+	} {
+		if err := with(tc.spec, tc.mut); err == nil {
+			t.Errorf("%s: must be rejected", name)
+		}
+	}
+}
+
 // A foreign whose HTTP decoy is disabled stores -1, and the --http-decoy-port flag
 // defaults to the stored value: editing anything else must not trip on it.
 func TestNormalizeHTTPDecoyPort(t *testing.T) {
