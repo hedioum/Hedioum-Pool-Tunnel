@@ -1,0 +1,118 @@
+# Updates of the apps
+
+The Android, Linux and macOS apps (and later Windows) update themselves from the GitHub
+releases of this repository. One version number and one release carry the server and all
+clients.
+
+## How it works
+
+- Every release has a small signed file, `hedioum-manifest.json`, with its signature
+  `hedioum-manifest.json.minisig` (minisign, Ed25519). The manifest names each app file
+  with its SHA-256 and size.
+- The apps carry the **public** key. They download the manifest from
+  `https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest/download/`, check the
+  signature, and install only a file whose size and SHA-256 match it. The signature's
+  trusted comment must be exactly `hedioum <version>`.
+- A build without the public key has updates turned off (the status says `enabled: false`).
+  Nothing is ever installed unchecked.
+- The apps install only a version above the running one. The single exception is a
+  rollback to exactly the version recorded before the last update.
+- Requests are a plain GET without a query string, cookies or IDs, with a generic
+  User-Agent. They go through the tunnel while connected and directly while disconnected.
+- **Linux:** the service downloads into `/var/lib/hedioum-client/update` (root only). It
+  installs with `apt-get`/`dpkg`, `rpm -U` or the tar.gz's `install.sh`, in a separate
+  systemd unit. It also downloads the running version's own signed package, so the user
+  can go back.
+- **macOS:** the service mounts the dmg privately, replaces `/Applications/Hedioum.app`
+  and its own program, and keeps the old app for a rollback. An app kept anywhere else is
+  not updated.
+- **Android:** the service downloads and verifies the APK. The user installs it with
+  Android's installer. Nothing is installed automatically.
+
+## What the owner must create (once)
+
+1. **The key pair.** On an offline or trusted machine with minisign 0.11 or newer:
+
+   ```
+   minisign -G -p minisign.pub -s minisign.key
+   ```
+
+   Give it a strong password when asked. Use `-W` instead only if you accept a key without
+   a password.
+
+2. **The public key in the repository.** Commit `minisign.pub` as
+   `packaging/minisign.pub`. The build scripts read its second line and embed it with
+   `-ldflags "-X github.com/hedioum/Hedioum-Pool-Tunnel/internal/update.PublicKey=…"`:
+   - `apps/mobile/build-go.sh`, which `apps/mobile/build-apk.sh` and `android.yml` call
+   - `scripts/build-linux.sh`, which `linux.yml` calls
+   - `apps/macos/build.sh`, which `client.yml` calls
+   - the Windows build, on its own branch
+
+   `HEDIOUM_UPDATE_KEY=RW…` in the environment overrides the file.
+
+3. **Two GitHub secrets** (Settings → Secrets and variables → Actions):
+   - `MINISIGN_SECRET_KEY`: the whole content of `minisign.key`, both lines
+   - `MINISIGN_PASSWORD`: its password; leave it out for a key made with `-W`
+
+   Optionally, put them in an environment with a required reviewer and add
+   `environment: <name>` to the job in `.github/workflows/sign-release.yml`.
+
+4. **The offline backup.** Keep `minisign.key` and its password in two offline places,
+   for example an encrypted USB stick in one place and the password on paper in another.
+   Never put them on a server or in the repository. Without this key, installed apps
+   cannot be updated again: users would have to install a new version by hand. If the key
+   leaks, anyone who can serve files in place of GitHub can sign an update. To replace the
+   key, publish a release built with the new public key and signed with the old key, then
+   sign from then on with the new one.
+
+5. **The Android signing key.** The system installer updates an app only with an APK
+   signed by the same key as the installed one. Today `android/app/build.gradle.kts` signs
+   release builds with the build machine's debug key, which is different on every CI run.
+   Create a release keystore and keep it offline like the minisign key, for example with
+   `keytool -genkeypair -v -keystore hedioum-release.jks -keyalg EC -groupname secp256r1 -validity 10000 -alias hedioum`.
+   Then add it to the build as secrets: keystore as base64, store password, key alias and
+   key password, used by a `signingConfigs.release` block. Phones with an APK signed by a
+   different key must uninstall it once, which deletes the saved servers.
+
+## Each release
+
+1. Use one version everywhere:
+   - `internal/client/helper.go` `Version`, which the macOS build and the default use
+   - `apps/mobile/pubspec.yaml` `version: X.Y.Z+N`; **N must go up every release**, because
+     Android refuses a lower version code
+   - `VERSION` for `scripts/build-linux.sh`
+   - the server's `AppVersion`
+2. Build the files. The names must stay as the build scripts make them, because
+   `scripts/sign-release.sh` maps them to platform keys:
+
+   | file | platform key |
+   |---|---|
+   | `hedioum-X.Y.Z-android-arm64.apk` | `android-arm64` |
+   | `hedioum-X.Y.Z-android-armv7.apk` | `android-armv7` |
+   | `hedioum-client-X.Y.Z-linux-amd64.deb` / `.rpm` / `.tar.gz` | `linux-amd64-deb` / `-rpm` / `-tar` |
+   | `hedioum-client-X.Y.Z-linux-arm64.deb` / `.rpm` / `.tar.gz` | `linux-arm64-deb` / `-rpm` / `-tar` |
+   | `Hedioum-X.Y.Z.dmg` | `macos-universal` |
+   | `hedioum-X.Y.Z-windows-x64-setup.exe` | `windows-x64` |
+
+3. Create the release `vX.Y.Z` as a **draft** and upload every file.
+4. Run the **Sign release** workflow (Actions → Sign release → Run workflow) with the tag.
+   Tick "critical" for a security fix. It adds the manifest and its signature to the
+   draft.
+5. Publish the release, and keep "Set as the latest release" on. `releases/latest` skips
+   pre-releases and drafts, so the apps see only the latest full release.
+
+Locally the same is `scripts/sign-release.sh DIR X.Y.Z minisign.key packaging/minisign.pub`.
+To check a release by hand:
+
+```
+minisign -V -p packaging/minisign.pub -m hedioum-manifest.json
+```
+
+Notes:
+
+- A rollback on Linux needs the previous release to have a manifest too. Releases from
+  before this system have none, so the first update offers no way back.
+- While the latest release has no manifest (all releases until the first signed one),
+  the apps report "current" and log it.
+- The server program that the apps install or update over SSH is pinned separately, by
+  `serverVersion` and `serverAssets` in `internal/client/provision.go`.
