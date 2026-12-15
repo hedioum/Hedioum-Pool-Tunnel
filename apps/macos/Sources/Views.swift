@@ -377,11 +377,14 @@ struct MainPage: View {
             }
             notices
             serverRow
-            if connected { protection }
-            if connected, let p = s.place { place(p) }
-            if connected { numbers }
-            if let sp = s.speed, connected || sp.running == true { speed(sp) }
-            if let ports = s.ports, !ports.isEmpty { more(ports) }
+            // A stack takes at most 10 views before macOS 14: the cards go in a group.
+            Group {
+                if connected { protection }
+                if connected, let p = s.place { place(p) }
+                if connected { numbers }
+                if let sp = s.speed, connected || sp.running == true { speed(sp) }
+                if let ports = s.ports, !ports.isEmpty { more(ports) }
+            }
             Text(s.settings.mode == "system"
                  ? t("All apps on this Mac", "همه‌ی برنامه‌های مک")
                  : t("Browsers and apps that use the system proxy", "مرورگرها و برنامه‌هایی که پروکسی سیستم را می‌خوانند"))
@@ -758,14 +761,16 @@ struct AddPage: View {
                 .frame(height: 90)
                 .overlay(RoundedRectangle(cornerRadius: Tk.rChip).stroke(Tk.outline))
                 .onChange(of: token) { _ in edited() }
-            if shared {
-                TextField(t("Code", "کد"), text: $code).textFieldStyle(.roundedBorder).font(.h(.mono))
-                    .environment(\.layoutDirection, .leftToRight)
-                    .onChange(of: code) { _ in edited() }
-            }
-            if old {
-                Note(t("This is an old token. Enter the server's address too.", "این توکن قدیمی است. آدرس سرور را هم وارد کنید."))
-                TextField(t("Server address", "آدرس سرور"), text: $host).textFieldStyle(.roundedBorder).onChange(of: host) { _ in edited() }
+            Group {
+                if shared {
+                    TextField(t("Code", "کد"), text: $code).textFieldStyle(.roundedBorder).font(.h(.mono))
+                        .environment(\.layoutDirection, .leftToRight)
+                        .onChange(of: code) { _ in edited() }
+                }
+                if old {
+                    Note(t("This is an old token. Enter the server's address too.", "این توکن قدیمی است. آدرس سرور را هم وارد کنید."))
+                    TextField(t("Server address", "آدرس سرور"), text: $host).textFieldStyle(.roundedBorder).onChange(of: host) { _ in edited() }
+                }
             }
             if let missing {
                 Notice(text: missing, kind: .error)
@@ -782,8 +787,10 @@ struct AddPage: View {
                 .buttonStyle(FilledStyle())
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.busy)
-            Divider()
-            Button(t("No server yet? Set one up", "هنوز سرور ندارید؟ بسازید")) { page = .server }.buttonStyle(.link)
+            Group {
+                Divider()
+                Button(t("No server yet? Set one up", "هنوز سرور ندارید؟ بسازید")) { page = .server }.buttonStyle(.link)
+            }
         }
         .onAppear { model.message = nil }
     }
@@ -1086,13 +1093,15 @@ struct SpeedSection: View {
                 .toggleStyle(.button)
                 .overlay(RoundedRectangle(cornerRadius: Tk.rChip).stroke(Tk.error))
             }
-            Note(t("Green: looks like ordinary traffic, up to 75 Mbit/s.", "سبز: مثل ترافیک معمولی، تا ۷۵ مگابیت."))
-            if fast {
-                Notice(text: noLimit ? t.noLimitWarning + " " + t.speedWarning : t.speedWarning)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-            if s.fastPipes || s.maxPipes > 20 {
-                Button(t("Back to safe values", "برگشت به مقدار امن")) { set(pipes: 20, mbps: Speed.defaultMbps) }.buttonStyle(.link)
+            Group {
+                Note(t("Green: looks like ordinary traffic, up to 75 Mbit/s.", "سبز: مثل ترافیک معمولی، تا ۷۵ مگابیت."))
+                if fast {
+                    Notice(text: noLimit ? t.noLimitWarning + " " + t.speedWarning : t.speedWarning)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+                if s.fastPipes || s.maxPipes > 20 {
+                    Button(t("Back to safe values", "برگشت به مقدار امن")) { set(pipes: 20, mbps: Speed.defaultMbps) }.buttonStyle(.link)
+                }
             }
             Note(model.isOn ? t("A change reconnects the tunnel right away.", "هر تغییر، تانل را همان لحظه دوباره وصل می‌کند.")
                  : t("Applies from the next connection.", "از اتصال بعدی اعمال می‌شود."))
