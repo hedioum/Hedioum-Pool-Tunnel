@@ -101,10 +101,11 @@ begin
   Result := '';
   if FileExists(OldProgram()) then
   begin
+    // Set first: a stop that fails halfway may still have ended the service, and
+    // "install" (run again in DeinitializeSetup) is safe to repeat.
+    OldStopped := True;
     if not Exec(OldProgram(), 'stop-for-upgrade', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      Result := 'The running Hedioum service could not be stopped (code ' + IntToStr(Code) + '). Close Hedioum and try again.'
-    else
-      OldStopped := True;
+      Result := 'The running Hedioum service could not be stopped (code ' + IntToStr(Code) + '). Close Hedioum and try again.';
   end;
 end;
 
