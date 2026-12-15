@@ -139,6 +139,12 @@ func ClientHandshake(conn net.Conn, r io.Reader, token string) (*SecureConn, err
 	if _, err := io.ReadFull(r, saltS); err != nil {
 		return nil, fmt.Errorf("read server salt: %w", err)
 	}
+	// Both directions derive their key the same way from their own salt, so a
+	// peer that echoes our salt would make our own frames decrypt as the
+	// server's (reflection). A real server draws a fresh random salt.
+	if subtle.ConstantTimeCompare(saltS, saltC) == 1 {
+		return nil, errors.New("securestream: server echoed the client salt (reflection)")
+	}
 	rKey, err := deriveKey(psk, saltS)
 	if err != nil {
 		return nil, err

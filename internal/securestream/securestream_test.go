@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,5 +190,24 @@ func TestPaddingVariesFrameSize(t *testing.T) {
 	// Even the smallest frame carries the two AEAD headers/tags for a 1-byte payload.
 	if wantMin := lenHdrLen + tagSize + 1 + tagSize; minSize < wantMin {
 		t.Fatalf("min frame size %d below AEAD overhead floor %d", minSize, wantMin)
+	}
+}
+
+// TestClientRejectsReflectedSalt (S2): a peer that echoes the client's salt
+// would make the client's own frames decrypt as server data; refuse it.
+func TestClientRejectsReflectedSalt(t *testing.T) {
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	go func() {
+		salt := make([]byte, saltSize)
+		if _, err := io.ReadFull(s, salt); err != nil {
+			return
+		}
+		go func() { _, _ = io.Copy(io.Discard, s) }() // swallow the auth frame
+		_, _ = s.Write(salt)                          // reflect the salt back
+	}()
+	if _, err := ClientHandshake(c, c, "token"); err == nil || !strings.Contains(err.Error(), "reflection") {
+		t.Fatalf("reflected salt accepted: %v", err)
 	}
 }
