@@ -512,3 +512,84 @@ func TestHelloMarkOnEveryProfile(t *testing.T) {
 		}
 	}
 }
+
+// TestOldHubRestoresExpiredGrace: a week after the last older hub the grace is
+// gone and such a hub is sent to the decoy. Its auth bytes, seen on the way to
+// the decoy, bring the grace back, so its next dial succeeds.
+func TestOldHubRestoresExpiredGrace(t *testing.T) {
+	cert, err := tlscert.LoadOrCreate(t.TempDir(), "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "0123456789abcdef0123456789abcdef"
+	// A decoy sshd that sends a banner and reads whatever comes.
+	sshd, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sshd.Close()
+	go func() {
+		for {
+			c, err := sshd.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = c.Write([]byte(defaultSSHBanner))
+				_, _ = io.Copy(io.Discard, c)
+			}()
+		}
+	}()
+	for _, proto := range []string{"ssh", "imaps", "smtps"} {
+		t.Run(proto, func(t *testing.T) {
+			compat := NewCompat("auto", "")
+			compat.lastLegacy = time.Now().Add(-30 * 24 * time.Hour)
+			srv := newServerWithCompat(proto, token, &cert, compat)
+			if m, ok := srv.(*SSHMimic); ok {
+				m.DecoyAddr = sshd.Addr().String()
+			}
+			serve := func(c net.Conn) (net.Conn, error) {
+				a, replay, err := srv.Accept(c)
+				if err != nil && replay != nil {
+					go srv.ProxyDecoy(replay)
+					return nil, err
+				}
+				return a, err
+			}
+			// First dial: sent to the decoy.
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				c, err := ln.Accept()
+				if err == nil {
+					_, _ = serve(c)
+				}
+			}()
+			c, err := net.Dial("tcp", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+			if a, err := legacyDial(proto, c, token); err == nil {
+				// The dial itself may pass on bytes it misreads; the tunnel must not work.
+				_, _ = a.Write([]byte("x"))
+			}
+			c.Close()
+			ln.Close()
+			deadline := time.Now().Add(3 * time.Second)
+			for !compat.Grace() && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if !compat.Grace() {
+				t.Fatal("the old hub's auth on the decoy path did not restore the grace")
+			}
+			// Second dial: works.
+			echoPair(t,
+				func(c net.Conn) (net.Conn, error) { return serve(c) },
+				func(c net.Conn) (net.Conn, error) { return legacyDial(proto, c, token) })
+		})
+	}
+}

@@ -228,3 +228,30 @@ func TestClientRejectsKexInit(t *testing.T) {
 		t.Fatalf("want a KEXINIT rejection, got %v", err)
 	}
 }
+
+func TestIsClientAuth(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	c, s := net.Pipe()
+	defer s.Close()
+	got := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, 2048)
+		n, _ := io.ReadAtLeast(s, buf, 32+20+8+16)
+		// Read whatever else the first flight holds (padding).
+		_ = s.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		m, _ := s.Read(buf[n:])
+		got <- buf[:n+m]
+		c.Close()
+	}()
+	_, _ = ClientHandshake(c, c, token)
+	first := <-got
+	if !IsClientAuth(token, first) {
+		t.Fatal("a real client's first flight was not recognized")
+	}
+	if IsClientAuth("another-token-0123456789abcdef01", first) {
+		t.Fatal("recognized under another token")
+	}
+	if IsClientAuth(token, first[:40]) {
+		t.Fatal("recognized from a truncated flight")
+	}
+}

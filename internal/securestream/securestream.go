@@ -18,6 +18,7 @@
 package securestream
 
 import (
+	"bytes"
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/rand"
@@ -373,4 +374,25 @@ func fillRandom(b []byte) {
 		binary.LittleEndian.PutUint64(t[:], mrand.Uint64())
 		copy(b[i:], t[:])
 	}
+}
+
+// IsClientAuth reports whether b starts with a valid client salt and auth frame
+// for token (the first bytes ClientHandshake writes). It checks the frame
+// offline and does not touch any replay filter.
+func IsClientAuth(token string, b []byte) bool {
+	if len(b) < saltSize+lenHdrLen+tagSize+authPlain+tagSize {
+		return false
+	}
+	key, err := deriveKey([]byte(token), b[:saltSize])
+	if err != nil {
+		return false
+	}
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return false
+	}
+	sc := newSecureConn(nil, bytes.NewReader(b[saltSize:]))
+	sc.rAEAD = aead
+	plain, err := sc.readChunk()
+	return err == nil && subtle.ConstantTimeCompare(plain, magic[:]) == 1
 }

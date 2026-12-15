@@ -1,6 +1,10 @@
 package mimic
 
 import (
+	"bytes"
+	"io"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -100,4 +104,61 @@ func (c *Compat) save() {
 	if os.WriteFile(tmp, []byte(data), 0600) == nil {
 		_ = os.Rename(tmp, c.path)
 	}
+}
+
+// legacyTapLimit bounds the bytes a legacy tap looks at.
+const legacyTapLimit = 1024
+
+// tapLegacy watches the first bytes a peer sent to the decoy. When they turn
+// out to be an older hub's valid auth (check), the hub was sent to the decoy
+// only because the grace had ended: the grace is restored, so the hub's next
+// dial succeeds. Strangers see no difference; the decoy gets the same bytes.
+// skipLine drops the first line (the SSH client banner) before check.
+func tapLegacy(replay net.Conn, compat *Compat, skipLine bool, check func([]byte) bool) net.Conn {
+	rc, ok := replay.(*ReplayConn)
+	if !ok || compat == nil || compat.Grace() {
+		return replay
+	}
+	t := &legacyTap{compat: compat, skipLine: skipLine, check: check}
+	return &ReplayConn{Conn: rc.Conn, reader: io.TeeReader(rc.reader, t)}
+}
+
+type legacyTap struct {
+	compat   *Compat
+	skipLine bool
+	check    func([]byte) bool
+	buf      []byte
+	done     bool
+}
+
+func (t *legacyTap) Write(p []byte) (int, error) {
+	if t.done {
+		return len(p), nil
+	}
+	room := legacyTapLimit - len(t.buf)
+	if room > len(p) {
+		room = len(p)
+	}
+	t.buf = append(t.buf, p[:room]...)
+	rest := t.buf
+	if t.skipLine {
+		i := bytes.IndexByte(rest, '\n')
+		if i < 0 {
+			t.done = len(t.buf) >= legacyTapLimit
+			return len(p), nil
+		}
+		rest = rest[i+1:]
+	}
+	if t.check(rest) {
+		t.done = true
+		t.buf = nil
+		t.compat.SawLegacy()
+		slog.Warn("a hub of v0.11 or older was sent to the decoy because the grace for old hubs had ended; the grace is back for 7 days and its next dial will succeed (update the hub, or set legacy_hubs on)")
+		return len(p), nil
+	}
+	if len(t.buf) >= legacyTapLimit {
+		t.done = true
+		t.buf = nil
+	}
+	return len(p), nil
 }

@@ -342,7 +342,10 @@ func performServerHandshake(conn net.Conn, expectedToken string, filter *secures
 	if br.Buffered() == 0 {
 		if !compat.Grace() {
 			// sshd sends its KEXINIT right after the banner exchange; hand over now.
-			return nil, buildReplayConn(conn, rec), errSilentAfterBanner
+			replay := tapLegacy(buildReplayConn(conn, rec), compat, true, func(b []byte) bool {
+				return securestream.IsClientAuth(expectedToken, b)
+			})
+			return nil, replay, errSilentAfterBanner
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(graceWait(conn)))
 		_, err := br.Peek(1)
