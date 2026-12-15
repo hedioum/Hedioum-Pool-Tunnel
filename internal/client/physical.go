@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 )
 
 // Physical dials out of the machine's real network interface, around the tunnel's
@@ -40,7 +42,9 @@ func (p *Physical) control(network, address string, c syscall.RawConn) error {
 
 // DialContext opens a connection outside the tunnel.
 func (p *Physical) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	d := net.Dialer{Timeout: 8 * time.Second, Control: p.control}
+	// The operating system's keep-alive timers, as the hub's pipes use (netx.KeepAlive),
+	// not Go's 15-second probes.
+	d := net.Dialer{Timeout: 8 * time.Second, Control: p.control, KeepAliveConfig: netx.KeepAlive}
 	return d.DialContext(ctx, network, addr)
 }
 
