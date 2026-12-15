@@ -251,12 +251,16 @@ jobs:
           pre=()
           latest=(--latest)
           if [[ $TAG == *-* ]]; then pre=(--prerelease); latest=(--latest=false); fi
+          # The body: docs/RELEASE_NOTES_<tag>.md when it exists, else GitHub's list of changes.
+          notes=(--generate-notes)
+          if [ -s "docs/RELEASE_NOTES_$TAG.md" ]; then notes=(--notes-file "docs/RELEASE_NOTES_$TAG.md"); fi
           # A draft first: releases/latest moves only when every file is in place. A draft
           # left by an earlier run of this tag gets the files again; a published one stays.
           if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
             [ "$draft" = true ] || { echo "::error::$TAG is already published"; exit 1; }
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber assets/*
+            if [ "${notes[0]}" = --notes-file ]; then gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${notes[@]}"; fi
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$TAG" --generate-notes "${pre[@]}" assets/*
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$TAG" "${notes[@]}" "${pre[@]}" assets/*
           fi
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${latest[@]}"

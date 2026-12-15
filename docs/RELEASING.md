@@ -14,11 +14,13 @@ One tag makes one GitHub release with the server and every client, at one versio
 1. Choose the number. It must be above the last server release (v0.11.1 at the time
    of writing). Servers and `install.sh` compare it with `releases/latest`, and a lower
    number would never reach them.
-2. `scripts/set-version.sh X.Y.Z`, then commit. It writes `VERSION`, the client's
+2. Write `docs/RELEASE_NOTES_vX.Y.Z.md`. The release job uses it as the release's text;
+   without it the text is GitHub's generated list of changes.
+3. `scripts/set-version.sh X.Y.Z`, then commit. It writes `VERSION`, the client's
    default version, the pubspec version with the next Android build number, and the
    server's `AppVersion`. `scripts/set-version.sh --check` (also run in CI) shows any
    place that disagrees.
-3. Push the commit, then the tag `vX.Y.Z`. `.github/workflows/release.yml` then runs these
+4. Push the commit, then the tag `vX.Y.Z`. `.github/workflows/release.yml` then runs these
    jobs:
    - `check`: the tag equals `VERSION`, every place agrees, and the server's
      `AppVersion` is the tag.
@@ -35,7 +37,7 @@ One tag makes one GitHub release with the server and every client, at one versio
      `hedioum-manifest.json` with `scripts/sign-release.sh`. It uploads everything to a
      draft and publishes the draft last, so `releases/latest` never points at a
      half-filled release.
-4. `docker-publish.yml` runs on the same tag. It pushes `:X.Y.Z` and, for a release
+5. `docker-publish.yml` runs on the same tag. It pushes `:X.Y.Z` and, for a release
    without a pre-release part, `:latest`.
 
 ## Pre-releases
