@@ -193,11 +193,27 @@ func (ys *YamuxSession) GetAndResetBytes() uint64 {
 	return ys.bytesTransferred.Swap(0)
 }
 
+// Unlimited as a node's BandwidthLimitMbps turns the per-pipe cap off. A cap of 0 or
+// less than 1 still means the 1 Mbit/s floor, so "no limit" is never reached by accident.
+const Unlimited = -1
+
+// unlimitedScaleMbps is what a pipe without a cap must carry before the pool adds one.
+const unlimitedScaleMbps = 100
+
 // UpdateChaosLimit shifts the bandwidth cap randomly and updates the Hard Rate Limiter.
 func (ys *YamuxSession) UpdateChaosLimit() {
 	ys.mu.Lock()
 	defer ys.mu.Unlock()
 
+	if ys.baseLimitMbps < 0 { // Unlimited: no cap, so nothing to vary either
+		ys.currentCapMbps = 0
+		if ys.limiter == nil {
+			ys.limiter = rate.NewLimiter(rate.Inf, 2*1024*1024)
+		} else {
+			ys.limiter.SetLimit(rate.Inf)
+		}
+		return
+	}
 	if ys.jitterMbps == 0 {
 		ys.currentCapMbps = ys.baseLimitMbps
 	} else {
@@ -223,7 +239,8 @@ func (ys *YamuxSession) UpdateChaosLimit() {
 	}
 }
 
-// CurrentCap returns the active fluctuating limit for this specific connection.
+// CurrentCap returns the active fluctuating limit for this specific connection; 0 when
+// it has none (Unlimited).
 func (ys *YamuxSession) CurrentCap() int {
 	ys.mu.RLock()
 	defer ys.mu.RUnlock()

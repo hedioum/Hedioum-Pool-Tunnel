@@ -341,7 +341,7 @@ func (np *NodePool) evaluateHealthAndScale() {
 					"mimic", s.mimicType, "age", s.Age().Round(time.Second), "mb", s.CumulativeBytes()/(1024*1024))
 			} else {
 				// Scale-Up trigger: If this connection is pushing beyond 80% of its Chaos Cap
-				if mbps >= int(float64(cap)*0.8) {
+				if nearCap(mbps, cap) {
 					needsScaleUp = true
 				}
 
@@ -594,4 +594,13 @@ func (np *NodePool) cleanup() {
 		session.Close()
 	}
 	np.sessions = nil
+}
+
+// nearCap reports whether a pipe carrying mbps under cap is busy enough to add another.
+// A pipe without a cap (0) counts as busy from unlimitedScaleMbps on, never from 0.
+func nearCap(mbps, cap int) bool {
+	if cap <= 0 {
+		cap = unlimitedScaleMbps
+	}
+	return mbps >= int(float64(cap)*0.8)
 }
