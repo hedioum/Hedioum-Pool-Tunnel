@@ -295,7 +295,7 @@ func TestProberIMAPDialogue(t *testing.T) {
 		"* OK [CAPABILITY IMAP4rev1", "Dovecot (Ubuntu) ready.",
 		"a1 OK Pre-login capabilities listed",
 		"a2 NO [PRIVACYREQUIRED] Plaintext authentication disallowed",
-		"a3 BAD Error in IMAP command FOO: Unknown command.",
+		"a3 BAD Error in IMAP command received by server.",
 		"* BYE Logging out", "a4 OK Logout completed.",
 	} {
 		if !strings.Contains(got, want) {
@@ -335,7 +335,7 @@ func TestProberSTARTTLSInsideTLS(t *testing.T) {
 	_, _ = tc.Write([]byte("HEDIOTLS" + strings.Repeat("\x03", 48) + "\r\nEHLO y\r\nQUIT\r\n"))
 	got, _ := io.ReadAll(tc)
 	noHTTP(t, "smtp in TLS", got)
-	if !bytes.Contains(got, []byte("250-AUTH PLAIN LOGIN")) || !bytes.Contains(got, []byte("221 2.0.0 Bye")) {
+	if !bytes.Contains(got, []byte("250-AUTH PLAIN\r\n")) || !bytes.Contains(got, []byte("221 2.0.0 Bye")) {
 		t.Fatalf("SMTP inside TLS: %q", got)
 	}
 }

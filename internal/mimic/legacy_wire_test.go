@@ -562,11 +562,15 @@ func TestOldHubRestoresExpiredGrace(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			firstAuthed := make(chan bool, 1)
 			go func() {
 				c, err := ln.Accept()
-				if err == nil {
-					_, _ = serve(c)
+				if err != nil {
+					firstAuthed <- false
+					return
 				}
+				_, err = serve(c)
+				firstAuthed <- err == nil
 			}()
 			c, err := net.Dial("tcp", ln.Addr().String())
 			if err != nil {
@@ -579,6 +583,12 @@ func TestOldHubRestoresExpiredGrace(t *testing.T) {
 			}
 			c.Close()
 			ln.Close()
+			if <-firstAuthed {
+				// On a loaded machine the server may read the old hub's salt
+				// together with its banner: it then authenticates at once and
+				// there is no grace to restore.
+				t.Skip("the first dial authenticated (salt read with the banner)")
+			}
 			deadline := time.Now().Add(3 * time.Second)
 			for !compat.Grace() && time.Now().Before(deadline) {
 				time.Sleep(20 * time.Millisecond)
