@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/update"
 )
 
 // Version of the desktop client.
@@ -55,6 +57,7 @@ type Status struct {
 	Active     string       `json:"active"`
 	Servers    []ServerInfo `json:"servers"`
 	Settings   Settings     `json:"settings"`
+	Update     UpdateStatus `json:"update"`
 }
 
 // ServerInfo is a server without its secret.
@@ -92,6 +95,7 @@ type Helper struct {
 	notify func(Status) // called after every change of state; may be nil
 	// Reaches the internet through the running tunnel; nil: use the local proxy port.
 	tunnel func() *http.Client
+	upd    *updater // nil: updates are off
 }
 
 // KillSwitch keeps everything but the tunnel from leaving the machine.
@@ -109,6 +113,9 @@ func NewHelper(dir, logs, exe string) (*Helper, error) {
 	}
 	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewSystem(dir), lock: NewKillSwitch(dir), event: Event{State: StateDisconnected}}
 	h.spawn = h.runProcess
+	if update.PublicKey != "" {
+		h.attachUpdater(desktopUpdates(dir))
+	}
 	return h, nil
 }
 
@@ -135,6 +142,7 @@ func (h *Helper) Run(ctx context.Context, ln net.Listener) error {
 		}
 	}
 	go h.refreshIranList(ctx)
+	go h.upd.run(ctx)
 	go func() { <-ctx.Done(); ln.Close() }()
 	for {
 		c, err := ln.Accept()
@@ -262,6 +270,8 @@ func (h *Helper) handle(req Request) Response {
 			}
 		}
 		h.mu.Unlock()
+	case jobCheck, jobInstall, jobRollback: // run on; the status follows them
+		err = h.upd.start(req.Cmd)
 	case "diag":
 		text = h.diagnostics()
 	default:
@@ -375,6 +385,7 @@ func (h *Helper) start() error {
 	h.stop, h.done = cancel, done
 	h.event, h.since = Event{State: StateConnecting}, time.Time{}
 	h.drops, h.broke, h.broken = 0, time.Time{}, false
+	h.upd.attempted()
 	h.changed()
 	go h.supervise(ctx, srv.ID, cfg, done)
 	return nil
@@ -475,6 +486,9 @@ func (h *Helper) publish(ev Event) {
 	}
 	h.event = ev
 	h.remember(ev.ServerVer)
+	if ev.State == StateConnected {
+		h.upd.connected()
+	}
 	h.changed()
 }
 
@@ -512,6 +526,7 @@ func (h *Helper) statusLocked() Status {
 	_, locked := h.lock.State()
 	st := Status{Event: h.event, Locked: locked, Version: Version, Active: h.store.Active, Settings: h.store.Settings, Servers: []ServerInfo{}}
 	st.Reconnects = h.drops
+	st.Update = h.upd.status()
 	if !h.broke.IsZero() {
 		st.LastDrop = h.broke.Unix()
 	}
