@@ -88,12 +88,14 @@ func (h *LocalHub) newCore() *hubCore {
 	return &hubCore{m, d}
 }
 
-// clientYamuxConfig bounds what can queue inside one pipe. The hub's 16 MB window lets
-// a download park seconds of data on a slow line, ahead of everything else in the pipe;
-// 4 MB still fills a pipe at 250 ms.
+// clientYamuxConfig bounds what can queue inside one pipe. A download may have a whole
+// window in flight; on a slow line that sits in the line's queue ahead of every other
+// stream, and a video beside it freezes. In the stall lab (scripts/stall-lab.sh, 40/10
+// Mbit/s, 120 ms, 1% loss, a bulk download beside two videos) 4 MB froze 46-48% of the
+// videos, 2 MB 5%, 1 MB none; one download on 80 Mbit/s got 57, 52 and 39 Mbit/s.
 func clientYamuxConfig() *yamux.Config {
 	c := hubYamuxConfig()
-	c.MaxStreamWindowSize = 4 << 20
+	c.MaxStreamWindowSize = 2 << 20
 	c.StreamOpenTimeout = 20 * time.Second
 	c.LogOutput = io.Discard
 	return c
