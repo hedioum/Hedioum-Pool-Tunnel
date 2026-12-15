@@ -155,3 +155,58 @@ func TestPreAuthFloodCannotLockOut(t *testing.T) {
 		t.Fatalf("held %d, budget 16 (+ceiling)", n)
 	}
 }
+
+// TestCeilingOneSourceFloodPaysItself: at the ceiling, with every connection
+// young (a fast flood), a source holding many connections loses its own; a
+// cold hub's burst and a trusted hub's connections stay.
+func TestCeilingOneSourceFloodPaysItself(t *testing.T) {
+	p, now := newTestPreAuth(200) // hard ceiling 250
+	p.trusted.Add("10.0.0.8")
+	var hub []*fakeConn
+	for i := 0; i < 17; i++ { // a cold hub opens its pool
+		c := &fakeConn{}
+		hub = append(hub, c)
+		p.Admit("10.0.0.9", c)
+	}
+	trustedHub := &fakeConn{}
+	p.Admit("10.0.0.8", trustedHub)
+	for i := 0; i < 2000; i++ { // one address floods, all young
+		*now = now.Add(time.Millisecond)
+		p.Admit("203.0.113.5", &fakeConn{})
+	}
+	for i, c := range hub {
+		if c.closed {
+			t.Fatalf("the cold hub's connection %d was evicted by a one-source flood", i)
+		}
+	}
+	if trustedHub.closed {
+		t.Fatal("the trusted hub's connection was evicted by a one-source flood")
+	}
+}
+
+// TestCeilingManySourceFloodAgesOut: a flood from many addresses (one
+// connection each) loses its oldest connections first, not a cold hub's
+// fresh burst.
+func TestCeilingManySourceFloodAgesOut(t *testing.T) {
+	p, now := newTestPreAuth(200) // hard ceiling 250
+	for i := 0; i < 250; i++ {
+		*now = now.Add(time.Millisecond)
+		p.Admit(SourceKey(net.IPv4(198, 51, byte(i/250), byte(i%250)).String()), &fakeConn{})
+	}
+	var hub []*fakeConn
+	for i := 0; i < 17; i++ {
+		*now = now.Add(time.Millisecond)
+		c := &fakeConn{}
+		hub = append(hub, c)
+		p.Admit("10.0.0.9", c)
+	}
+	for i := 0; i < 200; i++ { // the flood goes on, still young
+		*now = now.Add(time.Millisecond)
+		p.Admit(SourceKey(net.IPv4(198, 52, byte(i/250), byte(i%250)).String()), &fakeConn{})
+	}
+	for i, c := range hub {
+		if c.closed {
+			t.Fatalf("the cold hub's connection %d was evicted before older flood connections", i)
+		}
+	}
+}
