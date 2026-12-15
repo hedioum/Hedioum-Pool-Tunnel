@@ -103,6 +103,13 @@ func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConf
 // its PROXY header.
 const proxyHeaderTimeout = 5 * time.Second
 
+// proxiedBindRetries x proxiedBindBackoff is how long a front-proxied listener keeps
+// trying to bind its local port.
+const (
+	proxiedBindRetries = 10
+	proxiedBindBackoff = 500 * time.Millisecond
+)
+
 // startMimicListener binds one port and serves it with the given mimic.
 func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *securestream.ReplayFilter, certMgr *tlscert.CertManager) {
 	m, err := buildServerMimic(cfg, ml, filter, certMgr)
@@ -120,6 +127,12 @@ func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *
 		listenAddr = net.JoinHostPort(cfg.FrontProxyBind(), strconv.Itoa(local))
 	}
 	listener, err := net.Listen("tcp", listenAddr)
+	// A local port behind the proxy can be held for a moment by an outgoing loopback
+	// connection that took it as its source port: retry briefly before giving up.
+	for i := 0; err != nil && proxied && i < proxiedBindRetries; i++ {
+		time.Sleep(proxiedBindBackoff)
+		listener, err = net.Listen("tcp", listenAddr)
+	}
 	if err != nil {
 		slog.Error("failed to bind mimic listener", "type", ml.Type, "addr", listenAddr, "err", err)
 		return

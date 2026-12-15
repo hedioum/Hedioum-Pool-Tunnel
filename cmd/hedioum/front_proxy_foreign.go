@@ -308,7 +308,6 @@ func validateFrontProxy(cfg *config.AppConfig) error {
 	if cfg.HTTPDecoyPort > 0 {
 		used[cfg.HTTPDecoyPort] = "the HTTP decoy"
 	}
-	lo, hi := ephemeralRange()
 	for _, ty := range sortedKeys(cfg.FrontProxy) {
 		local := cfg.FrontProxy[ty]
 		if ty == "ssh" || !implicitTLSTypes[ty] {
@@ -320,15 +319,27 @@ func validateFrontProxy(cfg *config.AppConfig) error {
 		if err := validPort(local); err != nil {
 			return fmt.Errorf("%s local port: %v", ty, err)
 		}
-		if local >= lo && local <= hi {
-			return fmt.Errorf("%s local port %d is inside the kernel's ephemeral range %d-%d, where outgoing connections can hold it; pick one below %d", ty, local, lo, hi, lo)
-		}
 		if other, taken := used[local]; taken {
 			return fmt.Errorf("%s local port %d is already %s", ty, local, other)
 		}
 		used[local] = fmt.Sprintf("the local port of %s", ty)
 	}
 	return nil
+}
+
+// sharingWarnings lists settings that work but deserve a look: a local port inside the
+// kernel's ephemeral range can be held by an outgoing connection when the daemon starts
+// (it retries the bind for a few seconds). A warning, not an error, because some hosts
+// widen the range on purpose.
+func sharingWarnings(cfg *config.AppConfig) []string {
+	var out []string
+	lo, hi := ephemeralRange()
+	for _, ty := range sortedKeys(cfg.FrontProxy) {
+		if local := cfg.FrontProxy[ty]; local >= lo && local <= hi {
+			out = append(out, fmt.Sprintf("%s local port %d is inside the kernel's ephemeral port range %d-%d: an outgoing connection can hold it; --front-proxy-local %s=PORT picks another", ty, local, lo, hi, ty))
+		}
+	}
+	return out
 }
 
 // tunnelSNIs are the names that must always reach Hedioum itself.
@@ -385,7 +396,7 @@ func validBackend(cfg *config.AppConfig, be string) error {
 		return fmt.Errorf("invalid port")
 	}
 	ip := net.ParseIP(host)
-	if host == "localhost" || (ip != nil && (ip.IsLoopback() || ip.IsUnspecified())) {
+	if host == "localhost" || (ip != nil && (ip.IsLoopback() || ip.IsUnspecified() || isLocalAddr(ip))) {
 		for _, m := range cfg.Mimics {
 			if m.Port == p {
 				return fmt.Errorf("port %d is Hedioum's own %s listener (a loop)", p, m.Type)
@@ -393,6 +404,20 @@ func validBackend(cfg *config.AppConfig, be string) error {
 		}
 	}
 	return nil
+}
+
+// isLocalAddr reports whether ip is assigned to this host (a var for tests).
+var isLocalAddr = func(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // parsePassthrough parses "[TYPE:]SNI=HOST:PORT,..." (TYPE defaults to tls; SNI "*" =
@@ -503,6 +528,10 @@ func runForeignFrontProxyMenu(cfg *config.AppConfig) {
 	case strings.HasPrefix(choice, "Show"):
 		showForeignFrontProxy(cfg)
 	case strings.HasPrefix(choice, "Remove"):
+		if len(cfg.FrontProxy) == 0 {
+			color.Yellow("[!] No listener is behind a front proxy; nothing to remove.")
+			return
+		}
 		_ = removeFrontProxy(cfg, []string{"all"})
 		saveAndRestart(cfg)
 		color.Yellow("[!] Remove the Hedioum entries from nginx / HAProxy: the listeners own their public ports again.")
@@ -575,6 +604,9 @@ func runChooseFrontProxied(cfg *config.AppConfig) {
 	if err := validateSharing(&next); err != nil {
 		color.Red("[x] %v", err)
 		return
+	}
+	for _, w := range sharingWarnings(&next) {
+		color.Yellow("[!] %s", w)
 	}
 	*cfg = next
 	saveAndRestart(cfg)

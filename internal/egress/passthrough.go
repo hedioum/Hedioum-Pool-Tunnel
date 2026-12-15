@@ -21,10 +21,12 @@ import (
 // the tunnel SNI, the ACME domain, hellos without SNI, anything that is not TLS — goes
 // through the mimic exactly as before, with the peeked bytes replayed first.
 
-const (
-	helloPeekTimeout   = 10 * time.Second
-	passthroughDialTTL = 5 * time.Second
-)
+// helloPeekTimeout matches the TLS mimic's own handshake deadline, so a client that
+// stalls before finishing its hello is treated exactly as without pass-through (a var
+// for tests).
+var helloPeekTimeout = 15 * time.Second
+
+const passthroughDialTTL = 5 * time.Second
 
 var errHelloRead = errors.New("client hello read")
 
@@ -74,7 +76,15 @@ func (r *sniRouter) backendFor(sni string) string {
 
 // handle routes one accepted connection.
 func (r *sniRouter) handle(conn net.Conn, m mimic.ServerMimic, label string) {
-	sni, ok, prefix := peekClientHello(conn, helloPeekTimeout)
+	sni, ok, prefix, err := peekClientHello(conn, helloPeekTimeout)
+	var ne net.Error
+	if !ok && errors.As(err, &ne) && ne.Timeout() {
+		// Same as the mimic after its 15 s handshake deadline: the decoy gets the raw
+		// connection with the deadline already expired.
+		m.ProxyDecoy(conn)
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
 	if ok {
 		if be := r.backendFor(sni); be != "" {
 			if backend, err := net.DialTimeout("tcp", be, passthroughDialTTL); err == nil {
@@ -91,17 +101,18 @@ func (r *sniRouter) handle(conn net.Conn, m mimic.ServerMimic, label string) {
 // peekClientHello reads the ClientHello with the standard library's own parser and
 // returns its SNI plus every byte read, so the connection can be replayed unchanged.
 // ok is false when the bytes are not a TLS ClientHello (or none arrived in time).
-func peekClientHello(conn net.Conn, timeout time.Duration) (sni string, ok bool, prefix []byte) {
+// The connection's deadline is left as set (the caller clears it), so a timeout looks
+// exactly like the mimic's own handshake deadline.
+func peekClientHello(conn net.Conn, timeout time.Duration) (sni string, ok bool, prefix []byte, err error) {
 	var buf bytes.Buffer
-	_ = conn.SetReadDeadline(time.Now().Add(timeout))
-	_ = tls.Server(readOnlyConn{Conn: conn, r: io.TeeReader(conn, &buf)}, &tls.Config{
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	err = tls.Server(readOnlyConn{Conn: conn, r: io.TeeReader(conn, &buf)}, &tls.Config{
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
 			sni, ok = h.ServerName, true
 			return nil, errHelloRead
 		},
 	}).Handshake()
-	_ = conn.SetReadDeadline(time.Time{})
-	return sni, ok, buf.Bytes()
+	return sni, ok, buf.Bytes(), err
 }
 
 // splice forwards the client to the backend: the peeked bytes first, then both

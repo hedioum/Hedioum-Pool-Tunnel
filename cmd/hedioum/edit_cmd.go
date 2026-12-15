@@ -306,6 +306,9 @@ func cmdEditForeign(args []string) {
 	if tokenNote != "unchanged" {
 		color.Yellow("    [!] The token changed — update every Iran hub node that dials this server.")
 	}
+	if len(cfg.FrontProxy) > 0 {
+		color.Cyan("    [i] A front proxy is in use: if the SNI or a port changed, print its config again (hedioum-tunnel front-proxy).")
+	}
 	restartDaemon()
 }
 
@@ -540,5 +543,11 @@ func applySharingFlags(cfg *config.AppConfig, f sharingFlags) error {
 	for _, n := range pruneSharing(cfg) {
 		color.Yellow("[!] %s", n)
 	}
-	return validateSharing(cfg)
+	if err := validateSharing(cfg); err != nil {
+		return err
+	}
+	for _, w := range sharingWarnings(cfg) {
+		color.Yellow("[!] %s", w)
+	}
+	return nil
 }

@@ -43,6 +43,10 @@ hedioum-tunnel edit-foreign --sni-passthrough ''        # off
 - The tunnel SNI, the `--domain`, ClientHellos without SNI and anything that is not TLS
   always stay with Hedioum. A listed SNI whose backend is down is served by Hedioum too.
 - The backend sees `127.0.0.1` as the client address (no PROXY header is sent).
+- Check every hub's SNI first (`edit-node --tls-servername`, or the token from
+  `pairing-token`): a hub that sends a name other than the foreign's tunnel SNI is sent
+  to the backend under `*` (or a listed name), and only that mimic stops working. The
+  same holds after you change the tunnel SNI later.
 - The tunnel's own traffic is not changed in any way; only connections with a listed SNI
   take the other path.
 
@@ -51,9 +55,10 @@ hedioum-tunnel edit-foreign --sni-passthrough ''        # off
 nginx or HAProxy owns the public port. The chosen Hedioum listeners move to a local port
 on 127.0.0.1; their public port does not change, so the hub keeps dialling the same port
 and the pairing token stays the same. The local port is `20000 + port % 10000`
-(443 -> 20443, 8443 -> 28443, 2083 -> 22083): below Linux's ephemeral port range
-(32768-60999), so an outgoing connection cannot hold it when Hedioum restarts. Choose it
-yourself with `--front-proxy-local TYPE=PORT` if it is taken.
+(443 -> 20443, 8443 -> 28443, 2083 -> 22083): below Linux's default ephemeral port range
+(32768-60999), where an outgoing connection could hold it when Hedioum restarts (you are
+warned if your kernel's range covers it). Choose it yourself with
+`--front-proxy-local TYPE=PORT` if it is taken.
 
 ```
 hedioum-tunnel edit-foreign --tls-servername cdn.example.com --front-proxy tls

@@ -142,8 +142,9 @@ func runInteractiveDashboard(cfg *config.AppConfig) {
 			}
 
 		case strings.Contains(action, "Edit Foreign Configuration"):
-			editForeignConfig(cfg)
-			saveAndRestart(cfg)
+			if editForeignConfig(cfg) {
+				saveAndRestart(cfg)
+			}
 
 		case strings.Contains(action, "Remove Existing Egress Node"):
 			if len(cfg.ForeignNodes) == 0 {

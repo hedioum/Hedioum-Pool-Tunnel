@@ -235,7 +235,7 @@ func TestPeekClientHello(t *testing.T) {
 	go func() {
 		_ = tls.Client(a, &tls.Config{ServerName: "peek.example.test", InsecureSkipVerify: true}).Handshake()
 	}()
-	sni, ok, prefix := peekClientHello(b, 2*time.Second)
+	sni, ok, prefix, _ := peekClientHello(b, 2*time.Second)
 	if !ok || sni != "peek.example.test" || len(prefix) < 5 || prefix[0] != 0x16 {
 		t.Fatalf("sni=%q ok=%v prefix=%d", sni, ok, len(prefix))
 	}
@@ -244,8 +244,46 @@ func TestPeekClientHello(t *testing.T) {
 	defer c.Close()
 	defer d.Close()
 	go func() { _, _ = io.WriteString(c, "GET / HTTP/1.0\r\n\r\n") }()
-	sni, ok, prefix = peekClientHello(d, 2*time.Second)
+	sni, ok, prefix, _ = peekClientHello(d, 2*time.Second)
 	if ok || sni != "" || !strings.HasPrefix(string(prefix), "GET") {
 		t.Fatalf("plain HTTP: sni=%q ok=%v prefix=%q", sni, ok, prefix)
 	}
+}
+
+// fakeMimic records which path a connection took.
+type fakeMimic struct{ decoy, accepted chan net.Conn }
+
+func (f *fakeMimic) Accept(c net.Conn) (net.Conn, net.Conn, error) {
+	f.accepted <- c
+	return nil, c, securestream.ErrAuth
+}
+func (f *fakeMimic) ProxyDecoy(c net.Conn) { f.decoy <- c }
+func (f *fakeMimic) Name() string          { return "fake" }
+
+// A client that stalls inside its hello is handed to the decoy on the raw connection
+// once the mimic's own handshake deadline passes, as without pass-through.
+func TestPassthroughStalledHelloGoesToDecoy(t *testing.T) {
+	old := helloPeekTimeout
+	helloPeekTimeout = 200 * time.Millisecond
+	defer func() { helloPeekTimeout = old }()
+	r := &sniRouter{routes: map[string]string{"*": "127.0.0.1:1"}, tunnel: map[string]bool{}}
+	f := &fakeMimic{decoy: make(chan net.Conn, 1), accepted: make(chan net.Conn, 1)}
+	client, server := net.Pipe()
+	defer client.Close()
+	go r.handle(server, f, "tls")
+	go func() { _, _ = client.Write([]byte{0x16, 0x03, 0x01, 0x02, 0x00, 0x01}) }() // half a hello
+	select {
+	case c := <-f.decoy:
+		if c != server {
+			t.Fatal("the decoy must get the raw connection")
+		}
+		if _, err := c.Read(make([]byte, 1)); err == nil {
+			t.Fatal("the deadline must already be expired, as after the mimic's handshake timeout")
+		}
+	case <-f.accepted:
+		t.Fatal("a stalled hello must not reach the mimic handshake again")
+	case <-time.After(3 * time.Second):
+		t.Fatal("nothing happened")
+	}
+	server.Close()
 }

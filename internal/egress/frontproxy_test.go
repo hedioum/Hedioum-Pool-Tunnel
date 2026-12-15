@@ -158,3 +158,25 @@ func TestOnlyChosenMimicsAreBehindTheProxy(t *testing.T) {
 		t.Fatal("an unchosen listener must stay on all interfaces")
 	}
 }
+
+// A front-proxied listener whose local port is briefly taken keeps trying to bind it.
+func TestFrontProxiedListenerRetriesBind(t *testing.T) {
+	hold, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := hold.Addr().(*net.TCPAddr).Port
+	cfg := &config.AppConfig{Role: "foreign", AuthToken: frontProxyToken, DecoyStyle: "apache", FrontProxy: map[string]int{"tls": port}}
+	certMgr, err := tlscert.NewCertManager(t.TempDir(), "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go startMimicListener(cfg, config.MimicListener{Type: "tls", Port: 443}, securestream.NewReplayFilter(0), certMgr)
+	time.Sleep(time.Second)
+	hold.Close()
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	waitListening(t, addr)
+	if err := handshake(addr, false); err != nil {
+		t.Fatalf("the listener must come up once the port is free: %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net"
 	"reflect"
 	"regexp"
 	"sort"
@@ -160,7 +161,6 @@ func TestValidateSharingErrors(t *testing.T) {
 			}
 		}},
 		{"domain differs from SNI", "renewal", func(c *config.AppConfig) { c.Domain = "real.example.test" }},
-		{"local in ephemeral range", "ephemeral", func(c *config.AppConfig) { c.FrontProxy["tls"] = 48443 }},
 		{"local is a public port", "public port of https-alt", func(c *config.AppConfig) { c.FrontProxy["tls"] = 8443 }},
 		{"local is the HTTP decoy", "HTTP decoy", func(c *config.AppConfig) { c.FrontProxy["tls"] = 80 }},
 		{"local is the decoy sshd", "decoy sshd", func(c *config.AppConfig) { c.FrontProxy["tls"] = 2022 }},
@@ -185,10 +185,23 @@ func TestValidateSharingErrors(t *testing.T) {
 			t.Error("bind / PROXY protocol without a front proxy must be rejected")
 		}
 	}
-	// The kernel's actual range is honoured.
+	// A local port in the kernel's ephemeral range works but is warned about, using the
+	// kernel's actual range.
+	cfg := foreignTestCfg()
+	cfg.FrontProxy = map[string]int{"tls": 48443}
+	if err := validateSharing(cfg); err != nil {
+		t.Fatalf("an ephemeral local port is a warning, not an error: %v", err)
+	}
+	if w := sharingWarnings(cfg); len(w) != 1 || !strings.Contains(w[0], "ephemeral") {
+		t.Fatalf("warnings = %v", w)
+	}
+	cfg.FrontProxy["tls"] = 20443
+	if w := sharingWarnings(cfg); len(w) != 0 {
+		t.Fatalf("20443 must not be warned about: %v", w)
+	}
 	ephemeralRange = func() (int, int) { return 10000, 30000 }
-	if err := proxied(func(*config.AppConfig) {}); err == nil || !strings.Contains(err.Error(), "ephemeral") {
-		t.Fatalf("a narrower kernel range must be honoured: %v", err)
+	if w := sharingWarnings(cfg); len(w) != 1 {
+		t.Fatalf("a wider kernel range must be honoured: %v", w)
 	}
 }
 
@@ -435,7 +448,10 @@ func TestValidatePassthrough(t *testing.T) {
 		}
 		return validateSharing(cfg)
 	}
-	if err := with("panel.example.com=127.0.0.1:2053,*=127.0.0.1:8080", nil); err != nil {
+	local := isLocalAddr
+	isLocalAddr = func(ip net.IP) bool { return ip.Equal(net.ParseIP("198.51.100.7")) }
+	defer func() { isLocalAddr = local }()
+	if err := with("panel.example.com=127.0.0.1:2053,*=198.51.100.7:2053", nil); err != nil {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {
@@ -452,6 +468,7 @@ func TestValidatePassthrough(t *testing.T) {
 		"bad port":         {"panel.example.com=127.0.0.1:70000", nil},
 		"localhost loop":   {"panel.example.com=localhost:443", nil},
 		"unspecified loop": {"panel.example.com=0.0.0.0:22", nil},
+		"own public IP":    {"panel.example.com=198.51.100.7:443", nil},
 	} {
 		if err := with(tc.spec, tc.mut); err == nil {
 			t.Errorf("%s: must be rejected", name)
@@ -482,5 +499,30 @@ func TestNormalizeHTTPDecoyPort(t *testing.T) {
 		if p == 80 {
 			t.Fatal("a disabled decoy must not be opened")
 		}
+	}
+}
+
+// The edit wizard refuses an edit that breaks the front proxy, and can restore the
+// config it started from.
+func TestWizardSharingCheck(t *testing.T) {
+	stubPorts(t)
+	cfg := foreignTestCfg()
+	cfg.FrontProxy = map[string]int{"tls": 20443}
+	cfg.SNIPassthrough = map[string]map[string]string{"https-alt": {"panel.example.test": "127.0.0.1:2053"}}
+	orig := cloneSharingState(cfg)
+	if !checkSharingAfterEdit(cfg) {
+		t.Fatal("a valid config must pass")
+	}
+	cfg.Domain = "other.example.test" // the wizard changed the domain, not the SNI
+	cfg.Mimics = cfg.Mimics[:2]       // and dropped https-alt
+	if checkSharingAfterEdit(cfg) {
+		t.Fatal("a domain that differs from the tunnel SNI must be refused")
+	}
+	if cfg.SNIPassthrough != nil || orig.SNIPassthrough["https-alt"] == nil || len(orig.Mimics) != 4 {
+		t.Fatal("the snapshot must not share state with the edited config")
+	}
+	*cfg = *orig
+	if cfg.Domain != "" || cfg.FrontProxy["tls"] != 20443 || len(cfg.Mimics) != 4 {
+		t.Fatalf("restore failed: %+v", cfg)
 	}
 }

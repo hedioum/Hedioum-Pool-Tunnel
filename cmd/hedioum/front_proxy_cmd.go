@@ -192,6 +192,9 @@ func printFrontProxy(w io.Writer, cfg *config.AppConfig, kind string, backends m
 	if len(entries) == 0 {
 		return fmt.Errorf("no listener is behind a front proxy (edit-foreign --front-proxy TYPE, or the menu)")
 	}
+	for _, warn := range sharingWarnings(cfg) {
+		fmt.Fprintf(w, "# WARNING: %s\n", warn)
+	}
 	p := frontPlan{SNI: foreignSNI(cfg), ProxyProtocol: cfg.ProxyProtocol, Entries: entries, Backends: backends}
 	fmt.Fprintln(w, "# Front-proxy configuration (printed only; nothing was changed)")
 	if len(backends) == 0 {
