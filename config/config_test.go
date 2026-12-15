@@ -162,4 +162,21 @@ func TestSaveLoadAtomicWithBackup(t *testing.T) {
 	if _, err := LoadConfig(); err == nil || errors.Is(err, ErrNoConfig) {
 		t.Fatalf("corrupt file: %v", err)
 	}
+	// Replacing it on purpose keeps the corrupt text in a dated copy and leaves
+	// the last good .bak alone, however often it is saved again.
+	for i := 0; i < 2; i++ {
+		if err := SaveConfig(&AppConfig{Role: "iran", AuthToken: "cccc"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	matches, _ := filepath.Glob(path + ".corrupt-*")
+	if len(matches) != 1 {
+		t.Fatalf("corrupt copies: %v", matches)
+	}
+	if c, _ := os.ReadFile(matches[0]); string(c) != "{not json" {
+		t.Fatalf("corrupt copy holds %q", c)
+	}
+	if bak, _ := os.ReadFile(path + ".bak"); !strings.Contains(string(bak), `"bbbb"`) && !strings.Contains(string(bak), `"cccc"`) {
+		t.Fatalf(".bak lost the last good config: %s", bak)
+	}
 }

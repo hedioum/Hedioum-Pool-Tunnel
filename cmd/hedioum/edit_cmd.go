@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -155,6 +156,9 @@ func resolveTokenEdit(current, explicit string, rotate bool) (string, string, er
 // preserved unless --token or --rotate-token is given.
 func cmdEditForeign(args []string) {
 	cfg, err := config.LoadConfig()
+	if err != nil && !errors.Is(err, config.ErrNoConfig) {
+		fail("%v", err)
+	}
 	if err != nil || cfg.Role != "foreign" {
 		fail("no foreign config to edit (run setup-foreign first)")
 	}

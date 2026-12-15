@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // AppConfig represents the root structure of the application configuration
@@ -279,7 +280,8 @@ func parseConfig(data []byte) (*AppConfig, error) {
 //
 // The write is atomic: the new file is written to a temp file in the same
 // directory, synced and renamed over the old one, so a crash or a full disk
-// never leaves a truncated config. The previous config is kept as <path>.bak.
+// never leaves a truncated config. The previous config is kept as <path>.bak
+// (an unreadable one as <path>.corrupt-<time>, leaving .bak alone).
 func SaveConfig(cfg *AppConfig) error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("not saved: %w", err)
@@ -298,7 +300,13 @@ func SaveConfig(cfg *AppConfig) error {
 	}
 
 	if old, err := os.ReadFile(path); err == nil && len(old) > 0 {
-		if err := writeAtomic(path+".bak", old, 0600); err != nil {
+		backup := path + ".bak"
+		if _, perr := parseConfig(old); perr != nil {
+			// An unreadable config (replaced only on purpose, e.g. setup-foreign
+			// --force) gets its own dated copy, so the last good .bak survives.
+			backup = path + ".corrupt-" + time.Now().UTC().Format("20060102T150405Z")
+		}
+		if err := writeAtomic(backup, old, 0600); err != nil {
 			return fmt.Errorf("back up %s: %w", path, err)
 		}
 	}

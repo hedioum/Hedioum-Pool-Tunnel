@@ -98,6 +98,7 @@ func cmdSetupForeign(args []string) {
 	moveSSH := fs.Bool("move-ssh", false, "relocate OpenSSH to --decoy-port")
 	httpDecoyPort := fs.Int("http-decoy-port", 80, "plaintext web decoy port (0 to disable)")
 	token := fs.String("token", "", "auth token (generated if empty)")
+	force := fs.Bool("force", false, "replace an existing configuration that cannot be read")
 	publicIP := fs.String("public-ip", "", "public IP to embed in the pairing token (auto-detected if empty)")
 	_ = fs.Parse(args)
 
@@ -239,6 +240,10 @@ func cmdSetupForeign(args []string) {
 		httpDecoy = -1
 	} else if err := validPort(httpDecoy); err != nil {
 		fail("--http-decoy-port: %v", err)
+	}
+
+	if _, lerr := config.LoadConfig(); lerr != nil && !errors.Is(lerr, config.ErrNoConfig) && !*force {
+		fail("%v\n    Fix that file, or pass --force to replace it (it is kept as a .corrupt-<time> copy).", lerr)
 	}
 
 	cfg := &config.AppConfig{
