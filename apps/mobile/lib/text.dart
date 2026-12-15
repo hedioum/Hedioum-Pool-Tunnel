@@ -8,13 +8,84 @@ class T {
 
   String call(String en, String fa) => this.fa ? fa : en;
 
+  /// What the tunnel is; the button's action is [action].
   String state(String s) => switch (s) {
-    'connected' => this('Connected', 'وصل'),
+    'connected' => this('Connected', 'وصل است'),
     'connecting' => this('Connecting…', 'در حال اتصال…'),
     'reconnecting' => this('Reconnecting…', 'در حال اتصال دوباره…'),
     'error' => this('Not connected', 'وصل نشد'),
-    _ => this('Disconnected', 'قطع'),
+    _ => this('Disconnected', 'قطع است'),
   };
+
+  String action(bool on) => on ? this('Disconnect', 'قطع کردن') : this('Connect', 'وصل شدن');
+
+  /// A count inside a sentence: Persian digits in Persian prose. Addresses, ports and
+  /// measurements keep Latin digits everywhere.
+  String n(int v) => fa ? v.toString().split('').map((c) => '۰۱۲۳۴۵۶۷۸۹'[c.codeUnitAt(0) - 48]).join() : '$v';
+
+  /// "9 of 10 ports OK".
+  String portsOk(int ok, int all) => this('$ok of $all ports OK', '${n(ok)} از ${n(all)} پورت سالم');
+
+  String get protectionOn => this('Protection: internet is blocked if the tunnel drops', 'محافظت: اگر تانل قطع شود اینترنت بسته می‌شود');
+  String get protectionOff => this('Protection off: your real address can leak', 'محافظت خاموش: آی‌پی واقعی ممکن است لو برود');
+  String get protectionFailed =>
+      this('The kill switch could not start. Save a report and send it.', 'قطع خودکار اینترنت فعال نشد. گزارش را ذخیره کنید و بفرستید.');
+  String get aboveSafe => this('Speed above the safe zone', 'سرعت بالاتر از محدوده‌ی امن');
+
+  String preset(String p) => switch (p) {
+    'careful' => this('Careful', 'محتاط'),
+    'fast' => this('Fast', 'سریع'),
+    _ => this('Balanced', 'متعادل'),
+  };
+
+  String get speedWarning => this(
+    'Above 75 Mbit/s the traffic is easier to detect. Your server may get blocked.',
+    'بالاتر از ۷۵ مگابیت، ترافیک راحت‌تر شناسایی می‌شود و ممکن است سرور فیلتر شود.',
+  );
+
+  String get noLimitWarning => this('Only for server-to-server or very fast links.', 'فقط برای ارتباط سرور به سرور یا خط خیلی سریع.');
+
+  String get speedTestCost => this(
+    'It uses about 50 MB and makes heavy traffic. Use it rarely.',
+    'حدود ۵۰ مگابایت مصرف می‌کند و ترافیک پرحجمی می‌سازد. کم استفاده کنید.',
+  );
+
+  /// The share of the line the tunnel gives, as a sentence.
+  String verdict(int percent) => this('The tunnel gives $percent% of your line', 'تانل ${n(percent)}٪ از خط شما را می‌دهد');
+
+  String updateReady(String v) => this('Version $v is ready', 'نسخه‌ی $v آماده است');
+
+  String? updateProblem(String? code, String? error) => switch (code) {
+    null || '' => error,
+    'offline' => this('The update server could not be reached.', 'سرور به‌روزرسانی در دسترس نبود.'),
+    'bad_signature' => this(
+      'The download did not carry Hedioum\'s signature and was thrown away.',
+      'فایل دانلودشده امضای هدیوم را نداشت و پاک شد.',
+    ),
+    'no_asset' => this('This version has no file for this device yet.', 'این نسخه هنوز فایلی برای این دستگاه ندارد.'),
+    _ => this('The update failed: ', 'به‌روزرسانی انجام نشد: ') + (error ?? ''),
+  };
+
+  String checkEvery(String v) => switch (v) {
+    'weekly' => this('Weekly', 'هفتگی'),
+    'never' => this('Never', 'هرگز'),
+    _ => this('Daily', 'روزانه'),
+  };
+
+  /// Which side must update so the two work together again.
+  String? compat(String c) => switch (c) {
+    'update_server' => this(
+      'This server runs a Hedioum too old for this app. The server must be updated.',
+      'هدیوم روی این سرور برای این برنامه قدیمی است. سرور باید به‌روز شود.',
+    ),
+    'update_app' => this('This server is newer than this app. Update the app.', 'این سرور از این برنامه تازه‌تر است. برنامه را به‌روز کنید.'),
+    _ => null,
+  };
+
+  /// The steps of setting up a server, in order; see [step].
+  static const steps = ['connect', 'download', 'configure', 'verify'];
+
+  String stepOf(int i, int of) => this('Step $i of $of', 'مرحله‌ی ${n(i)} از ${n(of)}');
 
   String step(String s) => switch (s) {
     'download' => this('Downloading Hedioum on the server…', 'دانلود هدیوم روی سرور…'),
@@ -98,7 +169,7 @@ class T {
       _ => this('not reachable', 'در دسترس نیست'),
     };
     return switch (p.state) {
-      'up' => this('${p.pipes} in use', '${p.pipes} اتصال') + ((p.ping ?? 0) > 0 ? ' · ${ms(p.ping)}' : ''),
+      'up' => this('${p.pipes} in use', '${n(p.pipes)} اتصال') + ((p.ping ?? 0) > 0 ? ' · ${ms(p.ping)}' : ''),
       'ready' => this('works, not in use', 'سالم، بدون اتصال'),
       'unstable' => this('unstable: ', 'ناپایدار: ') + why,
       'down' => why,
@@ -158,7 +229,7 @@ class T {
         'هیچ‌کدام اینترنت خود سرور را در بر نمی‌گیرد، پس سایت‌ها ممکن است کندتر باشند.',
   );
 
-  String times(int n) => this(n == 1 ? 'once' : '$n times', '\u2067$n بار\u2069');
+  String times(int v) => this(v == 1 ? 'once' : '$v times', '${n(v)} بار');
 }
 
 String bytes(num n) {

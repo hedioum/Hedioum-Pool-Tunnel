@@ -50,10 +50,13 @@ class Desktop {
     }
   }
 
-  static File get _settings {
+  static String get _dir {
     final env = Platform.environment;
-    return File('${env['XDG_CONFIG_HOME'] ?? '${env['HOME']}/.config'}/hedioum/language');
+    return '${env['XDG_CONFIG_HOME'] ?? '${env['HOME']}/.config'}/hedioum';
   }
+
+  static File get _settings => File('$_dir/language');
+  static File get prefs => File('$_dir/ui.json');
 
   static Future<Object?> call(String name, Object? arguments) async {
     switch (name) {
