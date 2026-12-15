@@ -91,7 +91,7 @@ class Desktop {
 
   static String get _dir {
     final env = Platform.environment;
-    if (windows) return '${env['APPDATA']}\\Hedioum';
+    if (windows) return '${env['APPDATA'] ?? '${env['USERPROFILE']}\\AppData\\Roaming'}\\Hedioum';
     return '${env['XDG_CONFIG_HOME'] ?? '${env['HOME']}/.config'}/hedioum';
   }
 

@@ -192,6 +192,8 @@ Check "the traffic is counted" { (Field rx) -gt 3000 -and (Field tx_packets) -gt
 Check "both pings are measured" { $p = Field ping; $p.server -gt 0 -and $p.real -gt 0 }
 
 Write-Host "== window =="
+Write-Host "      APPDATA: '$env:APPDATA'"
+if (-not $env:APPDATA) { $env:APPDATA = [Environment]::GetFolderPath("ApplicationData") }
 function Picture($name, $lang) {
 	New-Item -ItemType Directory -Force (Join-Path $env:APPDATA "Hedioum") | Out-Null
 	Set-Content -NoNewline (Join-Path $env:APPDATA "Hedioum\language") $lang
