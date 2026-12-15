@@ -50,7 +50,7 @@ func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.S
 		conn.Close()
 		return nil, fmt.Errorf("%s mimic handshake failed: %w", ep.Mimic, err)
 	}
-	session, err := yamux.Client(secureConn, cfg)
+	session, err := yamux.Client(netx.CoalesceYamux(secureConn), cfg)
 	if err != nil {
 		secureConn.Close()
 		return nil, err

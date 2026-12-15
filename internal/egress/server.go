@@ -407,7 +407,7 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, 
 	yamuxCfg.MaxStreamWindowSize = 4 * 1024 * 1024
 	yamuxCfg.StreamCloseTimeout = 3 * time.Minute
 
-	session, err := yamux.Server(secureConn, yamuxCfg)
+	session, err := yamux.Server(netx.CoalesceYamux(secureConn), yamuxCfg)
 	if err != nil {
 		secureConn.Close()
 		return
