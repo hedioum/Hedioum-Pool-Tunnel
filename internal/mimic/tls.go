@@ -232,12 +232,69 @@ type TLSClient struct {
 	ServerName string    // SNI
 	Pin        *[32]byte // if set, warn on mismatch
 	SavePin    func([32]byte)
+	// Profile picks the ClientHello: the client a real user of that port
+	// would run. Empty is a browser (web ports and panels).
+	Profile HelloProfile
+}
+
+// HelloProfile names a ClientHello family.
+type HelloProfile int
+
+const (
+	// HelloBrowser is Chrome: web ports, panels, dashboards.
+	HelloBrowser HelloProfile = iota
+	// HelloMail is Thunderbird (NSS, the Firefox stack) without ALPN, as a
+	// mail client sends after STARTTLS or on 465/993.
+	HelloMail
+	// HelloDatabase is Go's crypto/tls hello, as a Go database driver sends
+	// after SSLRequest / the MySQL SSL switch.
+	HelloDatabase
+)
+
+// HelloProfileFor returns the ClientHello family for a mimic type.
+func HelloProfileFor(mimicType string) HelloProfile {
+	switch mimicType {
+	case "smtp", "imap", "smtps", "imaps":
+		return HelloMail
+	case "postgres", "mysql":
+		return HelloDatabase
+	}
+	return HelloBrowser
+}
+
+// uclient builds the uTLS client of a profile.
+func (p HelloProfile) uclient(conn net.Conn, cfg *utls.Config) (*utls.UConn, error) {
+	switch p {
+	case HelloMail:
+		spec, err := utls.UTLSIdToSpec(utls.HelloFirefox_Auto)
+		if err != nil {
+			return nil, err
+		}
+		exts := spec.Extensions[:0]
+		for _, e := range spec.Extensions {
+			if _, alpn := e.(*utls.ALPNExtension); !alpn {
+				exts = append(exts, e)
+			}
+		}
+		spec.Extensions = exts
+		u := utls.UClient(conn, cfg, utls.HelloCustom)
+		if err := u.ApplyPreset(&spec); err != nil {
+			return nil, err
+		}
+		return u, nil
+	case HelloDatabase:
+		return utls.UClient(conn, cfg, utls.HelloGolang), nil
+	}
+	return utls.UClient(conn, cfg, utls.HelloChrome_Auto), nil
 }
 
 func (c *TLSClient) Dial(conn net.Conn) (net.Conn, error) {
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	cfg := &utls.Config{ServerName: c.ServerName, InsecureSkipVerify: true}
-	uconn := utls.UClient(conn, cfg, utls.HelloChrome_Auto)
+	uconn, err := c.Profile.uclient(conn, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("tls hello: %w", err)
+	}
 	if err := uconn.Handshake(); err != nil {
 		return nil, fmt.Errorf("tls handshake: %w", err)
 	}

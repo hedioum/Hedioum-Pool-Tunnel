@@ -30,9 +30,9 @@ func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
 		"cpanel", "whm", "webmail":
 		// Implicit TLS: every panel/registry persona shares the plain TLS mimic on its
 		// own port (the disguise is server-side: the decoy shown to unauthorized probes).
-		return &mimic.TLSClient{Token: token, ServerName: ep.ServerName}
+		return &mimic.TLSClient{Token: token, ServerName: ep.ServerName, Profile: mimic.HelloProfileFor(ep.Mimic)}
 	case "smtp", "imap", "postgres", "mysql":
-		return &mimic.StartTLSClient{Proto: ep.Mimic, TLS: &mimic.TLSClient{Token: token, ServerName: ep.ServerName}}
+		return &mimic.StartTLSClient{Proto: ep.Mimic, TLS: &mimic.TLSClient{Token: token, ServerName: ep.ServerName, Profile: mimic.HelloProfileFor(ep.Mimic)}}
 	default: // "ssh"
 		return &mimic.SSHClient{Token: token}
 	}

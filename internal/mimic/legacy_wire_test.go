@@ -341,7 +341,7 @@ func newClientFor(proto, token string) ClientMimic {
 	case "tls":
 		return &TLSClient{Token: token, ServerName: "example"}
 	default:
-		return &StartTLSClient{Proto: proto, TLS: &TLSClient{Token: token, ServerName: "example"}}
+		return &StartTLSClient{Proto: proto, TLS: &TLSClient{Token: token, ServerName: "example", Profile: HelloProfileFor(proto)}}
 	}
 }
 

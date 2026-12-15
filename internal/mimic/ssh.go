@@ -9,6 +9,7 @@ import (
 	"net"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
@@ -95,9 +96,14 @@ func buildReplayConn(conn net.Conn, rec *RecorderConn) net.Conn {
 
 // --- Banner Management ---
 
-// GetDynamicSSHBanner extracts the local SSH version to remain indistinguishable
-// from a real host; falls back to a sane default.
-func GetDynamicSSHBanner() string {
+// GetDynamicSSHBanner returns the local OpenSSH client's version banner, read
+// once per process (it used to fork `ssh -V` on every dial); falls back to a
+// sane default.
+func GetDynamicSSHBanner() string { return sshBannerOnce() }
+
+var sshBannerOnce = sync.OnceValue(readSSHBanner)
+
+func readSSHBanner() string {
 	cmd := exec.Command("ssh", "-V")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

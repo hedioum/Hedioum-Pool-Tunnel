@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -197,5 +198,60 @@ func TestTLSMimicExtraALPN(t *testing.T) {
 		if !pending && got != "http/1.1" {
 			t.Fatalf("no order: negotiated %q, want http/1.1", got)
 		}
+	}
+}
+
+// TestHelloProfiles (D8): each profile authenticates, and the hello matches the
+// client a user of that port runs: a browser offers h2 and GREASE, a mail
+// client offers no ALPN and no GREASE, a Go database driver no ALPN.
+func TestHelloProfiles(t *testing.T) {
+	const token = "hello-profile-secret"
+	isGrease := func(v uint16) bool { return v&0x0f0f == 0x0a0a }
+	for _, p := range []HelloProfile{HelloBrowser, HelloMail, HelloDatabase} {
+		srv, ln := newTLSServer(t, token)
+		var hello *tls.ClientHelloInfo
+		srv.ExtraALPN = func(h *tls.ClientHelloInfo) []string { hello = h; return nil }
+		done := make(chan error, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				done <- err
+				return
+			}
+			authed, _, err := srv.Accept(c)
+			if authed != nil {
+				authed.Close()
+			}
+			done <- err
+		}()
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&TLSClient{Token: token, ServerName: "example", Profile: p}).Dial(c); err != nil {
+			t.Fatalf("profile %d: %v", p, err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("profile %d: server: %v", p, err)
+		}
+		c.Close()
+		ln.Close()
+		grease := false
+		for _, cs := range hello.CipherSuites {
+			grease = grease || isGrease(cs)
+		}
+		switch p {
+		case HelloBrowser:
+			if !grease || !slices.Contains(hello.SupportedProtos, "h2") {
+				t.Fatalf("browser hello: grease=%v alpn=%v", grease, hello.SupportedProtos)
+			}
+		case HelloMail, HelloDatabase:
+			if grease || len(hello.SupportedProtos) != 0 {
+				t.Fatalf("profile %d hello: grease=%v alpn=%v", p, grease, hello.SupportedProtos)
+			}
+		}
+	}
+	if HelloProfileFor("imaps") != HelloMail || HelloProfileFor("mysql") != HelloDatabase || HelloProfileFor("grafana") != HelloBrowser {
+		t.Fatal("HelloProfileFor mapping")
 	}
 }
