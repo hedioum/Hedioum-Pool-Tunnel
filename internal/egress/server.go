@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/proxyproto"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
@@ -38,9 +39,20 @@ var (
 	egressBindIP net.IP // optional source IP to bind
 )
 
+// Caps on connections that have not authenticated yet (handshake, auth, decoy
+// dialogue). A hub's pipes authenticate within a round trip, so they hold a slot
+// only briefly; a scanner holding many idle connections hits the cap instead of
+// the file table.
+const (
+	maxPreAuthTotal = 1024
+	maxPreAuthPerIP = 32
+)
+
 // StartForeignDaemon boots the egress: one camouflage listener per configured
-// mimic (SSH, TLS, ...), all feeding the same tunnel core.
-func StartForeignDaemon(cfg *config.AppConfig) {
+// mimic (SSH, TLS, ...), all feeding the same tunnel core. It returns an error,
+// without blocking, when not a single mimic listener could bind, so the service
+// fails visibly instead of running with no listener.
+func StartForeignDaemon(cfg *config.AppConfig) error {
 	// Apply the egress dial policy (how we reach the open internet).
 	if cfg.EgressIPMode != "" {
 		egressMode = cfg.EgressIPMode
@@ -51,52 +63,110 @@ func StartForeignDaemon(cfg *config.AppConfig) {
 	slog.Info("egress starting", "egress_mode", egressMode, "mimics", len(cfg.Mimics), "decoy_style", cfg.DecoyStyle, "domain", cfg.Domain)
 
 	// One certificate manager for the whole daemon: a real Let's Encrypt cert (ACME)
-	// when a domain is configured and points here, otherwise self-signed. Shared by
-	// all TLS-family listeners so there is a single ACME account/cache.
-	certMgr, err := tlscert.NewCertManager(tlsCertDir, cfg.Domain, cfg.ACMEEmail, cfg.Domain)
+	// when a domain is configured, otherwise self-signed. Shared by all TLS-family
+	// listeners so there is a single ACME account/cache.
+	certMgr, err := tlscert.NewCertManager(tlsCertDir, cfg.Domain, cfg.ACMEEmail, certName(cfg))
 	if err != nil {
-		slog.Error("failed to initialize certificate manager", "err", err)
-		return
+		return fmt.Errorf("certificate manager: %w", err)
 	}
 
 	// One replay filter is shared across listeners (SSH salts and TLS nonces are
 	// distinct high-entropy values).
 	replayFilter := securestream.NewReplayFilter(0)
+	limiter := netx.NewLimiter(maxPreAuthTotal, maxPreAuthPerIP)
 
+	bound := 0
 	for _, ml := range cfg.Mimics {
-		go startMimicListener(cfg, ml, replayFilter, certMgr)
+		m, err := buildServerMimic(cfg, ml, replayFilter, certMgr)
+		if err != nil {
+			slog.Error("failed to build mimic", "type", ml.Type, "err", err)
+			continue
+		}
+		ln, addr, proxied, err := bindMimicListener(cfg, ml)
+		if err != nil {
+			slog.Error("failed to bind mimic listener", "type", ml.Type, "addr", addr, "err", err)
+			continue
+		}
+		bound++
+		go serveMimicListener(cfg, ml, m, ln, addr, proxied, limiter)
+	}
+	if bound == 0 {
+		return fmt.Errorf("none of the %d mimic listeners could bind", len(cfg.Mimics))
 	}
 
 	// Plaintext :80 server: serves the ACME HTTP-01 challenge, redirects to HTTPS
 	// when a domain is set, and otherwise answers with the persona's default page —
-	// so the box looks like an ordinary web host to IP-reputation scanners.
+	// so the box looks like an ordinary web host to IP-reputation scanners. A bind
+	// failure here is not fatal (a real web server may own :80).
 	if cfg.HTTPDecoyPort > 0 {
-		go startHTTPServer(cfg.HTTPDecoyPort, certMgr, cfg)
+		go startHTTPServer(cfg.HTTPDecoyPort, certMgr, cfg, limiter)
 	}
 
 	sysutil.WaitForTerminationSignal() // block until terminated (see helper)
+	return nil
 }
 
-// startHTTPServer runs the plaintext :80 endpoint: ACME HTTP-01 challenge handling,
-// then either a 301 redirect to HTTPS (domain configured) or the persona's default
-// page (no domain).
-func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConfig) {
-	var fallback http.Handler
+// certName is the name in the self-signed certificate: the domain, else the
+// first configured TLS server name, else the persona's default.
+func certName(cfg *config.AppConfig) string {
 	if cfg.Domain != "" {
-		fallback = mimic.RedirectHTTPSHandler(cfg.Domain)
-	} else {
-		fallback = mimic.NewDecoyProfile(cfg.AuthToken).WebDefaultHTTPHandler(cfg.DecoyStyle)
+		return cfg.Domain
 	}
-	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", port),
-		Handler:           certMgr.HTTPChallengeHandler(fallback),
-		ReadHeaderTimeout: 10 * time.Second,
+	for _, ml := range cfg.Mimics {
+		if ml.ServerName != "" {
+			return ml.ServerName
+		}
 	}
-	slog.Info("HTTP :80 active", "addr", srv.Addr, "style", cfg.DecoyStyle, "acme", certMgr.ACMEConfigured())
-	if err := srv.ListenAndServe(); err != nil {
+	return ""
+}
+
+// startHTTPServer runs the plaintext :80 endpoint with the Apache-shaped
+// responder: ACME HTTP-01 challenges, then either a 301 redirect to HTTPS (domain
+// configured) or the persona's default site.
+func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConfig, limiter *netx.Limiter) {
+	addr := fmt.Sprintf(":%d", port)
+	ln, err := netx.Listen("tcp", addr)
+	if err != nil {
 		// Something already owns :80 (a real web server) — that is fine, leave it be.
-		slog.Warn("HTTP :80 not served", "addr", srv.Addr, "err", err)
+		slog.Warn("HTTP :80 not served", "addr", addr, "err", err)
+		return
 	}
+	var acme http.Handler
+	if certMgr.ACMEConfigured() {
+		acme = certMgr.HTTPChallengeHandler(http.NotFoundHandler())
+	}
+	serve := decoyProfile(cfg).HTTPPortHandler(cfg.DecoyStyle, cfg.Domain, acme)
+	slog.Info("HTTP :80 active", "addr", addr, "style", cfg.DecoyStyle, "acme", certMgr.ACMEConfigured())
+	netx.AcceptLoop(ln, "http", func(c net.Conn) {
+		release, ok := limiter.Acquire(peerIP(c))
+		if !ok {
+			c.Close()
+			return
+		}
+		go func() {
+			defer release()
+			serve(c)
+		}()
+	})
+}
+
+// decoyProfile is the per-install identity of the web and mail decoys.
+func decoyProfile(cfg *config.AppConfig) mimic.DecoyProfile {
+	return mimic.NewDecoyProfile(cfg.AuthToken).WithHost(personaHost(cfg))
+}
+
+// personaHost is the server name the decoys announce (Apache's ServerName,
+// Postfix's myhostname).
+func personaHost(cfg *config.AppConfig) string {
+	return mimic.MailHost(certName(cfg))
+}
+
+func peerIP(c net.Conn) string {
+	h, _, err := net.SplitHostPort(c.RemoteAddr().String())
+	if err != nil {
+		return c.RemoteAddr().String()
+	}
+	return h
 }
 
 // proxyHeaderTimeout bounds how long a connection from the front proxy may take to send
@@ -110,33 +180,28 @@ const (
 	proxiedBindBackoff = 500 * time.Millisecond
 )
 
-// startMimicListener binds one port and serves it with the given mimic.
-func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *securestream.ReplayFilter, certMgr *tlscert.CertManager) {
-	m, err := buildServerMimic(cfg, ml, filter, certMgr)
-	if err != nil {
-		slog.Error("failed to build mimic", "type", ml.Type, "err", err)
-		return
-	}
-
-	// Dual-stack listen (":port") so an Iran hub can reach us over IPv4 or IPv6. A
-	// listener behind a front proxy binds its local port on the proxy-facing address
-	// instead (cfg.FrontProxy; SSH is never proxied, there is no SNI to route on).
+// bindMimicListener binds one mimic's port. Dual-stack listen (":port") so an
+// Iran hub can reach us over IPv4 or IPv6. A listener behind a front proxy binds
+// its local port on the proxy-facing address instead (cfg.FrontProxy; SSH is
+// never proxied, there is no SNI to route on).
+func bindMimicListener(cfg *config.AppConfig, ml config.MimicListener) (net.Listener, string, bool, error) {
 	listenAddr := fmt.Sprintf(":%d", ml.Port)
 	local, proxied := cfg.FrontProxyLocal(ml.Type)
 	if proxied {
 		listenAddr = net.JoinHostPort(cfg.FrontProxyBind(), strconv.Itoa(local))
 	}
-	listener, err := net.Listen("tcp", listenAddr)
+	listener, err := netx.Listen("tcp", listenAddr)
 	// A local port behind the proxy can be held for a moment by an outgoing loopback
 	// connection that took it as its source port: retry briefly before giving up.
 	for i := 0; err != nil && proxied && i < proxiedBindRetries; i++ {
 		time.Sleep(proxiedBindBackoff)
-		listener, err = net.Listen("tcp", listenAddr)
+		listener, err = netx.Listen("tcp", listenAddr)
 	}
-	if err != nil {
-		slog.Error("failed to bind mimic listener", "type", ml.Type, "addr", listenAddr, "err", err)
-		return
-	}
+	return listener, listenAddr, proxied, err
+}
+
+// serveMimicListener accepts connections of one mimic listener.
+func serveMimicListener(cfg *config.AppConfig, ml config.MimicListener, m mimic.ServerMimic, listener net.Listener, listenAddr string, proxied bool, limiter *netx.Limiter) {
 	// Behind a front proxy that sends the PROXY protocol, take the real client address
 	// from its header and drop anything that did not come through the proxy.
 	requireProxy := proxied && cfg.ProxyProtocol
@@ -147,100 +212,90 @@ func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *
 	}
 	slog.Info("mimic listener active", "type", ml.Type, "addr", listenAddr, "proxy_protocol", requireProxy, "sni_passthrough", router != nil)
 
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			continue
+	netx.AcceptLoop(listener, ml.Type, func(conn net.Conn) {
+		// Behind a proxy without the PROXY protocol every peer is the proxy itself:
+		// only the total cap applies there.
+		ip := peerIP(conn)
+		if proxied && !requireProxy {
+			ip = ""
+		}
+		release, ok := limiter.Acquire(ip)
+		if !ok {
+			slog.Debug("pre-auth connection cap reached; dropping", "type", ml.Type, "client_ip", ip)
+			conn.Close()
+			return
 		}
 		switch {
 		case requireProxy:
 			go func(conn net.Conn) {
 				c, err := proxyproto.Accept(conn, proxyHeaderTimeout)
 				if err != nil {
+					release()
 					slog.Debug("dropped a connection without a PROXY header", "type", ml.Type, "err", err)
 					conn.Close()
 					return
 				}
-				handleIncomingConnection(c, m, ml.Type)
+				handleIncomingConnection(c, m, ml.Type, release)
 			}(conn)
 		case router != nil:
-			go router.handle(conn, m, ml.Type)
+			go router.handle(conn, m, ml.Type, release)
 		default:
-			go handleIncomingConnection(conn, m, ml.Type)
+			go handleIncomingConnection(conn, m, ml.Type, release)
 		}
-	}
+	})
 }
 
 // buildServerMimic constructs the server-side camouflage for a listener.
 func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *securestream.ReplayFilter, certMgr *tlscert.CertManager) (mimic.ServerMimic, error) {
 	// Per-install decoy identity (server version / date / ETag), seeded from the
 	// secret token so the web decoy is not byte-identical across the fleet.
-	decoy := mimic.NewDecoyProfile(cfg.AuthToken)
+	decoy := decoyProfile(cfg)
+	host := personaHost(cfg)
+	tlsMimic := func(d func(net.Conn)) *mimic.TLSMimic {
+		return &mimic.TLSMimic{
+			Token:          cfg.AuthToken,
+			Filter:         filter,
+			GetCertificate: certMgr.GetCertificate,
+			NextProtos:     certMgr.NextProtos(),
+			ExtraALPN:      certMgr.ALPNFor,
+			DecoyAddr:      ml.Decoy, // "" -> built-in persona decoy
+			Decoy:          d,
+		}
+	}
 	switch ml.Type {
-	case "tls", "smtps", "imaps", "https-alt":
-		// Implicit TLS: the wire is TLS from the first byte (like HTTPS/IMAPS/SMTPS).
-		// smtps/imaps/https-alt are the same mimic as tls, just on their conventional
-		// ports. These present the real (ACME) cert when a domain is configured.
-		return &mimic.TLSMimic{
-			Token:          cfg.AuthToken,
-			Filter:         filter,
-			GetCertificate: certMgr.GetCertificate,
-			NextProtos:     certMgr.NextProtos(),
-			ExtraALPN:      certMgr.ALPNFor,
-			DecoyAddr:      ml.Decoy, // "" -> built-in persona page
-			Decoy:          decoy.WebDecoyFor(cfg.DecoyStyle),
-		}, nil
-	case "docker":
-		// Container-registry persona on :5000 — implicit TLS; an unauthorized probe
-		// gets a docker/distribution Registry v2 API challenge (401 + registry marker).
-		return &mimic.TLSMimic{
-			Token:          cfg.AuthToken,
-			Filter:         filter,
-			GetCertificate: certMgr.GetCertificate,
-			NextProtos:     certMgr.NextProtos(),
-			ExtraALPN:      certMgr.ALPNFor,
-			DecoyAddr:      ml.Decoy,
-			Decoy:          mimic.ServeDockerRegistry,
-		}, nil
-	case "grafana":
-		// Grafana persona on :3000 — implicit TLS; an unauthorized probe gets the
-		// default Grafana login + the unauthenticated /api/health JSON.
-		return &mimic.TLSMimic{
-			Token:          cfg.AuthToken,
-			Filter:         filter,
-			GetCertificate: certMgr.GetCertificate,
-			NextProtos:     certMgr.NextProtos(),
-			ExtraALPN:      certMgr.ALPNFor,
-			DecoyAddr:      ml.Decoy,
-			Decoy:          mimic.ServeGrafana,
-		}, nil
-	case "prometheus":
-		// Prometheus persona on :9090 — implicit TLS; an unauthorized probe gets the
-		// real /-/healthy, /metrics and /api/v1 fingerprints.
-		return &mimic.TLSMimic{
-			Token:          cfg.AuthToken,
-			Filter:         filter,
-			GetCertificate: certMgr.GetCertificate,
-			NextProtos:     certMgr.NextProtos(),
-			ExtraALPN:      certMgr.ALPNFor,
-			DecoyAddr:      ml.Decoy,
-			Decoy:          mimic.ServePrometheus,
-		}, nil
+	case "tls", "https-alt":
+		// Implicit TLS web ports: the persona's web site, and Apache's answer to
+		// plain HTTP sent to a TLS port. These present the real (ACME) cert when a
+		// domain is configured.
+		t := tlsMimic(decoy.WebDecoyFor(cfg.DecoyStyle))
+		t.PlainHTTP = decoy.PlainHTTPFor(cfg.DecoyStyle)
+		return t, nil
+	case "smtps":
+		// Implicit-TLS submission (465): Postfix greets right after the handshake.
+		t := tlsMimic(mimic.SMTPSDecoy(host))
+		t.GreetAfter = mimic.MailGreetAfter
+		return t, nil
+	case "imaps":
+		// Implicit-TLS IMAP (993): Dovecot greets right after the handshake.
+		t := tlsMimic(mimic.IMAPSDecoy)
+		t.GreetAfter = mimic.MailGreetAfter
+		return t, nil
+	case "docker", "grafana", "prometheus":
+		// Go programs in real life (registry :5000, Grafana :3000, Prometheus :9090):
+		// their decoy pages, and Go's own answer to plain HTTP on a TLS port.
+		d := map[string]func(net.Conn){
+			"docker": mimic.ServeDockerRegistry, "grafana": mimic.ServeGrafana, "prometheus": mimic.ServePrometheus,
+		}[ml.Type]
+		t := tlsMimic(d)
+		t.PlainHTTP = mimic.ServeGoPlainHTTPOnTLS
+		return t, nil
 	case "cpanel", "whm", "webmail":
 		// cpsrvd panel personas on :2083 / :2087 / :2096 — implicit TLS; an unauthorized
 		// probe gets the matching cPanel/WHM/Webmail login (same cpsrvd template).
 		cpsrvdDecoy := map[string]func(net.Conn){
 			"cpanel": mimic.ServeCPanel, "whm": mimic.ServeWHM, "webmail": mimic.ServeWebmail,
 		}[ml.Type]
-		return &mimic.TLSMimic{
-			Token:          cfg.AuthToken,
-			Filter:         filter,
-			GetCertificate: certMgr.GetCertificate,
-			NextProtos:     certMgr.NextProtos(),
-			ExtraALPN:      certMgr.ALPNFor,
-			DecoyAddr:      ml.Decoy,
-			Decoy:          cpsrvdDecoy,
-		}, nil
+		return tlsMimic(cpsrvdDecoy), nil
 	case "directadmin":
 		// The DirectAdmin panel persona on :2222. It presents the real (ACME) cert
 		// when a domain is configured — exactly like a well-run panel with a hostname
@@ -248,28 +303,13 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 		// default DirectAdmin install). The decoy for unauthorized probes is the
 		// DirectAdmin login; an operator running a real panel can set ml.Decoy to
 		// proxy to it for perfect fidelity.
-		return &mimic.TLSMimic{
-			Token:          cfg.AuthToken,
-			Filter:         filter,
-			GetCertificate: certMgr.GetCertificate,
-			NextProtos:     certMgr.NextProtos(),
-			ExtraALPN:      certMgr.ALPNFor,
-			DecoyAddr:      ml.Decoy,
-			Decoy:          mimic.ServeDirectAdminPanel,
-		}, nil
+		return tlsMimic(mimic.ServeDirectAdminPanel), nil
 	case "smtp", "imap", "postgres", "mysql":
 		// STARTTLS family: a plaintext protocol prologue upgrades to the same TLS
 		// mimic. smtp/imap look like a mail server negotiating STARTTLS; postgres/
-		// mysql look like a database negotiating SSL, then TLS.
-		return &mimic.StartTLSMimic{Proto: ml.Type, TLS: &mimic.TLSMimic{
-			Token:          cfg.AuthToken,
-			Filter:         filter,
-			GetCertificate: certMgr.GetCertificate,
-			NextProtos:     certMgr.NextProtos(),
-			ExtraALPN:      certMgr.ALPNFor,
-			DecoyAddr:      ml.Decoy,
-			Decoy:          decoy.WebDecoyFor(cfg.DecoyStyle),
-		}}, nil
+		// mysql look like a database negotiating SSL, then TLS. Non-clients are
+		// answered in that protocol before and after TLS.
+		return &mimic.StartTLSMimic{Proto: ml.Type, Host: host, Seed: cfg.AuthToken, TLS: tlsMimic(nil)}, nil
 	default: // "ssh"
 		sshDecoy := ml.Decoy
 		if sshDecoy == "" {
@@ -334,8 +374,11 @@ func (m *decoyBannerMirror) refreshLoop(addr string) {
 // to the mimic's decoy, or establishes the Yamux tunnel.
 // label is the configured listener type (ssh/tls/smtp/imap/smtps/imaps); it is
 // used for logging so implicit-TLS variants are distinguished from plain tls,
-// which share the same underlying mimic and Name().
-func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string) {
+// which share the same underlying mimic and Name(). release frees the pre-auth
+// slot; it is called once the peer authenticates, is handed to the real sshd,
+// or the decoy dialogue ends.
+func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, release func()) {
+	defer release()
 	clientIP, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
 
 	// 1. Camouflage + authenticate. On failure we receive a replay conn carrying
@@ -345,12 +388,17 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string) 
 		// A wrong credential, a replayed handshake, or a probe not speaking our
 		// protocol. Route it to the decoy so the port looks like a real service
 		// (no ban, uniform behavior).
-		if errors.Is(err, securestream.ErrAuth) {
-			slog.Debug("unauthorized/replayed probe; routing to decoy", "client_ip", clientIP, "mimic", label)
+		slog.Debug("unauthorized peer", "client_ip", clientIP, "mimic", label, "err", err)
+		if replayConn == nil {
+			return // already answered in the protocol and closed
 		}
-		go m.ProxyDecoy(replayConn)
+		if _, ok := m.(*mimic.SSHMimic); ok {
+			release() // the real sshd applies its own limits (MaxStartups)
+		}
+		m.ProxyDecoy(replayConn)
 		return
 	}
+	release()
 
 	// 2. Elevate the authenticated, decrypted connection to a Yamux server.
 	yamuxCfg := yamux.DefaultConfig()
@@ -364,7 +412,7 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string) 
 		return
 	}
 
-	slog.Info("authentic hub connection established", "client_ip", clientIP, "mimic", label)
+	slog.Debug("authentic hub connection established", "client_ip", clientIP, "mimic", label)
 
 	// 3. Accept logical streams from the Hub and route them to the open internet
 	go handleYamuxSession(session)

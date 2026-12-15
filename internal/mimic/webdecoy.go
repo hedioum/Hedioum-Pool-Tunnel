@@ -62,6 +62,7 @@ type DecoyProfile struct {
 	apacheServer string // "Apache/2.4.xx (Ubuntu)"
 	lastModified string // RFC1123-GMT
 	etagSuffix   string // hex, per-install (second half of the ETag)
+	host         string // ServerName shown in Apache's error pages
 }
 
 // apacheVersions are all real Apache-on-Ubuntu Server strings (distro packages), so
@@ -89,43 +90,63 @@ func NewDecoyProfile(seed string) DecoyProfile {
 	}
 }
 
+// WithHost returns the profile with the server name Apache prints in its error
+// pages when a request carries no Host header.
+func (p DecoyProfile) WithHost(host string) DecoyProfile {
+	p.host = host
+	return p
+}
+
 // defaultDecoyProfile backs the package-level ServeWebDecoy fallback (used only when
 // no seeded profile is wired, e.g. the TLS mimic's built-in default and in tests).
 var defaultDecoyProfile = NewDecoyProfile("")
 
-// writeStatic emits the full header set a real web server returns for a static file
-// (Last-Modified / ETag / Accept-Ranges), so the response shape is not itself a tell.
-func (p DecoyProfile) writeStatic(conn net.Conn, server, contentType, extra, body string) {
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, _ = conn.Read(make([]byte, 4096)) // consume (part of) the request line/headers
-	etag := fmt.Sprintf("\"%x-%s\"", len(body), p.etagSuffix)
-	resp := fmt.Sprintf(
-		"HTTP/1.1 200 OK\r\nDate: %s\r\nServer: %s\r\nLast-Modified: %s\r\nETag: %s\r\n"+
-			"Accept-Ranges: bytes\r\nContent-Length: %d\r\n%sContent-Type: %s\r\nConnection: close\r\n\r\n%s",
-		time.Now().UTC().Format(http.TimeFormat), server, p.lastModified, etag, len(body), extra, contentType, body,
-	)
-	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	_, _ = conn.Write([]byte(resp))
+// site returns the Apache virtual host of a persona style.
+func (p DecoyProfile) site(style string) *apacheSite {
+	if style == "directadmin" {
+		// What a DirectAdmin box serves on its web ports: a 47-byte static file,
+		// Server "Apache/2" (shared by all real DA installs) and Vary: User-Agent.
+		return &apacheSite{
+			server: "Apache/2", host: p.host, index: daWebDefault, indexType: "text/html",
+			vary: "User-Agent", lastModified: p.lastModified,
+			etag: fmt.Sprintf("\"%x-%s\"", len(daWebDefault), p.etagSuffix),
+		}
+	}
+	return &apacheSite{
+		server: p.apacheServer, host: p.host, index: apacheDefaultPage, indexType: "text/html",
+		vary: "Accept-Encoding", gzip: true, lastModified: p.lastModified,
+		etag: fmt.Sprintf("\"%x-%s\"", len(apacheDefaultPage), p.etagSuffix),
+	}
 }
 
-// ServeApache answers with the Apache2 Ubuntu default page (per-install Server/date/ETag).
-func (p DecoyProfile) ServeApache(conn net.Conn) {
-	p.writeStatic(conn, p.apacheServer, "text/html; charset=UTF-8", "", apacheDefaultPage)
-}
+// ServeApache serves the Apache2 Ubuntu default site (per-install Server/date/ETag).
+func (p DecoyProfile) ServeApache(conn net.Conn) { serveApache(conn, p.site("apache")) }
 
-// ServeDirectAdminWeb answers with the exact page a DirectAdmin box serves on its web
-// ports. Server stays "Apache/2" (shared by all real DA installs — blending in), with
-// per-install date/ETag.
-func (p DecoyProfile) ServeDirectAdminWeb(conn net.Conn) {
-	p.writeStatic(conn, "Apache/2", "text/html", "Vary: User-Agent\r\n", daWebDefault)
-}
+// ServeDirectAdminWeb serves what a DirectAdmin box serves on its web ports.
+func (p DecoyProfile) ServeDirectAdminWeb(conn net.Conn) { serveApache(conn, p.site("directadmin")) }
 
 // WebDecoyFor returns this profile's raw (net.Conn) web decoy for a persona style.
+// The site is built once, so the compressed index is shared by all connections.
 func (p DecoyProfile) WebDecoyFor(style string) func(net.Conn) {
-	if style == "directadmin" {
-		return p.ServeDirectAdminWeb
-	}
-	return p.ServeApache
+	site := p.site(style)
+	return func(conn net.Conn) { serveApache(conn, site) }
+}
+
+// PlainHTTPFor returns the answer of this persona's web server to a plain HTTP
+// request on its TLS port (Apache's 400 "speaking plain HTTP").
+func (p DecoyProfile) PlainHTTPFor(style string) func(net.Conn, []byte) {
+	site := p.site(style)
+	return site.servePlainHTTPOnTLS
+}
+
+// HTTPPortHandler returns the server of the plaintext :80 site of a persona: a
+// certbot-style 301 to https://redirect when redirect is set, otherwise the
+// default site. acme, when set, answers HTTP-01 challenges.
+func (p DecoyProfile) HTTPPortHandler(style, redirect string, acme http.Handler) func(net.Conn) {
+	site := p.site(style)
+	site.redirect = redirect
+	site.acme = acme
+	return func(conn net.Conn) { serveApache(conn, site) }
 }
 
 // ServeWebDecoy is the package-level Apache fallback (default profile), used by the

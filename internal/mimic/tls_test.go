@@ -110,7 +110,7 @@ func TestTLSMimicALPNIsHTTP11(t *testing.T) {
 	if got := tc.ConnectionState().NegotiatedProtocol; got != "http/1.1" {
 		t.Fatalf("negotiated ALPN = %q, want http/1.1 (h2 breaks the decoy)", got)
 	}
-	if _, err := tc.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
+	if _, err := tc.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}
 	tc.SetReadDeadline(time.Now().Add(4 * time.Second))
@@ -144,7 +144,7 @@ func TestTLSMimicWebDecoy(t *testing.T) {
 	if err := tc.Handshake(); err != nil {
 		t.Fatalf("tls handshake: %v", err)
 	}
-	if _, err := tc.Write([]byte("GET / HTTP/1.1\r\nHost: example\r\n\r\n")); err != nil {
+	if _, err := tc.Write([]byte("GET / HTTP/1.1\r\nHost: example\r\nConnection: close\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}
 	tc.SetReadDeadline(time.Now().Add(4 * time.Second))
