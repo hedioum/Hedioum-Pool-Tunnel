@@ -234,9 +234,7 @@ static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
   GtkWindow* old = gtk_application_get_active_window(GTK_APPLICATION(application));
   if (old != nullptr) {
-    self->start_hidden = FALSE;
-    gtk_widget_show(GTK_WIDGET(old));
-    gtk_window_present(old);
+    tray_open_cb(nullptr, self);  // also when it waits in the tray
     return;
   }
   GtkWindow* window =
