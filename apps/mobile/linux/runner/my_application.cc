@@ -106,8 +106,10 @@ static void my_application_activate(GApplication* application) {
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
   }
-  gtk_window_set_default_size(window, 440, 780);
-  gtk_widget_set_size_request(GTK_WIDGET(window), 340, 420);
+  // Wide enough for the two columns of the home page (840 and up); the smallest
+  // size still shows the button, the state and the server.
+  gtk_window_set_default_size(window, 920, 640);
+  gtk_widget_set_size_request(GTK_WIDGET(window), 400, 600);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

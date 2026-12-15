@@ -4,7 +4,9 @@ import '../common.dart';
 import '../desktop.dart';
 import '../model.dart';
 import '../text.dart';
+import '../tokens.dart';
 import 'apps.dart';
+import 'speed.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage(this.model, {super.key});
@@ -36,15 +38,14 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _switch(String title, String? note, bool value, String key) => SwitchListTile(
-    contentPadding: EdgeInsets.zero,
     title: Text(title),
     subtitle: note == null ? null : Text(note),
     value: value,
     onChanged: model.busy ? null : (v) => model.change({key: v}),
   );
 
-  Widget _link(String title, String? note, VoidCallback go) => ListTile(
-    contentPadding: EdgeInsets.zero,
+  Widget _link(String title, String? note, VoidCallback go, {Widget? leading}) => ListTile(
+    leading: leading,
     title: Text(title),
     subtitle: note == null ? null : Text(note),
     trailing: const Icon(Icons.chevron_right),
@@ -52,6 +53,7 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   Future<void> _remove(T t, Server srv) async {
+    final p = Palette.of(context);
     final yes = await showDialog<bool>(
       context: context,
       builder: (d) => AlertDialog(
@@ -61,7 +63,7 @@ class _SettingsPageState extends State<SettingsPage> {
           TextButton(onPressed: () => Navigator.pop(d, false), child: Text(t('Cancel', 'انصراف'))),
           TextButton(
             onPressed: () => Navigator.pop(d, true),
-            child: Text(t('Delete', 'حذف'), style: const TextStyle(color: bad)),
+            child: Text(t('Delete', 'حذف'), style: TextStyle(color: p.error)),
           ),
         ],
       ),
@@ -73,120 +75,185 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) => Sheet(
     model: model,
     title: (t) => t('Settings', 'تنظیمات'),
-    children: (context, t) => [
-      _switch(
-        t('Block the internet if the tunnel drops', 'اگر تانل قطع شد، اینترنت را ببند'),
-        t(
-          'Until you turn Hedioum off, only the exceptions below leave with your real address.',
-          'تا وقتی هدیوم را خاموش نکنید، فقط استثناهای پایین با آی‌پی واقعی شما بیرون می‌روند.',
-        ),
-        s.killSwitch,
-        'kill_switch',
-      ),
-      if (!Desktop.on)
-        _link(
-          t('Full protection by Android', 'محافظت کامل با خود اندروید'),
-          model.phone.lockdown
-              ? t('On', 'روشن')
-              : t('Also covers restarts and crashes', 'بعد از روشن شدن گوشی و بسته شدن برنامه هم برقرار می‌ماند'),
-          () => goTo(context, ProtectionPage(model)),
-        ),
-      const Divider(),
-      _switch(
-        t('Iranian sites without the tunnel', 'سایت‌های ایرانی بدون تانل'),
-        t('Those sites will see your real address.', 'این سایت‌ها آی‌پی واقعی شما را می‌بینند.'),
-        s.bypassIran,
-        'bypass_iran',
-      ),
-      if (!Desktop.on)
-        _link(t('Apps', 'برنامه‌ها'), switch (s.appsMode) {
-          'only' => t('Only ${s.apps.length} use the tunnel', 'فقط ${s.apps.length} برنامه از تانل می‌روند'),
-          'except' => t('All except ${s.apps.length} use the tunnel', 'همه به جز ${s.apps.length} برنامه از تانل می‌روند'),
-          _ => t('All apps use the tunnel', 'همه‌ی برنامه‌ها از تانل می‌روند'),
-        }, () => goTo(context, AppsPage(model))),
-      const SizedBox(height: 8),
-      Text(t('Always without the tunnel', 'همیشه بدون تانل'), style: Theme.of(context).textTheme.bodyLarge),
-      Note(t('A domain or address per line', 'هر خط یک دامنه یا آی‌پی')),
-      TextField(
-        textDirection: TextDirection.ltr,
-        controller: _direct,
-        minLines: 2,
-        maxLines: 5,
-        autocorrect: false,
-        enableSuggestions: false,
-        style: const TextStyle(fontFamily: 'monospace', fontSize: 14),
-      ),
-      if (_direct.text != _saved)
-        Align(
-          alignment: AlignmentDirectional.centerEnd,
-          child: TextButton(
-            onPressed: model.busy
-                ? null
-                : () async {
-                    final lines = _direct.text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
-                    if (await model.change({'direct': lines}) && mounted) _direct.text = _saved;
-                  },
-            child: Text(t('Save', 'ذخیره')),
+    children: (context, t) {
+      final p = Palette.of(context);
+      final u = s.update;
+      return [
+        Padding(
+          padding: const EdgeInsets.only(top: Sp.s),
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: Sp.l,
+              runSpacing: Sp.s,
+              children: [
+                Text(t('Language', 'زبان'), style: Typo.body.copyWith(color: p.text)),
+                LanguageSwitch(model),
+              ],
+            ),
           ),
         ),
-      const Divider(),
-      _switch(t('Block QUIC (try it if video is slow)', 'بستن QUIC (اگر ویدیو کند است)'), null, s.blockQuic, 'block_quic'),
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        title: Text(t('Most connections', 'سقف اتصال‌ها')),
-        subtitle: Text(
-          t(
-            'Used only under load. Fewer draws less attention, more is faster on weak lines.',
-            'فقط زیر بار زیاد می‌شود. کمتر، کم‌جلب‌توجه‌تر است و بیشتر، روی خط ضعیف سریع‌تر.',
-          ),
-        ),
-        trailing: DropdownButton<int>(
-          value: s.maxPipes,
-          underline: const SizedBox(),
-          items: [
-            for (final n in ({6, 12, 20, 25, s.maxPipes}.toList()..sort())) DropdownMenuItem(value: n, child: Text('$n')),
+        if (model.message != null) Notice(model.message!, kind: NoticeKind.error, onDismiss: model.clearMessage),
+        Group(
+          title: t('Protection', 'محافظت'),
+          children: [
+            _switch(
+              t('Block the internet if the tunnel drops', 'اگر تانل قطع شد، اینترنت را ببند'),
+              t(
+                'Until you turn Hedioum off, only the exceptions below leave with your real address.',
+                'تا وقتی هدیوم را خاموش نکنید، فقط استثناهای پایین با آی‌پی واقعی شما بیرون می‌روند.',
+              ),
+              s.killSwitch,
+              'kill_switch',
+            ),
+            if (!Desktop.on)
+              _link(
+                t('Full protection by Android', 'محافظت کامل با خود اندروید'),
+                model.phone.lockdown
+                    ? t('On', 'روشن')
+                    : t('Also covers restarts and crashes', 'بعد از روشن شدن گوشی و بسته شدن برنامه هم برقرار می‌ماند'),
+                () => goTo(context, ProtectionPage(model)),
+              ),
           ],
-          onChanged: model.busy ? null : (n) => model.change({'max_pipes': n}),
         ),
-      ),
-      if (model.message != null) Notice(model.message!),
-      const Divider(),
-      for (final srv in s.servers)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(srv.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: srv.domain == null ? null : Text(srv.domain!, maxLines: 1, overflow: TextOverflow.ellipsis),
-          trailing: IconButton(
-            icon: const Icon(Icons.delete_outline),
-            tooltip: t('Delete server', 'حذف سرور'),
-            onPressed: model.busy ? null : () => _remove(t, srv),
-          ),
+        Group(
+          title: t('Routing', 'مسیر'),
+          children: [
+            _switch(
+              t('Iranian sites without the tunnel', 'سایت‌های ایرانی بدون تانل'),
+              t('Those sites will see your real address.', 'این سایت‌ها آی‌پی واقعی شما را می‌بینند.'),
+              s.bypassIran,
+              'bypass_iran',
+            ),
+            if (!Desktop.on)
+              _link(t('Apps', 'برنامه‌ها'), switch (s.appsMode) {
+                'only' => t('Only ${s.apps.length} use the tunnel', 'فقط ${t.n(s.apps.length)} برنامه از تانل می‌روند'),
+                'except' => t('All except ${s.apps.length} use the tunnel', 'همه به جز ${t.n(s.apps.length)} برنامه از تانل می‌روند'),
+                _ => t('All apps use the tunnel', 'همه‌ی برنامه‌ها از تانل می‌روند'),
+              }, () => goTo(context, AppsPage(model))),
+            Padding(
+              padding: const EdgeInsets.all(Sp.l),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(t('Always without the tunnel', 'همیشه بدون تانل'), style: Typo.body.copyWith(color: p.text)),
+                  Note(t('A domain or address per line', 'هر خط یک دامنه یا آی‌پی')),
+                  TextField(
+                    textDirection: TextDirection.ltr,
+                    controller: _direct,
+                    minLines: 2,
+                    maxLines: 5,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    style: Typo.mono,
+                  ),
+                  if (_direct.text != _saved)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton(
+                        onPressed: model.busy
+                            ? null
+                            : () async {
+                                final lines = _direct.text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+                                if (await model.change({'direct': lines}) && mounted) _direct.text = _saved;
+                              },
+                        child: Text(t('Save', 'ذخیره')),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            _switch(t('Block QUIC (try it if video is slow)', 'بستن QUIC (اگر ویدیو کند است)'), null, s.blockQuic, 'block_quic'),
+          ],
         ),
-      if (s.servers.isNotEmpty) const Divider(),
-      const SizedBox(height: 8),
-      SegmentedButton<String>(
-        segments: const [
-          ButtonSegment(value: 'fa', label: Text('فارسی')),
-          ButtonSegment(value: 'en', label: Text('English')),
-        ],
-        selected: {model.lang},
-        onSelectionChanged: (l) => model.setLanguage(l.first),
-      ),
-      const SizedBox(height: 14),
-      OutlinedButton.icon(
-        icon: Icon(_reportSaved ? Icons.check : Icons.description_outlined),
-        label: Text(_reportSaved ? t('Saved', 'ذخیره شد') : t('Save report', 'ذخیره‌ی گزارش')),
-        onPressed: () async {
-          final ok = await model.saveReport();
-          if (mounted) setState(() => _reportSaved = ok);
-        },
-      ),
-      Note(t('For support. It contains no token or password.', 'برای پشتیبانی. توکن و رمز داخلش نیست.')),
-      TextButton(
-        onPressed: () => showLicensePage(context: context, applicationName: 'Hedioum', applicationVersion: s.version),
-        child: Text('Hedioum ${s.version}'),
-      ),
-    ],
+        Group(title: t('Speed', 'سرعت'), children: [SpeedSection(model, t)]),
+        Group(
+          title: t('Servers', 'سرورها'),
+          children: [
+            for (final srv in s.servers)
+              ListTile(
+                leading: Icon(Icons.dns_outlined, color: srv.id == s.active?.id ? p.primary : p.text2),
+                title: Text(srv.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Ltr(
+                  child: Text(srv.domain ?? srv.address, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+                trailing: IconButton(
+                  icon: Icon(Icons.delete_outline, color: p.error),
+                  tooltip: t('Delete ${srv.name}', 'حذف ${srv.name}'),
+                  onPressed: model.busy ? null : () => _remove(t, srv),
+                ),
+              ),
+          ],
+        ),
+        Group(
+          title: t('App', 'برنامه'),
+          children: [
+            ListTile(
+              title: Text('Hedioum ${s.version}'),
+              subtitle: u == null || !u.enabled
+                  ? null
+                  : Text(
+                      t.updateProblem(u.code, u.error) ??
+                          (u.available
+                              ? t.updateReady(u.version)
+                              : u.state == 'checking'
+                              ? t('Checking…', 'در حال بررسی…')
+                              : t('This is the newest version', 'این تازه‌ترین نسخه است')),
+                    ),
+              trailing: u == null || !u.enabled
+                  ? null
+                  : u.available
+                  ? TextButton(
+                      onPressed: model.busy || const {'downloading', 'installing'}.contains(u.state) ? null : () => model.installUpdate(),
+                      child: Text(t('Update', 'به‌روزرسانی')),
+                    )
+                  : TextButton(
+                      onPressed: model.busy || u.state == 'checking' ? null : model.checkUpdate,
+                      child: Text(t('Check for updates', 'بررسی به‌روزرسانی')),
+                    ),
+              onLongPress: () => showLicensePage(context: context, applicationName: 'Hedioum', applicationVersion: s.version),
+            ),
+            if (u != null && u.enabled) ...[
+              ListTile(
+                title: Text(t('Check for updates', 'بررسی به‌روزرسانی')),
+                subtitle: Text(
+                  t('Asks only which version is newest. Through the tunnel when connected.', 'فقط می‌پرسد تازه‌ترین نسخه کدام است. وقتی وصل است، از داخل تانل.'),
+                ),
+                trailing: DropdownButton<String>(
+                  value: s.updateCheck == '' ? 'daily' : s.updateCheck,
+                  underline: const SizedBox(),
+                  items: [for (final v in const ['daily', 'weekly', 'never']) DropdownMenuItem(value: v, child: Text(t.checkEvery(v)))],
+                  onChanged: model.busy ? null : (v) => model.change({'update_check': v}),
+                ),
+              ),
+              if (Desktop.on)
+                _switch(
+                  t('Update automatically', 'به‌روزرسانی خودکار'),
+                  t('Only while the tunnel is idle. Only versions signed by Hedioum.', 'فقط وقتی تانل بیکار است. فقط نسخه‌هایی که هدیوم امضا کرده است.'),
+                  s.updateAuto,
+                  'update_auto',
+                ),
+            ],
+            ListTile(
+              leading: Icon(_reportSaved ? Icons.check : Icons.description_outlined),
+              title: Text(_reportSaved ? t('Saved', 'ذخیره شد') : t('Save report', 'ذخیره‌ی گزارش')),
+              subtitle: Text(t('For support. It contains no token or password.', 'برای پشتیبانی. توکن و رمز داخلش نیست.')),
+              onTap: () async {
+                final ok = await model.saveReport();
+                if (mounted) setState(() => _reportSaved = ok);
+              },
+            ),
+            _link(
+              t('Licenses', 'مجوزها'),
+              null,
+              () => showLicensePage(context: context, applicationName: 'Hedioum', applicationVersion: s.version),
+            ),
+          ],
+        ),
+      ];
+    },
   );
 }
 
@@ -214,11 +281,14 @@ class _ProtectionPageState extends State<ProtectionPage> {
     super.dispose();
   }
 
-  Widget _state(String name, bool on) => ListTile(
-    contentPadding: EdgeInsets.zero,
-    leading: Icon(on ? Icons.check_circle : Icons.radio_button_unchecked, color: on ? good : null),
-    title: Text(name),
-  );
+  Widget _state(T t, String name, bool on) {
+    final p = Palette.of(context);
+    return ListTile(
+      leading: Icon(on ? Icons.check_circle : Icons.cancel, color: on ? p.success : p.error),
+      title: Text(name),
+      trailing: Text(on ? t('On', 'روشن') : t('Off', 'خاموش'), style: Typo.label.copyWith(color: on ? p.success : p.error)),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Sheet(
@@ -231,21 +301,30 @@ class _ProtectionPageState extends State<ProtectionPage> {
           'هدیوم خودش موقع قطع شدن تانل اینترنت را می‌بندد. ولی اگر گوشی از نو روشن شود یا اندروید برنامه را ببندد، فقط خود اندروید می‌تواند اینترنت را بسته نگه دارد.',
         ),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: Sp.l),
       Text(t('1. Open the VPN settings below.', '۱. تنظیمات VPN را از دکمه‌ی پایین باز کنید.')),
-      const SizedBox(height: 8),
+      const SizedBox(height: Sp.s),
       Text(t('2. Tap the gear next to Hedioum.', '۲. روی چرخ‌دنده‌ی کنار Hedioum بزنید.')),
-      const SizedBox(height: 8),
+      const SizedBox(height: Sp.s),
       Text(t('3. Turn on both switches:', '۳. این دو کلید را روشن کنید:')),
-      _state(t('Always-on VPN', 'VPN همیشه روشن'), widget.model.phone.alwaysOn),
-      _state(t('Block connections without VPN', 'مسدود کردن اتصال بدون VPN'), widget.model.phone.lockdown),
+      const SizedBox(height: Sp.s),
+      Card(
+        child: Column(
+          children: [
+            _state(t, t('Always-on VPN', 'VPN همیشه روشن'), widget.model.phone.alwaysOn),
+            const Divider(indent: Sp.l, endIndent: Sp.l),
+            _state(t, t('Block connections without VPN', 'مسدود کردن اتصال بدون VPN'), widget.model.phone.lockdown),
+          ],
+        ),
+      ),
       Notice(
         t(
           'With the second switch on, the phone has no internet while Hedioum is off, and apps you took out of the tunnel stay offline.',
           'با روشن بودن کلید دوم، وقتی هدیوم خاموش است گوشی اینترنت ندارد و برنامه‌هایی که از تانل بیرون گذاشته‌اید هم قطع می‌مانند.',
         ),
+        kind: NoticeKind.info,
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: Sp.l),
       FilledButton(onPressed: () => Android.call('vpn_settings'), child: Text(t('Open VPN settings', 'باز کردن تنظیمات VPN'))),
     ],
   );

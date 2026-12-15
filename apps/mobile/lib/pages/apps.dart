@@ -53,6 +53,10 @@ class _AppsPageState extends State<AppsPage> {
     return Sheet(
       model: model,
       title: (t) => t('Apps', 'برنامه‌ها'),
+      bottom: (context, t) => FilledButton(
+        onPressed: model.busy || (_mode != '' && _chosen.isEmpty) ? null : _save,
+        child: Text(model.isOn ? t('Save and reconnect', 'ذخیره و اتصال دوباره') : t('Save', 'ذخیره')),
+      ),
       children: (context, t) => [
         RadioGroup<String>(
           groupValue: _mode,
@@ -75,12 +79,7 @@ class _AppsPageState extends State<AppsPage> {
               'برنامه‌های بیرون از تانل با آی‌پی واقعی شما به اینترنت وصل می‌شوند.',
             ),
           ),
-        if (model.message != null) Notice(model.message!),
-        const SizedBox(height: 8),
-        FilledButton(
-          onPressed: model.busy || (_mode != '' && _chosen.isEmpty) ? null : _save,
-          child: Text(model.isOn ? t('Save and reconnect', 'ذخیره و اتصال دوباره') : t('Save', 'ذخیره')),
-        ),
+        if (model.message != null) Notice(model.message!, kind: NoticeKind.error),
         if (_mode != '') ...[
           const SizedBox(height: 16),
           TextField(

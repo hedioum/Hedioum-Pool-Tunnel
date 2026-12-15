@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import '../common.dart';
 import '../desktop.dart';
 import '../model.dart';
+import '../text.dart';
+import '../tokens.dart';
 import 'server.dart';
 
 class AddPage extends StatefulWidget {
@@ -18,6 +20,7 @@ class _AddPageState extends State<AddPage> {
   final _name = TextEditingController(), _token = TextEditingController();
   final _host = TextEditingController(), _code = TextEditingController();
   bool _noQR = false;
+  String? _missing; // what Save found empty
 
   Model get model => widget.model;
   String get _text => _token.text.trim();
@@ -32,8 +35,15 @@ class _AddPageState extends State<AddPage> {
   void initState() {
     super.initState();
     model.message = null;
-    for (final c in [_token, _host, _code]) {
-      c.addListener(() => setState(() {}));
+    // Any edit clears what the last Save said: it was about the text before.
+    for (final c in [_name, _token, _host, _code]) {
+      var last = c.text;
+      c.addListener(() {
+        if (c.text == last) return; // the cursor moved
+        last = c.text;
+        setState(() => _missing = null);
+        if (model.message != null) model.clearMessage();
+      });
     }
   }
 
@@ -59,7 +69,18 @@ class _AddPageState extends State<AddPage> {
     }
   }
 
-  Future<void> _save() async {
+  Future<void> _save(T t) async {
+    final missing = _text.isEmpty
+        ? t('Paste the token or the shared text first.', 'اول توکن یا متن اشتراکی را بچسبانید.')
+        : _shared && _code.text.trim().isEmpty
+        ? t('Enter the code that came with the text.', 'کدی را که همراه متن آمده وارد کنید.')
+        : _old && _host.text.trim().isEmpty
+        ? t('Enter the server\'s address.', 'آدرس سرور را وارد کنید.')
+        : null;
+    if (missing != null) {
+      setState(() => _missing = missing);
+      return;
+    }
     final ok = await model.send({
       'cmd': 'add',
       'name': _name.text.trim(),
@@ -74,6 +95,7 @@ class _AddPageState extends State<AddPage> {
   Widget build(BuildContext context) => Sheet(
     model: model,
     title: (t) => t('Add server', 'افزودن سرور'),
+    bottom: (context, t) => FilledButton(onPressed: model.busy ? null : () => _save(t), child: Text(t('Save', 'ذخیره'))),
     children: (context, t) => [
       Row(
         children: [
@@ -96,7 +118,7 @@ class _AddPageState extends State<AddPage> {
           ),
         ],
       ),
-      if (_noQR) Notice(t('No QR code was found in this picture.', 'در این عکس کد QR پیدا نشد.')),
+      if (_noQR) Notice(t('No QR code was found in this picture.', 'در این عکس کد QR پیدا نشد.'), kind: NoticeKind.error),
       const SizedBox(height: 18),
       Text(t('Or paste the token, or the text shared from another device', 'یا توکن، یا متنی را که از دستگاه دیگر گرفته‌اید بچسبانید')),
       const SizedBox(height: 8),
@@ -107,7 +129,7 @@ class _AddPageState extends State<AddPage> {
         maxLines: 4,
         autocorrect: false,
         enableSuggestions: false,
-        style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+        style: Typo.mono,
       ),
       Align(
         alignment: AlignmentDirectional.centerStart,
@@ -124,7 +146,7 @@ class _AddPageState extends State<AddPage> {
           autocorrect: false,
           enableSuggestions: false,
           textCapitalization: TextCapitalization.characters,
-          style: const TextStyle(fontFamily: 'monospace'),
+          style: Typo.mono,
           decoration: InputDecoration(labelText: t('Code', 'کد')),
         ),
         const SizedBox(height: 12),
@@ -145,16 +167,10 @@ class _AddPageState extends State<AddPage> {
         decoration: InputDecoration(labelText: t('Name (optional)', 'نام (اختیاری)')),
       ),
       const SizedBox(height: 12),
-      if (model.message != null) Notice(model.message!),
-      if (model.busy) const Padding(padding: EdgeInsets.all(8), child: LinearProgressIndicator()),
+      if (_missing != null) Notice(_missing!, kind: NoticeKind.error),
+      if (model.message != null) Notice(model.message!, kind: NoticeKind.error),
+      if (model.busy) const Padding(padding: EdgeInsets.all(Sp.s), child: LinearProgressIndicator()),
       if (model.busy && _old) Note(t('Looking for the server\'s ports…', 'پیدا کردن پورت‌های سرور…')),
-      FilledButton(
-        onPressed: model.busy || _text.isEmpty || (_old && _host.text.trim().isEmpty) || (_shared && _code.text.trim().isEmpty)
-            ? null
-            : _save,
-        child: Text(t('Save', 'ذخیره')),
-      ),
-      const SizedBox(height: 8),
       TextButton(
         onPressed: () => Navigator.of(context).pushReplacement(MaterialPageRoute<void>(builder: (_) => ServerPage(model))),
         child: Text(t('No server yet? Set one up', 'هنوز سرور ندارید؟ بسازید')),

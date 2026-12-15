@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../common.dart';
 import '../model.dart';
 import '../text.dart';
+import '../tokens.dart';
 
 /// Hands a server to another device.
 class SharePage extends StatefulWidget {
@@ -75,9 +76,9 @@ class _SharePageState extends State<SharePage> {
               width: 264,
               height: 264,
               padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(Radii.card)),
               child: Semantics(
-                label: 'QR',
+                label: t('QR code', 'کد QR'),
                 child: CustomPaint(painter: _QR(_qr)),
               ),
             ),
@@ -90,7 +91,7 @@ class _SharePageState extends State<SharePage> {
             child: Text(
               _code,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 24, fontWeight: FontWeight.w600),
+              style: Typo.mono.copyWith(fontSize: 24, fontWeight: FontWeight.w600),
             ),
           ),
           const SizedBox(height: 8),
@@ -117,7 +118,7 @@ class _SharePageState extends State<SharePage> {
               },
       ),
       if (!_locked) Notice(t('Anyone who sees this text can use your server.', 'هر کس این متن را ببیند می‌تواند از سرور شما استفاده کند.')),
-      if (model.message != null) Notice(model.message!),
+      if (model.message != null) Notice(model.message!, kind: NoticeKind.error),
       Note(
         t(
           'Whoever adds this server keeps access until you change the server\'s token.',

@@ -10,6 +10,7 @@ import 'package:hedioum/pages/home.dart';
 import 'package:hedioum/pages/server.dart';
 import 'package:hedioum/pages/settings.dart';
 import 'package:hedioum/pages/share.dart';
+import 'package:hedioum/tokens.dart';
 import 'package:hedioum/text.dart';
 
 /// Answers like the service and remembers what it was asked.
@@ -80,11 +81,16 @@ void main() {
   // An overflow fails a test by itself, so showing every page in a small window with
   // large text is the check.
   for (final lang in ['en', 'fa']) {
-    for (final size in [const Size(320, 560), const Size(800, 360)]) {
-      testWidgets('every page fits, $lang, ${size.width.toInt()}x${size.height.toInt()}', (tester) async {
+    for (final (size, scale) in [
+      (const Size(320, 560), 1.3),
+      (const Size(320, 560), 2.0),
+      (const Size(800, 360), 1.5),
+      (const Size(1000, 700), 1.0), // the two columns of a desktop window
+    ]) {
+      testWidgets('every page fits, $lang, ${size.width.toInt()}x${size.height.toInt()}, text x$scale', (tester) async {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1;
-        tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
         addTearDown(tester.view.reset);
         addTearDown(tester.platformDispatcher.clearAllTestValues);
         final share = FakeLink({
@@ -93,9 +99,13 @@ void main() {
           ],
         });
         for (final state in ['disconnected', 'connecting', 'connected', 'reconnecting', 'error']) {
+          final j = status(state)
+            ..['update'] = {'enabled': true, 'version': '9.9.9', 'state': 'ready', 'offer_rollback': true, 'rollback': {'to': '1.0.0'}}
+            ..['server_version'] = {'protocol': 9, 'compat': 'update_app'};
+          (j['settings'] as Map)['pipe_mbps'] = -1;
           final m = Model(
             link: share,
-            status: Status(status(state)),
+            status: Status(j),
             language: lang,
             phone: const PhoneState(batteryFree: false, lockdown: true),
           );
@@ -182,7 +192,7 @@ void main() {
     expect(find.textContaining('it was undone'), findsOneWidget);
   });
 
-  testWidgets('the speed test starts, shows both figures and stops', (tester) async {
+  testWidgets('the speed test asks once, starts, shows both figures and stops', (tester) async {
     final link = FakeLink({});
     final done = status('connected')
       ..['speed'] = {'line_down': 412.5, 'line_up': 88.25, 'tunnel_down': 95.1, 'tunnel_up': 30, 'done': 1765700000};
@@ -190,24 +200,106 @@ void main() {
     tester.view.physicalSize = const Size(500, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(HedioumApp(model: m, home: HomePage(m)));
-    expect(find.text('↓ \u2066413 Mbit/s\u2069   ↑ \u206688.3 Mbit/s\u2069'), findsOneWidget);
-    expect(find.text('↓ \u206695.1 Mbit/s\u2069   ↑ \u206630.0 Mbit/s\u2069'), findsOneWidget);
-    await tester.tap(find.text('Test again'));
-    await tester.pump();
+    await tester.pumpWidget(HedioumApp(model: m, home: HomePage(m, details: true)));
+    await tester.pumpAndSettle();
+    expect(find.text('Line to server'), findsOneWidget);
+    expect(find.text('↑ \u206688.3 Mbit/s\u2069'), findsOneWidget);
+    expect(find.text('The tunnel gives 23% of your line'), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Speed test'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('about 50 MB'), findsOneWidget);
+    await tester.tap(find.text('Start'));
+    await tester.pumpAndSettle();
     expect(link.asked.last['cmd'], 'speedtest');
+    expect(m.prefs.speedConfirmed, isTrue);
     m.status = Status(status('connected')); // running, as the service reports it
     m.notifyListeners();
     await tester.pump();
     expect(find.text('Measuring the tunnel: download…'), findsOneWidget);
-    expect(find.text('↓ …   ↑ —'), findsOneWidget);
-    await tester.tap(find.text('Stop'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Stop'));
     await tester.pump();
     expect(link.asked.last['cmd'], 'speedtest-stop');
+    // Just finished: the next test waits a few minutes.
+    m.status = Status(
+      status('connected')..['speed'] = {'line_down': 1.0, 'tunnel_down': 1.0, 'done': DateTime.now().millisecondsSinceEpoch ~/ 1000},
+    );
+    m.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Speed test')).onPressed, isNull);
     m.status = Status(status('disconnected'));
     m.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Line to server'), findsNothing);
+  });
+
+  testWidgets('the speed section sends presets and asks before no limit', (tester) async {
+    final link = FakeLink({});
+    final m = Model(link: link, status: Status(status('disconnected')), language: 'en');
+    tester.view.physicalSize = const Size(500, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(HedioumApp(model: m, home: SettingsPage(m)));
+    await tester.tap(find.text('Careful'));
     await tester.pump();
-    expect(find.text('Speed test'), findsNothing);
+    expect((link.asked.last['settings'] as Map)['max_pipes'], 8);
+    expect((link.asked.last['settings'] as Map)['pipe_mbps'], 40);
+    await tester.tap(find.text('No limit'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('server-to-server'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'No limit'));
+    await tester.pumpAndSettle();
+    expect((link.asked.last['settings'] as Map)['pipe_mbps'], -1);
+    expect(Speed.preset(20, 0), 'balanced');
+    expect(Speed.preset(20, 60), 'balanced');
+    expect(Speed.preset(21, 60), isNull);
+  });
+
+  testWidgets('adding a server says what is missing only on Save and forgets it on an edit', (tester) async {
+    final link = FakeLink({});
+    final m = Model(link: link, status: Status({}), language: 'en');
+    await tester.pumpWidget(HedioumApp(model: m, home: AddPage(m)));
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    expect(find.textContaining('Paste the token'), findsOneWidget);
+    expect(link.asked, isEmpty);
+    await tester.enterText(find.byType(TextField).first, 'eyJ');
+    await tester.pump();
+    expect(find.textContaining('Paste the token'), findsNothing);
+  });
+
+  testWidgets('the update banner installs and can be closed', (tester) async {
+    final link = FakeLink({});
+    final j = status('disconnected')..['update'] = {'enabled': true, 'version': '0.2.0', 'state': 'ready'};
+    final m = Model(link: link, status: Status(j), language: 'fa');
+    await tester.pumpWidget(HedioumApp(model: m, home: HomePage(m)));
+    expect(find.text('نسخه‌ی 0.2.0 آماده است'), findsOneWidget);
+    await tester.tap(find.byTooltip('بستن'));
+    await tester.pump();
+    expect(find.text('نسخه‌ی 0.2.0 آماده است'), findsNothing);
+    expect(m.prefs.dismissedUpdate, '0.2.0');
+  });
+
+  testWidgets('a server too old for the app is told before connecting', (tester) async {
+    final j = status('disconnected')
+      ..['servers'] = [
+        {
+          'id': 'a',
+          'name': 'A',
+          'setup': true,
+          'seen': {'protocol': 0, 'compat': 'update_server'},
+        },
+      ];
+    final m = Model(link: FakeLink({}), status: Status(j), language: 'en');
+    await tester.pumpWidget(HedioumApp(model: m, home: HomePage(m)));
+    expect(find.textContaining('server must be updated'), findsOneWidget);
+    expect(find.text('Update server'), findsOneWidget);
+  });
+
+  test('Persian digits only in prose', () {
+    expect(const T('fa').n(120), '۱۲۰');
+    expect(const T('fa').portsOk(9, 10), '۹ از ۱۰ پورت سالم');
+    expect(const T('fa').ms(148), '\u2066148 ms\u2069');
+    expect(const T('en').n(120), '120');
   });
 
   test('numbers', () {

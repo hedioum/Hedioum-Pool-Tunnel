@@ -4,11 +4,13 @@ import 'package:flutter/services.dart';
 import '../common.dart';
 import '../model.dart';
 import '../text.dart';
+import '../tokens.dart';
 
 /// Turns a fresh server into a Hedioum server over SSH.
 class ServerPage extends StatefulWidget {
-  const ServerPage(this.model, {super.key});
+  const ServerPage(this.model, {super.key, this.update});
   final Model model;
+  final String? update; // the address of a server to update, rather than a new one
 
   @override
   State<ServerPage> createState() => _ServerPageState();
@@ -17,7 +19,7 @@ class ServerPage extends StatefulWidget {
 enum _Stage { form, working, hostKey, confirm, done }
 
 class _ServerPageState extends State<ServerPage> {
-  final _host = TextEditingController(), _port = TextEditingController(text: '22');
+  late final _host = TextEditingController(text: widget.update ?? ''), _port = TextEditingController(text: '22');
   final _user = TextEditingController(text: 'root'), _password = TextEditingController();
   final _key = TextEditingController(), _domain = TextEditingController();
   bool _useKey = false, _hasDomain = false, _badFile = false;
@@ -26,6 +28,7 @@ class _ServerPageState extends State<ServerPage> {
   String _step = 'connect', _hostKey = '';
   SetupEvent _found = SetupEvent({});
   SetupEvent? _failure;
+  bool _updated = false; // the last run updated an existing server
 
   Model get model => widget.model;
 
@@ -96,6 +99,21 @@ class _ServerPageState extends State<ServerPage> {
     _to(_Stage.confirm);
   }
 
+  /// Replaces Hedioum on a server that has an older one; its token stays the same.
+  Future<void> _update() async {
+    _to(_Stage.working);
+    final r = await model.setup('server-update', _login, (s) {
+      if (mounted) setState(() => _step = s);
+    });
+    if (!mounted) return;
+    if (r.code != null) return _fail(r);
+    _password.clear();
+    _key.clear();
+    _found = r;
+    _updated = true;
+    _to(_Stage.done);
+  }
+
   Future<void> _install() async {
     var r = _found;
     if (r.token == null || r.setsDomain) {
@@ -106,12 +124,14 @@ class _ServerPageState extends State<ServerPage> {
       if (!mounted) return;
       if (r.token == null) return _fail(r);
     }
-    final saved = await model.ask({'cmd': 'add', 'name': _host.text.trim(), 'token': r.token});
+    // Added with "setup": this app can log in as root there, so it may update it later.
+    final saved = await model.ask({'cmd': 'add', 'name': _host.text.trim(), 'token': r.token, 'setup': true});
     if (!mounted) return;
     if (saved['ok'] != true) return _fail(SetupEvent.failed('internal', model.message));
     _password.clear();
     _key.clear();
     _found = r;
+    _updated = false;
     _to(_Stage.done);
   }
 
@@ -120,19 +140,10 @@ class _ServerPageState extends State<ServerPage> {
     canPop: _stage != _Stage.working,
     child: Sheet(
       model: model,
-      title: (t) => t('Set up a server', 'ساخت سرور'),
+      title: (t) => widget.update != null ? t('Update server', 'به‌روزرسانی سرور') : t('Set up a server', 'ساخت سرور'),
       children: (context, t) => switch (_stage) {
         _Stage.form => _form(t),
-        _Stage.working => [
-          const SizedBox(height: 60),
-          const Center(child: CircularProgressIndicator()),
-          const SizedBox(height: 24),
-          Text(t.step(_step), textAlign: TextAlign.center),
-          Note(
-            t('This can take a few minutes. Keep this page open.', 'ممکن است چند دقیقه طول بکشد. این صفحه را باز نگه دارید.'),
-            align: TextAlign.center,
-          ),
-        ],
+        _Stage.working => _working(t),
         _Stage.hostKey => [
           _head(t('Is this your server?', 'این سرور شماست؟')),
           Text(
@@ -142,8 +153,12 @@ class _ServerPageState extends State<ServerPage> {
             ),
           ),
           const SizedBox(height: 12),
-          Ltr(
-            child: SelectableText(_hostKey, style: const TextStyle(fontFamily: 'monospace')),
+          Ltr(child: SelectableText(_hostKey, style: Typo.mono)),
+          Note(
+            t(
+              'If unsure and this is a brand-new server, continue.',
+              'اگر مطمئن نیستید و سرور تازه است، ادامه دهید.',
+            ),
           ),
           _buttons(t, t('Continue', 'ادامه'), () => _check(accept: _hostKey)),
         ],
@@ -232,14 +247,14 @@ class _ServerPageState extends State<ServerPage> {
         maxLines: 3,
         autocorrect: false,
         enableSuggestions: false,
-        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+        style: Typo.mono,
         decoration: InputDecoration(labelText: t('Private key', 'کلید خصوصی')),
       ),
       Align(
         alignment: AlignmentDirectional.centerStart,
         child: TextButton.icon(icon: const Icon(Icons.folder_open), label: Text(t('Choose a file', 'انتخاب فایل')), onPressed: _file),
       ),
-      if (_badFile) Notice(t('This file is not a private key.', 'این فایل کلید خصوصی نیست.')),
+      if (_badFile) Notice(t('This file is not a private key.', 'این فایل کلید خصوصی نیست.'), kind: NoticeKind.error),
       _field(_password, t('Key passphrase, if it has one', 'رمز کلید، اگر دارد'), secret: true),
     ] else
       _field(_password, t('Password', 'رمز'), secret: true),
@@ -261,7 +276,7 @@ class _ServerPageState extends State<ServerPage> {
               'بدون دامنه، سرور از گواهی خودساخته استفاده می‌کند. کار می‌کند، ولی راحت‌تر شناخته می‌شود.',
             ),
     ),
-    if (_failure != null) Notice(t.setupProblem(_failure!)),
+    if (_failure != null) Notice(t.setupProblem(_failure!), kind: NoticeKind.error),
     const SizedBox(height: 12),
     FilledButton(onPressed: _ready ? _check : null, child: Text(t('Continue', 'ادامه'))),
   ];
@@ -278,6 +293,21 @@ class _ServerPageState extends State<ServerPage> {
           ),
         ),
         _buttons(t, t('Set the domain', 'تنظیم دامنه'), _install),
+      ];
+    }
+    if (_found.token != null && _found.outdated) {
+      return [
+        _head(t('An older Hedioum is on this server', 'هدیوم قدیمی‌تری روی این سرور هست')),
+        if (_found.installed != null) Ltr(child: Text(_found.installed!, style: Typo.mono)),
+        Text(
+          t(
+            'It will be replaced with the version this app knows. The tunnel stops for a moment. If the new one does not start, the server keeps the old one.',
+            'با نسخه‌ای که این برنامه می‌شناسد جایگزین می‌شود. تانل چند لحظه قطع می‌شود. اگر نسخه‌ی تازه بالا نیاید، سرور همان قبلی را نگه می‌دارد.',
+          ),
+        ),
+        _buttons(t, t('Update server', 'به‌روزرسانی سرور'), _update),
+        if (widget.update == null)
+          TextButton(onPressed: _install, child: Text(t('Only add it to this device', 'فقط به این دستگاه اضافه شود'))),
       ];
     }
     if (_found.token != null) {
@@ -319,17 +349,48 @@ class _ServerPageState extends State<ServerPage> {
     ];
   }
 
+  /// The four steps as a list: done, now, still to come.
+  List<Widget> _working(T t) {
+    final p = Palette.of(context);
+    final now = T.steps.indexOf(_step).clamp(0, T.steps.length - 1);
+    return [
+      const SizedBox(height: Sp.xl),
+      Text(t.stepOf(now + 1, T.steps.length), style: Typo.caption.copyWith(color: p.text2)),
+      const SizedBox(height: Sp.s),
+      Card(
+        child: Column(
+          children: [
+            for (final (i, step) in T.steps.indexed)
+              ListTile(
+                leading: i < now
+                    ? Icon(Icons.check_circle, color: p.success)
+                    : i == now
+                    ? const SizedBox.square(dimension: Sizes.icon, child: Padding(padding: EdgeInsets.all(2), child: CircularProgressIndicator(strokeWidth: 2.5)))
+                    : Icon(Icons.radio_button_unchecked, color: p.outline),
+                title: Text(t.step(step), style: Typo.body.copyWith(color: i <= now ? p.text : p.text2)),
+              ),
+          ],
+        ),
+      ),
+      Note(t('This can take a few minutes. Keep this page open.', 'ممکن است چند دقیقه طول بکشد. این صفحه را باز نگه دارید.')),
+    ];
+  }
+
   List<Widget> _done(T t) => [
-    const SizedBox(height: 20),
-    const Icon(Icons.check_circle, color: good, size: 64),
-    const SizedBox(height: 12),
-    Text(t('Your server is ready', 'سرور شما آماده است'), textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge),
+    const SizedBox(height: Sp.xl),
+    Icon(Icons.check_circle, color: Palette.of(context).success, size: 64),
+    const SizedBox(height: Sp.m),
+    Text(
+      _updated ? t('Your server is up to date', 'سرور شما به‌روز شد') : t('Your server is ready', 'سرور شما آماده است'),
+      textAlign: TextAlign.center,
+      style: Theme.of(context).textTheme.titleLarge,
+    ),
     const SizedBox(height: 12),
     if (_found.cert == 'ready')
       Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Icon(Icons.lock, size: 16, color: good),
+          Icon(Icons.lock, size: Sizes.mark, color: Palette.of(context).success),
           const SizedBox(width: 6),
           Text(t('The domain has a valid certificate', 'دامنه گواهی معتبر گرفت')),
         ],
