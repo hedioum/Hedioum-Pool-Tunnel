@@ -28,7 +28,63 @@ const (
 	StreamTCP       byte = 0x01
 	StreamUDP       byte = 0x03
 	StreamSpeedtest byte = 0x05 // [0x05][dir 1B][u16 seconds] then random data
+	StreamVersion   byte = 0x06 // [0x06][u16 protocol] -> [u16 protocol][u8 len][version]
 )
+
+// Protocol counts changes to what rides inside the streams. 1 is every server before
+// StreamVersion: such a server closes the stream unanswered. Each side works with the
+// one before and the one after its own.
+const Protocol = 2
+
+// maxVersionLen bounds the release name in a version reply.
+const maxVersionLen = 64
+
+// WriteVersionRequest asks the other side for its protocol, giving ours.
+func WriteVersionRequest(w io.Writer, protocol uint16) error {
+	var b [3]byte
+	b[0] = StreamVersion
+	binary.BigEndian.PutUint16(b[1:3], protocol)
+	_, err := w.Write(b[:])
+	return err
+}
+
+// ReadVersionRequest reads the asker's protocol (the stream type byte must already be
+// consumed via ReadStreamType).
+func ReadVersionRequest(r io.Reader) (uint16, error) {
+	var b [2]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint16(b[:]), nil
+}
+
+// WriteVersionReply answers with our protocol and release name, cut to 64 bytes.
+func WriteVersionReply(w io.Writer, protocol uint16, version string) error {
+	if len(version) > maxVersionLen {
+		version = version[:maxVersionLen]
+	}
+	b := make([]byte, 3, 3+len(version))
+	binary.BigEndian.PutUint16(b[0:2], protocol)
+	b[2] = byte(len(version))
+	_, err := w.Write(append(b, version...))
+	return err
+}
+
+// ReadVersionReply reads the other side's protocol and release name.
+func ReadVersionReply(r io.Reader) (uint16, string, error) {
+	var b [3]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return 0, "", err
+	}
+	if b[2] > maxVersionLen {
+		return 0, "", errors.New("tunproto: version name too long")
+	}
+	name := make([]byte, b[2])
+	if _, err := io.ReadFull(r, name); err != nil {
+		return 0, "", err
+	}
+	return binary.BigEndian.Uint16(b[0:2]), string(name), nil
+}
 
 // Speedtest directions (from the hub's perspective).
 const (

@@ -168,3 +168,30 @@ func TestDecodeAddrErrors(t *testing.T) {
 		t.Fatalf("truncated domain: err = %v", err)
 	}
 }
+
+func TestVersionRoundTrip(t *testing.T) {
+	var b bytes.Buffer
+	if err := WriteVersionRequest(&b, Protocol); err != nil {
+		t.Fatal(err)
+	}
+	if ty, _ := ReadStreamType(&b); ty != StreamVersion {
+		t.Fatalf("type %#x", ty)
+	}
+	if p, err := ReadVersionRequest(&b); err != nil || p != Protocol {
+		t.Fatalf("request: %d %v", p, err)
+	}
+	long := strings.Repeat("v", 100)
+	if err := WriteVersionReply(&b, 7, long); err != nil {
+		t.Fatal(err)
+	}
+	p, v, err := ReadVersionReply(&b)
+	if err != nil || p != 7 || v != long[:maxVersionLen] {
+		t.Fatalf("reply: %d %q %v", p, v, err)
+	}
+	if _, _, err := ReadVersionReply(bytes.NewReader([]byte{0, 2, 200})); err == nil {
+		t.Fatal("a too long name was accepted")
+	}
+	if _, _, err := ReadVersionReply(bytes.NewReader(nil)); err == nil {
+		t.Fatal("an empty stream was accepted")
+	}
+}

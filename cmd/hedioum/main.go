@@ -119,6 +119,7 @@ func runDaemon(cfg *config.AppConfig) {
 	slog.Info("hedioum daemon starting", "version", AppVersion, "role", cfg.Role)
 	switch cfg.Role {
 	case "foreign":
+		egress.Version = Version // told to clients that ask, inside the tunnel
 		egress.StartForeignDaemon(cfg)
 	case "iran":
 		ingress.StartIranHub(cfg)

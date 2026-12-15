@@ -351,6 +351,8 @@ func handleLogicalStream(stream net.Conn) {
 		handleUDPStream(stream)
 	case tunproto.StreamSpeedtest:
 		handleSpeedtestStream(stream)
+	case tunproto.StreamVersion:
+		handleVersionStream(stream)
 	default:
 		// Unknown stream type: drop.
 	}
