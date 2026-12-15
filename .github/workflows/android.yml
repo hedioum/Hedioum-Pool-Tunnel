@@ -28,7 +28,8 @@ jobs:
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
       - uses: actions/setup-java@v5
-        with: {distribution: temurin, java-version: '17'}
+        # The Gradle cache spares Maven Central, which answers busy runners with 429.
+        with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Flutter
         run: |
           git clone -q --depth 1 -b 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"

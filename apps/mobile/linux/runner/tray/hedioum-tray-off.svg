@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!-- Tray icon while off: the same shield in grey, readable on light and dark panels. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="272 240 480 552">
-  <path fill="#8A919C" fill-rule="evenodd" d="M512,250 C448,297 378,324 297,330 C288,550 356,705 512,780 C668,705 736,550 727,330 C646,324 576,297 512,250 Z M410,398 H458 V486 H566 V398 H614 V622 H566 V534 H458 V622 H410 Z"/>
-</svg>

@@ -144,7 +144,10 @@ static void tray_call(MyApplication* self, FlMethodCall* call) {
   if (fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
     FlValue* keep = fl_value_lookup_string(args, "keep");
     self->keep = keep != nullptr && fl_value_get_type(keep) == FL_VALUE_TYPE_BOOL && fl_value_get_bool(keep);
-    make_indicator(self);
+    // Only with a tray to show it: without one the indicator falls back to an icon of
+    // its own in this process, which can abort GTK where the icon cannot be loaded (a
+    // container, a sandboxed image loader). Made later, once a tray is there.
+    if (host) make_indicator(self);
     if (self->indicator != nullptr) {
       FlValue* on = fl_value_lookup_string(args, "on");
       gboolean connected = on != nullptr && fl_value_get_type(on) == FL_VALUE_TYPE_BOOL && fl_value_get_bool(on);
