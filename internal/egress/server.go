@@ -45,14 +45,28 @@ var (
 	dialControl func(network, address string, c syscall.RawConn) error
 )
 
-// Caps on connections that have not authenticated yet (handshake, auth, decoy
-// dialogue). A hub's pipes authenticate within a round trip, so they hold a slot
-// only briefly; a scanner holding many idle connections hits the cap instead of
-// the file table.
-const (
-	maxPreAuthTotal = 1024
-	maxPreAuthPerIP = 32
-)
+// replayJournalPath keeps the replay filter across restarts (systemd's
+// StateDirectory=hedioum).
+var replayJournalPath = "/var/lib/hedioum/replay"
+
+// legacyHubPath keeps when a hub of v0.11 or older last authenticated, so the
+// grace for such hubs ends a week later even across restarts (mimic.Compat).
+var legacyHubPath = "/var/lib/hedioum/legacy-hub"
+
+// compat is the process's legacy-hub state, shared by all listeners.
+var compat *mimic.Compat
+
+// preAuthBudget is each listener's budget of connections that have not
+// authenticated yet (handshake, auth, decoy dialogue). Above it a new connection
+// evicts an old one of the heaviest source (netx.PreAuth); it is never refused,
+// so holding many idle connections cannot lock a hub out of a port.
+const preAuthBudget = 1024
+
+// authedSources lists the sources that authenticated recently, across every
+// listener: their pending connections are evicted last.
+var authedSources = netx.NewTrustSet()
+
+func newPreAuth() *netx.PreAuth { return netx.NewPreAuth(preAuthBudget, authedSources) }
 
 // StartForeignDaemon boots the egress: one camouflage listener per configured
 // mimic (SSH, TLS, ...), all feeding the same tunnel core. It returns an error,
@@ -77,9 +91,20 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	}
 
 	// One replay filter is shared across listeners (SSH salts and TLS nonces are
-	// distinct high-entropy values).
-	replayFilter := securestream.NewReplayFilter(0)
-	limiter := netx.NewLimiter(maxPreAuthTotal, maxPreAuthPerIP)
+	// distinct high-entropy values). It is journaled to disk so a restart does not
+	// forget the salts of the last 24 h.
+	replayFilter, err := securestream.OpenReplayFilter(replayJournalPath, 0)
+	if err != nil {
+		slog.Warn("replay journal unavailable; replay protection is in memory only until the next restart", "path", replayJournalPath, "err", err)
+	}
+
+	// The decoys name the host's own Apache/MySQL versions; look them up before
+	// the first probe arrives.
+	apacheVer, mysqlVer := mimic.DetectHost()
+	slog.Info("decoy software versions", "apache", apacheVer, "mysql", mysqlVer)
+
+	compat = mimic.NewCompat(cfg.LegacyHubs, legacyHubPath)
+	slog.Info("grace for hubs of v0.11 and older", "legacy_hubs", cfg.LegacyHubs, "active", compat.Grace())
 
 	bound := 0
 	for _, ml := range cfg.Mimics {
@@ -94,7 +119,7 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 			continue
 		}
 		bound++
-		go serveMimicListener(cfg, ml, m, ln, addr, proxied, limiter)
+		go serveMimicListener(cfg, ml, m, ln, addr, proxied, newPreAuth())
 	}
 	if bound == 0 {
 		return fmt.Errorf("none of the %d mimic listeners could bind", len(cfg.Mimics))
@@ -105,7 +130,7 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	// so the box looks like an ordinary web host to IP-reputation scanners. A bind
 	// failure here is not fatal (a real web server may own :80).
 	if cfg.HTTPDecoyPort > 0 {
-		go startHTTPServer(cfg.HTTPDecoyPort, certMgr, cfg, limiter)
+		go startHTTPServer(cfg.HTTPDecoyPort, certMgr, cfg, newPreAuth())
 	}
 
 	sysutil.WaitForTerminationSignal() // block until terminated (see helper)
@@ -129,7 +154,7 @@ func certName(cfg *config.AppConfig) string {
 // startHTTPServer runs the plaintext :80 endpoint with the Apache-shaped
 // responder: ACME HTTP-01 challenges, then either a 301 redirect to HTTPS (domain
 // configured) or the persona's default site.
-func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConfig, limiter *netx.Limiter) {
+func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConfig, pre *netx.PreAuth) {
 	addr := fmt.Sprintf(":%d", port)
 	ln, err := netx.Listen("tcp", addr)
 	if err != nil {
@@ -144,11 +169,7 @@ func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConf
 	serve := decoyProfile(cfg).HTTPPortHandler(cfg.DecoyStyle, cfg.Domain, acme)
 	slog.Info("HTTP :80 active", "addr", addr, "style", cfg.DecoyStyle, "acme", certMgr.ACMEConfigured())
 	netx.AcceptLoop(ln, "http", func(c net.Conn) {
-		release, ok := limiter.Acquire(peerIP(c))
-		if !ok {
-			c.Close()
-			return
-		}
+		release := pre.Admit(netx.SourceKey(peerIP(c)), c)
 		go func() {
 			defer release()
 			serve(c)
@@ -158,7 +179,7 @@ func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConf
 
 // decoyProfile is the per-install identity of the web and mail decoys.
 func decoyProfile(cfg *config.AppConfig) mimic.DecoyProfile {
-	return mimic.NewDecoyProfile(cfg.AuthToken).WithHost(personaHost(cfg))
+	return mimic.NewDecoyProfile(cfg.AuthToken).WithHost(cfg.Domain)
 }
 
 // personaHost is the server name the decoys announce (Apache's ServerName,
@@ -207,7 +228,7 @@ func bindMimicListener(cfg *config.AppConfig, ml config.MimicListener) (net.List
 }
 
 // serveMimicListener accepts connections of one mimic listener.
-func serveMimicListener(cfg *config.AppConfig, ml config.MimicListener, m mimic.ServerMimic, listener net.Listener, listenAddr string, proxied bool, limiter *netx.Limiter) {
+func serveMimicListener(cfg *config.AppConfig, ml config.MimicListener, m mimic.ServerMimic, listener net.Listener, listenAddr string, proxied bool, pre *netx.PreAuth) {
 	// Behind a front proxy that sends the PROXY protocol, take the real client address
 	// from its header and drop anything that did not come through the proxy.
 	requireProxy := proxied && cfg.ProxyProtocol
@@ -220,17 +241,12 @@ func serveMimicListener(cfg *config.AppConfig, ml config.MimicListener, m mimic.
 
 	netx.AcceptLoop(listener, ml.Type, func(conn net.Conn) {
 		// Behind a proxy without the PROXY protocol every peer is the proxy itself:
-		// only the total cap applies there.
-		ip := peerIP(conn)
+		// they all count as one source there.
+		key := netx.SourceKey(peerIP(conn))
 		if proxied && !requireProxy {
-			ip = ""
+			key = ""
 		}
-		release, ok := limiter.Acquire(ip)
-		if !ok {
-			slog.Debug("pre-auth connection cap reached; dropping", "type", ml.Type, "client_ip", ip)
-			conn.Close()
-			return
-		}
+		release := pre.Admit(key, conn)
 		switch {
 		case requireProxy:
 			go func(conn net.Conn) {
@@ -266,6 +282,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy, // "" -> built-in persona decoy
 			Decoy:          d,
+			Compat:         compat,
 		}
 	}
 	switch ml.Type {
@@ -315,7 +332,9 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 		// mimic. smtp/imap look like a mail server negotiating STARTTLS; postgres/
 		// mysql look like a database negotiating SSL, then TLS. Non-clients are
 		// answered in that protocol before and after TLS.
-		return &mimic.StartTLSMimic{Proto: ml.Type, Host: host, Seed: cfg.AuthToken, TLS: tlsMimic(nil)}, nil
+		t := tlsMimic(nil)
+		t.AuthTimeout = mimic.StartTLSSilence(ml.Type)
+		return &mimic.StartTLSMimic{Proto: ml.Type, Host: host, Seed: cfg.AuthToken, TLS: t}, nil
 	default: // "ssh"
 		sshDecoy := ml.Decoy
 		if sshDecoy == "" {
@@ -324,7 +343,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 		// Mirror the real sshd banner so a genuine SSH client routed to the decoy
 		// completes key exchange; kept fresh across boot races / sshd upgrades.
 		banner := newDecoyBannerMirror(sshDecoy)
-		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get}, nil
+		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: compat}, nil
 	}
 }
 
@@ -405,6 +424,7 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, 
 		return
 	}
 	release()
+	authedSources.Add(netx.SourceKey(clientIP))
 
 	// 2. Elevate the authenticated, decrypted connection to a Yamux server.
 	yamuxCfg := yamux.DefaultConfig()
@@ -412,7 +432,7 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, 
 	yamuxCfg.MaxStreamWindowSize = 4 * 1024 * 1024
 	yamuxCfg.StreamCloseTimeout = 3 * time.Minute
 
-	session, err := yamux.Server(netx.CoalesceYamux(secureConn), yamuxCfg)
+	session, err := yamux.Server(netx.CoalesceYamux(netx.IdleTimeout(secureConn, pipeIdleTimeout)), yamuxCfg)
 	if err != nil {
 		secureConn.Close()
 		return
@@ -449,6 +469,11 @@ func handleYamuxSession(session *yamux.Session) {
 		}()
 	}
 }
+
+// pipeIdleTimeout closes a hub pipe that received nothing for this long: every
+// hub (v0.11 included) pings each pipe every 20-45 s, so silence this long means
+// the hub or the path is gone and its streams can be freed.
+const pipeIdleTimeout = 150 * time.Second
 
 // maxStreamsPerSession caps concurrent logical streams on one pipe. The hub
 // spreads streams over its pool of pipes, so this is far above normal use.
@@ -672,8 +697,12 @@ func embeddedIPv4(ip net.IP) net.IP {
 	return nil
 }
 
-// ownAddrs caches this host's interface addresses: a target on the server itself
-// would reach services bound to its public IP (a mimic, sshd, a local panel).
+// ownAddrs caches this host's interface addresses. Targets on them stay refused
+// on purpose: a connection from the host to its own public address goes over
+// the loopback interface, which host firewalls (ufw's "-i lo -j ACCEPT")
+// accept unconditionally, so a token holder would reach every service bound to
+// 0.0.0.0 that the firewall hides from the internet (a database, a panel). A
+// panel on the exit server is reached directly, not through its own tunnel.
 var ownAddrs struct {
 	sync.Mutex
 	at   time.Time

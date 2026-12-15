@@ -1,6 +1,7 @@
 package tlscert
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -84,7 +85,8 @@ func TestDefaultServerNameIsHostname(t *testing.T) {
 
 // TestSnakeOilShape (D5): RSA-2048, 3650 days, a 20-byte serial, CN = SAN.
 func TestSnakeOilShape(t *testing.T) {
-	c, err := LoadOrCreate(t.TempDir(), "web01.example.net")
+	dir := t.TempDir()
+	c, err := LoadOrCreate(dir, "web01.example.net")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +103,46 @@ func TestSnakeOilShape(t *testing.T) {
 	}
 	if leaf.Subject.CommonName != "web01.example.net" || leaf.DNSNames[0] != "web01.example.net" {
 		t.Fatalf("subject %v, SAN %v", leaf.Subject, leaf.DNSNames)
+	}
+	// make-ssl-cert's extensions: non-critical CA:FALSE, SAN, SKI; nothing else.
+	if leaf.KeyUsage != 0 || len(leaf.ExtKeyUsage) != 0 || len(leaf.AuthorityKeyId) != 0 || len(leaf.SubjectKeyId) != 20 {
+		t.Fatalf("extensions: ku=%v eku=%v aki=%x ski=%x", leaf.KeyUsage, leaf.ExtKeyUsage, leaf.AuthorityKeyId, leaf.SubjectKeyId)
+	}
+	ids := map[string]bool{}
+	for _, e := range leaf.Extensions {
+		ids[e.Id.String()] = e.Critical
+	}
+	if len(ids) != 3 {
+		t.Fatalf("extensions %v, want basicConstraints, SAN, SKI", ids)
+	}
+	if crit, ok := ids["2.5.29.19"]; !ok || crit || leaf.IsCA {
+		t.Fatalf("basicConstraints present=%v critical=%v ca=%v", ok, crit, leaf.IsCA)
+	}
+	// Generated once: a second start keeps it.
+	again, err := LoadOrCreate(dir, "web01.example.net")
+	if err != nil || !bytes.Equal(again.Certificate[0], c.Certificate[0]) {
+		t.Fatalf("the new-shape certificate was regenerated: %v", err)
+	}
+}
+
+// TestRoundOneRSACertReplaced: the Go-shaped RSA certificate of the first
+// version is replaced once.
+func TestRoundOneRSACertReplaced(t *testing.T) {
+	dir := t.TempDir()
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	now := time.Now()
+	tmpl := x509.Certificate{SerialNumber: big.NewInt(9), Subject: pkix.Name{CommonName: "h"}, DNSNames: []string{"h"},
+		NotBefore: now, NotAfter: now.Add(validFor), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	der, _ := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	_ = os.WriteFile(filepath.Join(dir, certFile), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0644)
+	_ = os.WriteFile(filepath.Join(dir, keyFile), pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0600)
+	c, err := LoadOrCreate(dir, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(c.Certificate[0], der) {
+		t.Fatal("the Go-shaped RSA certificate was kept")
 	}
 }
 

@@ -161,6 +161,11 @@ func installStaged(label string) {
 	}
 	os.Chmod(stagePath, 0755)
 
+	// What the new version must keep serving, and the unit to restore if it
+	// does not (the new binary rewrites the unit below).
+	want := listeningNow()
+	oldUnit, _ := os.ReadFile(unitPath)
+
 	color.Cyan("[*] Backing up the current binary...")
 	if err := os.Rename(binaryPath, backupPath); err != nil {
 		color.Red("[x] Failed to create backup: %v", err)
@@ -168,7 +173,7 @@ func installStaged(label string) {
 	}
 	if err := os.Rename(stagePath, binaryPath); err != nil {
 		color.Red("[x] Failed to deploy new binary; rolling back...")
-		rollback()
+		rollback(oldUnit)
 		return
 	}
 	os.Chmod(binaryPath, 0755)
@@ -180,9 +185,9 @@ func installStaged(label string) {
 
 	color.Cyan("[*] Restarting daemon...")
 	exec.Command("systemctl", "restart", "hedioum.service").Run()
-	if !waitHealthy(healthTimeout) {
-		color.HiRed("[!] New version failed to start or serves no listener; rolling back!")
-		rollback()
+	if !waitHealthy(healthTimeout, want) {
+		color.HiRed("[!] New version failed to start or lost a listener (%s); rolling back!", strings.Join(want, ", "))
+		rollback(oldUnit)
 		return
 	}
 
@@ -270,10 +275,21 @@ func copyFile(src, dst string) error {
 }
 
 // rollback restores the previous binary and restarts the service
-func rollback() {
+// unitPath is the installed systemd unit.
+const unitPath = "/etc/systemd/system/hedioum.service"
+
+// rollback restores the previous binary and, when given, the previous unit text
+// (the new binary may have rewritten it), then restarts the service.
+func rollback(oldUnit []byte) {
 	if err := os.Rename(backupPath, binaryPath); err != nil {
 		color.Red("[x] FATAL: Rollback failed! Manual intervention required.")
 		return
+	}
+	if len(oldUnit) > 0 {
+		if err := os.WriteFile(unitPath, oldUnit, 0644); err != nil {
+			color.Red("[x] Could not restore the previous systemd unit: %v", err)
+		}
+		exec.Command("systemctl", "daemon-reload").Run()
 	}
 	exec.Command("systemctl", "restart", "hedioum.service").Run()
 	color.Yellow("[-] System has been successfully rolled back to the previous version.")
@@ -286,7 +302,7 @@ func Uninstall() {
 	exec.Command("systemctl", "disable", "hedioum.service").Run()
 
 	color.Yellow("[*] Removing Systemd service file...")
-	os.Remove("/etc/systemd/system/hedioum.service")
+	os.Remove(unitPath)
 	exec.Command("systemctl", "daemon-reload").Run()
 
 	color.Yellow("[*] Removing binaries and configuration files...")

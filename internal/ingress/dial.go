@@ -286,15 +286,22 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	return nil, "", lastErr
 }
 
+// pingWait is the pause between two pings: 20-45 s, drawn each time.
+var pingWait = func() time.Duration { return time.Duration(mrand.IntN(26)+20) * time.Second }
+
 // keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity checks.
 func keepAlive(s *yamux.Session, measured func(time.Duration)) {
 	for {
 		if s.IsClosed() {
 			return
 		}
-		time.Sleep(time.Duration(mrand.IntN(26)+20) * time.Second)
+		time.Sleep(pingWait())
 		rtt, err := s.Ping()
 		if err != nil {
+			// No answer within yamux's timeout: the pipe is dead (black-holed or
+			// dropped without a FIN). Close it so the pool stops using it now
+			// instead of when the kernel gives up on it.
+			_ = s.Close()
 			return
 		}
 		measured(rtt)

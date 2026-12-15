@@ -251,10 +251,17 @@ func TestServerPresentsMirroredBanner(t *testing.T) {
 	}
 }
 
-// TestBannerOnlyProbeReachesSSHDQuickly (D3a): a probe that sends only its banner
-// and waits must see the real sshd's next packet within about a second, not after
-// the 10 s handshake deadline.
-func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
+// bannerOnlyDelay runs a banner-only probe (sends its banner after ours, then
+// nothing) against an SSH mimic and returns when sshd's packet reached it.
+func bannerOnlyDelay(t *testing.T, compat *Compat) time.Duration {
+	t.Helper()
+	return firstFlightDelay(t, compat, "SSH-2.0-OpenSSH_9.6\r\n")
+}
+
+// firstFlightDelay sends first after the mimic's banner and measures how long
+// until the (fake) sshd behind it answers the replayed bytes.
+func firstFlightDelay(t *testing.T, compat *Compat, first string) time.Duration {
+	t.Helper()
 	sshd, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +274,7 @@ func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 		}
 		defer c.Close()
 		_, _ = c.Write([]byte(defaultSSHBanner))
-		if _, err := readBannerConn(c); err != nil { // the replayed client banner
+		if _, err := c.Read(make([]byte, 256)); err != nil { // the replayed client bytes
 			return
 		}
 		_, _ = c.Write([]byte("KEXINIT-FROM-SSHD"))
@@ -279,7 +286,7 @@ func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 	}
 	defer ln.Close()
 	m := &SSHMimic{Token: "0123456789abcdef0123456789abcdef", DecoyAddr: sshd.Addr().String(),
-		Banner: func() string { return defaultSSHBanner }}
+		Banner: func() string { return defaultSSHBanner }, Compat: compat}
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
@@ -298,10 +305,10 @@ func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	if _, err := c.Write([]byte("SSH-2.0-OpenSSH_9.6\r\n")); err != nil {
+	if _, err := c.Write([]byte(first)); err != nil {
 		t.Fatal(err)
 	}
-	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	buf := make([]byte, 64)
 	n, err := c.Read(buf)
 	if err != nil {
@@ -310,7 +317,29 @@ func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 	if string(buf[:n]) != "KEXINIT-FROM-SSHD" {
 		t.Fatalf("got %q", buf[:n])
 	}
-	if d := time.Since(start); d > 1500*time.Millisecond {
-		t.Fatalf("sshd's packet arrived after %v", d)
+	return time.Since(start)
+}
+
+// TestBannerOnlyProbeReachesSSHDQuickly: with no older hub left (Compat off, or
+// auto a week after the last one), a banner-only probe gets sshd's KEXINIT at
+// once, as from a real sshd; while older hubs may dial it gets it after the
+// grace (3-8 s), never later.
+func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
+	if d := bannerOnlyDelay(t, NewCompat("off", "")); d > 200*time.Millisecond {
+		t.Fatalf("without the legacy grace sshd's packet arrived after %v", d)
+	}
+	if d := bannerOnlyDelay(t, nil); d < graceWaitMin || d > graceWaitMin+1500*time.Millisecond {
+		t.Fatalf("with the legacy grace sshd's packet arrived after %v", d)
+	}
+}
+
+// TestNonSSHFirstBytesReachSSHDAtOnce: bytes that cannot start an SSH banner
+// (no hub sends them) go to sshd as they arrive, even during the legacy grace,
+// not after the 8 s handshake timeout waiting for a line end.
+func TestNonSSHFirstBytesReachSSHDAtOnce(t *testing.T) {
+	for _, first := range []string{"\x01\x02\x03 garbage without a line end", "GET / HTTP/1.0\r\n\r\n"} {
+		if d := firstFlightDelay(t, nil, first); d > 500*time.Millisecond {
+			t.Fatalf("%q: sshd's answer arrived after %v", first, d)
+		}
 	}
 }

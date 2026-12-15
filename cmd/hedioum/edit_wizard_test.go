@@ -27,3 +27,16 @@ func TestEditedNodeKeepsUnaskedSettings(t *testing.T) {
 		t.Fatalf("edited node:\n got %+v\nwant %+v", got, want)
 	}
 }
+
+func TestParseCIDRList(t *testing.T) {
+	got, err := parseCIDRList(" 2001:db8:5::/64, 203.0.113.7/32 ,,")
+	if err != nil || len(got) != 2 || got[0] != "2001:db8:5::/64" {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got, err := parseCIDRList(""); err != nil || got != nil {
+		t.Fatalf("empty: %v %v", got, err)
+	}
+	if _, err := parseCIDRList("203.0.113.7"); err == nil {
+		t.Fatal("a bare address must be refused (CIDR required)")
+	}
+}

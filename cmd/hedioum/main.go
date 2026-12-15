@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/firewall"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/logging"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 	"golang.org/x/term"
 )
 
@@ -136,7 +138,10 @@ func runDaemon(cfg *config.AppConfig) {
 			os.Exit(1)
 		}
 	case "iran":
-		ingress.StartIranHub(cfg)
+		if err := ingress.StartIranHub(cfg); err != nil {
+			slog.Error("hub failed to start", "err", err)
+			os.Exit(1)
+		}
 	default:
 		// Fail securely if role is corrupted or undefined.
 		slog.Error("undefined role in config; refusing to start", "role", cfg.Role)
@@ -153,6 +158,10 @@ func handleOpenFirewall() {
 		color.Yellow("[-] open-firewall: no configuration yet (%v); nothing to do.", err)
 		return
 	}
+	if selfHealUnit(cfg.Role) {
+		color.Yellow("[-] The systemd unit was from an older version and has been replaced; restarting under the new unit.")
+		os.Exit(1)
+	}
 	if cfg.Role == "iran" {
 		prepareGatewayForwarding(cfg)
 		return
@@ -164,6 +173,15 @@ func handleOpenFirewall() {
 	// cache); create it here, where /etc/hedioum is still writable.
 	if err := os.MkdirAll(tlsCacheDir, 0700); err != nil {
 		color.Yellow("[-] Could not create %s: %v", tlsCacheDir, err)
+	}
+
+	if usesLocalSSHDecoy(cfg) {
+		switch changed, err := sysutil.ExemptLoopbackFromSSHDPenalties(); {
+		case err != nil:
+			color.Yellow("[-] sshd: %v", err)
+		case changed:
+			color.Green("[✓] sshd no longer penalizes the connections the SSH mimic forwards from loopback.")
+		}
 	}
 
 	for _, port := range firewallPorts(cfg) {
@@ -178,6 +196,25 @@ func handleOpenFirewall() {
 			color.Green("[✓] Ensured tcp/%d is open via %s.", port, backend)
 		}
 	}
+}
+
+// usesLocalSSHDecoy reports whether an SSH mimic forwards strangers to an sshd
+// on this host.
+func usesLocalSSHDecoy(cfg *config.AppConfig) bool {
+	for _, ml := range cfg.Mimics {
+		if ml.Type != "ssh" {
+			continue
+		}
+		if ml.Decoy == "" {
+			return true
+		}
+		if host, _, err := net.SplitHostPort(ml.Decoy); err == nil {
+			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() || host == "localhost" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // tlsCacheDir is the foreign's certificate cache (the egress' tlsCertDir).

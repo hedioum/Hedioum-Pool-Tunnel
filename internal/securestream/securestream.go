@@ -18,6 +18,7 @@
 package securestream
 
 import (
+	"bytes"
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/rand"
@@ -144,6 +145,11 @@ func ClientHandshake(conn net.Conn, r io.Reader, token string) (*SecureConn, err
 	// server's (reflection). A real server draws a fresh random salt.
 	if subtle.ConstantTimeCompare(saltS, saltC) == 1 {
 		return nil, errors.New("securestream: server echoed the client salt (reflection)")
+	}
+	// A server that handed us to its real sshd answers with an SSH KEXINIT
+	// packet instead of a salt: fail the dial now rather than at the first ping.
+	if n := binary.BigEndian.Uint32(saltS[:4]); n >= 16 && n <= 35000 && saltS[4] >= 4 && uint32(saltS[4]) < n && saltS[5] == 20 {
+		return nil, errors.New("securestream: server answered with an SSH key exchange (handed to sshd)")
 	}
 	rKey, err := deriveKey(psk, saltS)
 	if err != nil {
@@ -368,4 +374,25 @@ func fillRandom(b []byte) {
 		binary.LittleEndian.PutUint64(t[:], mrand.Uint64())
 		copy(b[i:], t[:])
 	}
+}
+
+// IsClientAuth reports whether b starts with a valid client salt and auth frame
+// for token (the first bytes ClientHandshake writes). It checks the frame
+// offline and does not touch any replay filter.
+func IsClientAuth(token string, b []byte) bool {
+	if len(b) < saltSize+lenHdrLen+tagSize+authPlain+tagSize {
+		return false
+	}
+	key, err := deriveKey([]byte(token), b[:saltSize])
+	if err != nil {
+		return false
+	}
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return false
+	}
+	sc := newSecureConn(nil, bytes.NewReader(b[saltSize:]))
+	sc.rAEAD = aead
+	plain, err := sc.readChunk()
+	return err == nil && subtle.ConstantTimeCompare(plain, magic[:]) == 1
 }

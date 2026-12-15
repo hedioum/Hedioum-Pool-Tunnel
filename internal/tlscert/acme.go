@@ -11,9 +11,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -41,9 +39,6 @@ type CertManager struct {
 	mu   sync.RWMutex
 	acme *tls.Certificate // the Let's Encrypt cert served to clients (nil until obtained)
 
-	// ordering is true while the background loop runs an ACME order, which is the
-	// only time the acme-tls/1 protocol is offered to clients (see ALPNFor).
-	ordering atomic.Bool
 }
 
 // renewBefore is how long before expiry the background loop asks autocert for a
@@ -106,17 +101,15 @@ func (cm *CertManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certific
 	if cm.mgr != nil && offersACMEProto(hello) {
 		// autocert answers a token-cert request from memory or its disk cache; it
 		// does not start an order here.
-		if c, err := cm.mgr.GetCertificate(hello); err == nil {
+		if c := cm.tokenCert(hello); c != nil {
 			return c, nil
 		}
 		return &cm.selfSigned, nil
 	}
 	if c := cm.current(); c != nil {
-		// Same rule as before: a hello for another name gets the self-signed cert,
-		// one without SNI gets the real one.
-		if hello.ServerName == "" || strings.EqualFold(strings.TrimSuffix(hello.ServerName, "."), cm.domain) {
-			return c, nil
-		}
+		// Every name gets the real certificate, as a web server with one site does
+		// (a second, self-signed certificate for unknown names would mark it).
+		return c, nil
 	}
 	return &cm.selfSigned, nil
 }
@@ -158,13 +151,31 @@ func (cm *CertManager) ACMEConfigured() bool { return cm.mgr != nil }
 // (the decoys speak HTTP/1.1; h2 would break a real browser hitting the decoy).
 func (cm *CertManager) NextProtos() []string { return []string{"http/1.1"} }
 
-// ALPNFor returns extra ALPN protocols for one hello: acme-tls/1, but only while an
-// ACME order is running, so a prober cannot use it to spot an autocert server.
+// ALPNFor returns extra ALPN protocols for one hello: acme-tls/1, but only when
+// autocert holds a TLS-ALPN-01 token certificate for the hello's name, that is
+// while a validation for it is pending (an order of ours or one of autocert's own
+// renewals), so a prober cannot use it to spot an autocert server.
 func (cm *CertManager) ALPNFor(hello *tls.ClientHelloInfo) []string {
-	if cm.mgr != nil && cm.ordering.Load() && offersACMEProto(hello) {
+	if cm.mgr != nil && offersACMEProto(hello) && cm.tokenCert(hello) != nil {
 		return []string{acme.ALPNProto}
 	}
 	return nil
+}
+
+// tokenCert returns autocert's TLS-ALPN-01 token certificate for the hello's
+// name, or nil. autocert treats a hello as a validation request only when
+// acme-tls/1 is its sole protocol; asking with exactly that keeps every other
+// hello away from autocert's issuing path (which blocks on the CA).
+func (cm *CertManager) tokenCert(hello *tls.ClientHelloInfo) *tls.Certificate {
+	if hello.ServerName == "" {
+		return nil
+	}
+	q := &tls.ClientHelloInfo{ServerName: hello.ServerName, SupportedProtos: []string{acme.ALPNProto}}
+	c, err := cm.mgr.GetCertificate(q)
+	if err != nil {
+		return nil
+	}
+	return c
 }
 
 // HTTPChallengeHandler wraps the given fallback with autocert's HTTP-01 handler
@@ -239,8 +250,6 @@ func (cm *CertManager) obtain(rsaKey bool) (*tls.Certificate, error) {
 	if cm.mgr == nil {
 		return nil, fmt.Errorf("acme manager not configured")
 	}
-	cm.ordering.Store(true)
-	defer cm.ordering.Store(false)
 	c, err := cm.mgr.GetCertificate(backgroundHello(cm.domain, rsaKey))
 	if err != nil {
 		return nil, err

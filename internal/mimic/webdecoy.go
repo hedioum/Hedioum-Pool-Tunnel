@@ -78,7 +78,10 @@ var apacheVersions = []string{
 // NewDecoyProfile derives a stable, unique decoy identity from a seed (the auth token).
 func NewDecoyProfile(seed string) DecoyProfile {
 	h := sha256.Sum256([]byte("hedioum-decoy\x00" + seed))
-	ver := apacheVersions[int(h[0])%len(apacheVersions)]
+	ver := hostInfo().apacheServer()
+	if ver == "" { // not a known distribution: a stock Ubuntu version
+		ver = apacheVersions[int(h[0])%len(apacheVersions)]
+	}
 	daysAgo := int(binary.BigEndian.Uint16(h[1:3]))%700 + 30 // 30..730 days
 	secs := int(binary.BigEndian.Uint16(h[3:5])) % 86400
 	base := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)

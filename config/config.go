@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // AppConfig represents the root structure of the application configuration
@@ -41,6 +42,11 @@ type AppConfig struct {
 	// DirectAdmin hosting box — "webserver is functioning normally" on the web ports
 	// and the DirectAdmin panel on :2222).
 	DecoyStyle string `json:"decoy_style,omitempty"`
+	// LegacyHubs decides whether silent peers get a grace period for hubs of
+	// v0.11 and older, which a current hub does not need: "auto" (default; kept
+	// for 7 days after the last such hub authenticated), "on" or "off". Without
+	// the grace a banner-only probe gets sshd's or Dovecot's answer at once.
+	LegacyHubs string `json:"legacy_hubs,omitempty"`
 	// Persona is the coherent server identity the foreign wears — "cpanel",
 	// "directadmin", or "devops" — which determines the mimic set (SSH + 9). Empty
 	// means a custom mimic set was chosen explicitly (via --mimics) rather than a
@@ -120,6 +126,13 @@ type ForeignNode struct {
 	// and clients on the LAN/router must reach the SOCKS port — only ever on a
 	// trusted network, since a non-loopback bind exposes an open proxy.
 	SocksBind string `json:"socks_bind,omitempty"`
+	// SocksAllow lists extra client networks (CIDRs) served on a non-loopback
+	// SOCKS bind, beyond the private, loopback, link-local and CGNAT ranges and the
+	// host's own addresses that are always served: a LAN with global IPv6
+	// addresses, or a panel on another server reaching the hub through a
+	// firewall allow-list. "0.0.0.0/0" and "::/0" serve everyone (an open proxy:
+	// only behind a firewall).
+	SocksAllow []string `json:"socks_allow,omitempty"`
 	// TUN mode (optional, per node — mirrors the per-node SOCKS port). When enabled,
 	// this node also exposes an OS-level virtual interface whose traffic is tunnelled
 	// to THIS node's foreign exit. Each node gets its own interface name and /24 so
@@ -272,7 +285,8 @@ func parseConfig(data []byte) (*AppConfig, error) {
 //
 // The write is atomic: the new file is written to a temp file in the same
 // directory, synced and renamed over the old one, so a crash or a full disk
-// never leaves a truncated config. The previous config is kept as <path>.bak.
+// never leaves a truncated config. The previous config is kept as <path>.bak
+// (an unreadable one as <path>.corrupt-<time>, leaving .bak alone).
 func SaveConfig(cfg *AppConfig) error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("not saved: %w", err)
@@ -291,22 +305,17 @@ func SaveConfig(cfg *AppConfig) error {
 	}
 
 	if old, err := os.ReadFile(path); err == nil && len(old) > 0 {
-		if err := writeAtomic(path+".bak", old, 0600); err != nil {
+		backup := path + ".bak"
+		if _, perr := parseConfig(old); perr != nil {
+			// An unreadable config (replaced only on purpose, e.g. setup-foreign
+			// --force) gets its own dated copy, so the last good .bak survives.
+			backup = path + ".corrupt-" + time.Now().UTC().Format("20060102T150405Z")
+		}
+		if err := writeAtomic(backup, old, 0600); err != nil {
 			return fmt.Errorf("back up %s: %w", path, err)
 		}
 	}
 	return writeAtomic(path, data, 0600)
-}
-
-// RestoreBackup puts <path>.bak back in place of the config (used when a new
-// config fails to start).
-func RestoreBackup() error {
-	path := configPath()
-	old, err := os.ReadFile(path + ".bak")
-	if err != nil {
-		return err
-	}
-	return writeAtomic(path, old, 0600)
 }
 
 // writeAtomic writes data to path through a synced temp file and a rename.

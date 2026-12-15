@@ -9,10 +9,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"fmt"
 	"math/big"
@@ -64,15 +66,24 @@ func LoadOrCreate(dir, serverName string) (tls.Certificate, error) {
 		return tls.Certificate{}, err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
+	// The extension set of Debian/Ubuntu make-ssl-cert: a non-critical
+	// "CA:FALSE", the SAN and a Subject Key Identifier; no key usage, no
+	// extended key usage. (Go marks basicConstraints critical, so it goes in as a
+	// raw extension: an empty SEQUENCE, i.e. cA FALSE.)
+	ski, err := subjectKeyID(&key.PublicKey)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
 	tmpl := x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: serverName},
-		DNSNames:              []string{serverName},
-		NotBefore:             now,
-		NotAfter:              now.Add(validFor),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: serverName},
+		DNSNames:     []string{serverName},
+		NotBefore:    now,
+		NotAfter:     now.Add(validFor),
+		SubjectKeyId: ski,
+		ExtraExtensions: []pkix.Extension{
+			{Id: oidBasicConstraints, Critical: false, Value: []byte{0x30, 0x00}},
+		},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -120,8 +131,34 @@ func isLegacyCert(c *tls.Certificate) bool {
 	if err != nil {
 		return false
 	}
-	_, ec := leaf.PublicKey.(*ecdsa.PublicKey)
-	return ec && leaf.NotAfter.Sub(leaf.NotBefore) == legacyValidFor
+	if _, ec := leaf.PublicKey.(*ecdsa.PublicKey); ec && leaf.NotAfter.Sub(leaf.NotBefore) == legacyValidFor {
+		return true
+	}
+	// The first RSA version (Go's extension set: key usage, serverAuth, critical
+	// basic constraints) is replaced once by the make-ssl-cert shape.
+	_, isRSA := leaf.PublicKey.(*rsa.PublicKey)
+	return isRSA && leaf.KeyUsage != 0 && len(leaf.ExtKeyUsage) == 1 &&
+		leaf.ExtKeyUsage[0] == x509.ExtKeyUsageServerAuth && leaf.NotAfter.Sub(leaf.NotBefore) == validFor
+}
+
+var oidBasicConstraints = asn1.ObjectIdentifier{2, 5, 29, 19}
+
+// subjectKeyID is the RFC 5280 method-1 key identifier OpenSSL uses: the SHA-1
+// of the subjectPublicKey bit string.
+func subjectKeyID(pub *rsa.PublicKey) ([]byte, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	var spki struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(der, &spki); err != nil {
+		return nil, err
+	}
+	h := sha1.Sum(spki.PublicKey.Bytes)
+	return h[:], nil
 }
 
 // writeFileAtomic writes data to a temp file in the same directory, syncs it

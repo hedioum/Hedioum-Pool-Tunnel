@@ -22,8 +22,8 @@ import (
 //
 // A peer that is not the tunnel client gets what the real server answers: an
 // ErrorResponse / ERR packet where the server sends one, silence and a close
-// where it does not (garbage, an idle client). The texts follow the PostgreSQL
-// and MySQL sources; they were not byte-compared with a live capture.
+// where it does not (garbage, an idle client). The texts and source line
+// numbers were compared with a live PostgreSQL 14 and MySQL 8.0 on Ubuntu 22.04.
 
 const (
 	pgAuthTimeout    = 60 * time.Second // authentication_timeout
@@ -104,32 +104,50 @@ func serverPostgresPrologue(conn net.Conn) error {
 		if err != nil {
 			return err
 		}
-		switch code {
-		case pgSSLRequestCode:
+		if code>>16 == 3 {
+			code = pgProtocol3 | code&0xffff // 3.x: handled as 3.0 below
+		}
+		switch {
+		case code == pgSSLRequestCode:
 			if len(body) != 0 {
 				return errNoStartTLS
 			}
 			_, err := conn.Write([]byte{'S'}) // SSL supported; TLS ClientHello follows
 			return err
-		case pgGSSENCRequest:
-			if _, err := conn.Write([]byte{'N'}); err != nil { // no GSSAPI; the client may ask for SSL next
+		case code == pgGSSENCRequest:
+			// Ubuntu's server is built with GSSAPI and accepts; the GSSAPI
+			// exchange then fails for want of a keytab, which ends the session.
+			if _, err := conn.Write([]byte{'G'}); err != nil {
 				return err
 			}
-		case pgCancelRequest:
+			_, _ = io.Copy(io.Discard, io.LimitReader(conn, dbMaxPacket))
+			return errNoStartTLS
+		case code == pgCancelRequest:
 			return errNoStartTLS // processed silently
-		case pgProtocol3:
+		case code>>16 == 3:
 			p := pgParams(body)
+			if code != pgProtocol3 {
+				// A newer 3.x minor: NegotiateProtocolVersion (newest minor 0,
+				// no unrecognized options), then the startup as 3.0.
+				if _, err := conn.Write([]byte{'v', 0, 0, 0, 12, 0, 3, 0, 0, 0, 0, 0, 0}); err != nil {
+					return err
+				}
+			}
 			db := p["database"]
 			if db == "" {
 				db = p["user"]
 			}
 			msg := fmt.Sprintf(`no pg_hba.conf entry for host "%s", user "%s", database "%s", no encryption`, remoteIP(conn), p["user"], db)
-			_, _ = conn.Write(pgError("28000", msg, "auth.c", "543", "ClientAuthentication"))
+			_, _ = conn.Write(pgError("28000", msg, "auth.c", "553", "ClientAuthentication"))
 			return errNoStartTLS
 		default:
-			if code>>16 >= 1 && code>>16 <= 3 {
-				msg := fmt.Sprintf("unsupported frontend protocol %d.%d: server supports 3.0 to 3.0", code>>16, code&0xffff)
-				_, _ = conn.Write(pgError("0A000", msg, "postmaster.c", "2251", "ProcessStartupPacket"))
+			msg := fmt.Sprintf("unsupported frontend protocol %d.%d: server supports 3.0 to 3.0", code>>16, code&0xffff)
+			switch major := code >> 16; {
+			case major == 1 || major == 2:
+				// The error goes out in the client's (v2) format.
+				_, _ = conn.Write(append([]byte("EFATAL:  "+msg+"\n"), 0))
+			case major > 3 && major < 1234:
+				_, _ = conn.Write(pgError("0A000", msg, "postmaster.c", "2165", "ProcessStartupPacket"))
 			}
 			return errNoStartTLS
 		}
@@ -239,7 +257,11 @@ var mysqlVersions = []string{
 // (a server that has been up for a while has handed out some ids already).
 func mysqlProfile(seed string) (string, uint32) {
 	h := sha256.Sum256([]byte("hedioum-mysql\x00" + seed))
-	return mysqlVersions[int(h[0])%len(mysqlVersions)], 8 + uint32(binary.BigEndian.Uint16(h[1:3]))%5000
+	ver := hostInfo().mysql
+	if ver == "" { // not a known distribution: a stock Ubuntu version
+		ver = mysqlVersions[int(h[0])%len(mysqlVersions)]
+	}
+	return ver, 8 + uint32(binary.BigEndian.Uint16(h[1:3]))%5000
 }
 
 // mysqlPacket frames a payload with the 3-byte length and sequence id.
@@ -278,13 +300,33 @@ func serverMySQLPrologue(conn net.Conn, seed string, n uint32) error {
 	}
 	// Read the client's SSL-request packet: 4-byte header (3-byte LE length + seq),
 	// then exactly length bytes — never over-reading into the TLS ClientHello.
-	seq, payload, err := readMySQLPacket(conn)
-	if err == errNoStartTLS {
-		_, _ = conn.Write(mysqlErr(seq+1, 1043, "08S01", "Bad handshake"))
+	// mysqld checks the sequence number as soon as the header is in, before the
+	// length and the payload.
+	var hdr [4]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		if isTimeout(err) {
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_, _ = conn.Write(mysqlErr(1, 1159, "08S01", "Got timeout reading communication packets"))
+		}
 		return err
 	}
-	if err != nil {
-		return err // timeout or close: the server closes silently
+	seq := hdr[3]
+	if seq != 1 {
+		_, _ = conn.Write(mysqlErr(2, 1156, "08S01", "Got packets out of order"))
+		return errNoStartTLS
+	}
+	plen := int(hdr[0]) | int(hdr[1])<<8 | int(hdr[2])<<16
+	if plen < 4 || plen > 4096 {
+		_, _ = conn.Write(mysqlErr(seq+1, 1043, "08S01", "Bad handshake"))
+		return errNoStartTLS
+	}
+	payload := make([]byte, plen)
+	if _, err := io.ReadFull(conn, payload); err != nil {
+		if isTimeout(err) {
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_, _ = conn.Write(mysqlErr(seq+1, 1159, "08S01", "Got timeout reading communication packets"))
+		}
+		return err
 	}
 	// Client capability flags are the first 4 bytes (LE). CLIENT_SSL must be set for
 	// the client to start TLS next.

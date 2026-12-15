@@ -74,6 +74,24 @@ func (m *StartTLSMimic) ProxyDecoy(replay net.Conn) {
 	}
 }
 
+// StartTLSSilence is how long the real server waits for the first command after
+// the TLS handshake before it gives up on a silent client: Postfix's
+// smtpd_timeout, Dovecot's pre-login idle time, PostgreSQL's
+// authentication_timeout, MySQL's connect_timeout.
+func StartTLSSilence(proto string) time.Duration {
+	switch proto {
+	case "smtp":
+		return smtpIdleTimeout
+	case "imap":
+		return imapIdleTimeout
+	case "postgres":
+		return pgAuthTimeout
+	case "mysql":
+		return mysqlConnTimeout
+	}
+	return 0
+}
+
 // onSilent answers a peer that completed STARTTLS + TLS and then sent nothing.
 func (m *StartTLSMimic) onSilent(conn net.Conn) {
 	defer conn.Close()

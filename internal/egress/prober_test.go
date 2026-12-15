@@ -174,31 +174,46 @@ func TestProberWebDecoyIsApache(t *testing.T) {
 	if !bytes.HasPrefix(got, []byte("HTTP/1.1 200 OK\r\n")) || !bytes.HasSuffix(got, []byte("\r\n\r\n")) {
 		t.Fatalf("HEAD must have no body: %q", got)
 	}
-	// Keep-alive: two requests on one connection, Apache's Keep-Alive header.
+	// Keep-alive: two requests on one connection. Apache announces Keep-Alive
+	// only to a client that asked for it.
 	got = tlsProbe(t, addr, []byte("GET /a HTTP/1.1\r\nHost: h\r\n\r\nGET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"), 3*time.Second)
-	if bytes.Count(got, []byte("HTTP/1.1 ")) != 2 || !bytes.Contains(got, []byte("Keep-Alive: timeout=5, max=100\r\nConnection: Keep-Alive")) {
+	if bytes.Count(got, []byte("HTTP/1.1 ")) != 2 || bytes.Contains(got, []byte("Keep-Alive")) {
 		t.Fatalf("keep-alive not served like Apache: %q", got)
+	}
+	got = tlsProbe(t, addr, []byte("GET /a HTTP/1.1\r\nHost: h\r\nConnection: keep-alive\r\n\r\nGET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"), 3*time.Second)
+	if bytes.Count(got, []byte("HTTP/1.1 ")) != 2 || !bytes.Contains(got, []byte("Keep-Alive: timeout=5, max=100\r\nConnection: Keep-Alive")) {
+		t.Fatalf("asked keep-alive not announced like Apache: %q", got)
 	}
 }
 
+// silentGreeting dials addr with TLS, stays silent and returns the first bytes
+// and how long after the handshake they came.
+func silentGreeting(t *testing.T, addr string) ([]byte, time.Duration) {
+	t.Helper()
+	c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	start := time.Now()
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	buf := make([]byte, 256)
+	n, _ := c.Read(buf)
+	return buf[:n], time.Since(start)
+}
+
 func TestProberMailImplicitTLSGreets(t *testing.T) {
+	// No older hubs left: Postfix and Dovecot greet at once, as the real ones do.
+	compat = mimic.NewCompat("off", "")
+	t.Cleanup(func() { compat = nil })
 	for ty, greet := range map[string]string{"smtps": "220 ", "imaps": "* OK [CAPABILITY "} {
 		t.Run(ty, func(t *testing.T) {
 			addr := proberListener(t, ty)
-			// A silent client is greeted right after the short window.
-			c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
-			if err != nil {
-				t.Fatal(err)
+			got, d := silentGreeting(t, addr)
+			if !bytes.HasPrefix(got, []byte(greet)) {
+				t.Fatalf("silent client: want the %s greeting, got %q", ty, got)
 			}
-			start := time.Now()
-			_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-			buf := make([]byte, 256)
-			n, err := c.Read(buf)
-			c.Close()
-			if err != nil || !bytes.HasPrefix(buf[:n], []byte(greet)) {
-				t.Fatalf("silent client: want the %s greeting, got %q (%v)", ty, buf[:n], err)
-			}
-			if d := time.Since(start); d > 2*time.Second {
+			if d > 300*time.Millisecond {
 				t.Fatalf("greeting took %v", d)
 			}
 			// Any other first record: greeting, then the protocol's own reply.
@@ -280,7 +295,7 @@ func TestProberIMAPDialogue(t *testing.T) {
 		"* OK [CAPABILITY IMAP4rev1", "Dovecot (Ubuntu) ready.",
 		"a1 OK Pre-login capabilities listed",
 		"a2 NO [PRIVACYREQUIRED] Plaintext authentication disallowed",
-		"a3 BAD Error in IMAP command FOO: Unknown command.",
+		"a3 BAD Error in IMAP command received by server.",
 		"* BYE Logging out", "a4 OK Logout completed.",
 	} {
 		if !strings.Contains(got, want) {
@@ -320,7 +335,7 @@ func TestProberSTARTTLSInsideTLS(t *testing.T) {
 	_, _ = tc.Write([]byte("HEDIOTLS" + strings.Repeat("\x03", 48) + "\r\nEHLO y\r\nQUIT\r\n"))
 	got, _ := io.ReadAll(tc)
 	noHTTP(t, "smtp in TLS", got)
-	if !bytes.Contains(got, []byte("250-AUTH PLAIN LOGIN")) || !bytes.Contains(got, []byte("221 2.0.0 Bye")) {
+	if !bytes.Contains(got, []byte("250-AUTH PLAIN\r\n")) || !bytes.Contains(got, []byte("221 2.0.0 Bye")) {
 		t.Fatalf("SMTP inside TLS: %q", got)
 	}
 }
@@ -374,5 +389,17 @@ func TestProberTypesStillAuthenticate(t *testing.T) {
 				t.Fatalf("tunnel client rejected: %v", err)
 			}
 		})
+	}
+}
+
+// TestMailGreetingDuringLegacyGrace: while hubs of v0.11 or older may dial, a
+// silent client is greeted after the grace (3-8 s), never later.
+func TestMailGreetingDuringLegacyGrace(t *testing.T) {
+	compat = mimic.NewCompat("on", "")
+	t.Cleanup(func() { compat = nil })
+	addr := proberListener(t, "imaps")
+	got, d := silentGreeting(t, addr)
+	if !bytes.HasPrefix(got, []byte("* OK ")) || d < 3*time.Second || d > 4500*time.Millisecond {
+		t.Fatalf("greeting %q after %v", got, d)
 	}
 }

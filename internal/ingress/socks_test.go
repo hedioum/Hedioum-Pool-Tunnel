@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"bytes"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"net"
 	"testing"
 	"time"
@@ -184,6 +185,26 @@ func TestIsLocalClient(t *testing.T) {
 		"8.8.8.8": false, "5.160.1.1": false, "2606:4700::1111": false,
 	} {
 		if got := isLocalClient(&net.TCPAddr{IP: net.ParseIP(ip)}); got != want {
+			t.Errorf("%s: %v, want %v", ip, got, want)
+		}
+	}
+}
+
+// TestSocksAllow: socks_allow adds networks (a LAN with global IPv6, a panel
+// on another server); the host's own public address is always served.
+func TestSocksAllow(t *testing.T) {
+	old := isOwnAddress
+	isOwnAddress = func(ip net.IP) bool { return ip.Equal(net.ParseIP("198.51.100.4")) }
+	defer func() { isOwnAddress = old }()
+	allow := parseAllow(config.ForeignNode{SocksAllow: []string{"2001:db8:5::/64", "203.0.113.7/32", "bad"}})
+	if len(allow) != 2 {
+		t.Fatalf("parsed %d networks, want 2", len(allow))
+	}
+	for ip, want := range map[string]bool{
+		"2001:db8:5::99": true, "203.0.113.7": true, "198.51.100.4": true, "192.168.1.9": true,
+		"2001:db8:6::1": false, "203.0.113.8": false, "8.8.8.8": false,
+	} {
+		if got := isAllowedClient(&net.TCPAddr{IP: net.ParseIP(ip)}, allow); got != want {
 			t.Errorf("%s: %v, want %v", ip, got, want)
 		}
 	}

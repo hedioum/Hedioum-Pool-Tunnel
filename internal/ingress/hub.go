@@ -17,10 +17,28 @@ import (
 
 // StartIranHub initializes the SOCKS5 listeners and dynamically scaling connection
 // pools for all configured foreign egress nodes.
-func StartIranHub(cfg *config.AppConfig) {
+//
+// It returns an error, without blocking, when a node's SOCKS port cannot be
+// bound: the service then fails visibly (and an update rolls back) instead of
+// running "active" without the port its clients use.
+func StartIranHub(cfg *config.AppConfig) error {
 	hubManager := pool.NewHubManager()
 
-	for _, node := range cfg.ForeignNodes {
+	// Bind every SOCKS port first, so a conflict stops the start before any pipe
+	// is dialed.
+	listeners := make([]net.Listener, len(cfg.ForeignNodes))
+	for i, node := range cfg.ForeignNodes {
+		ln, addr, err := bindSocksListener(node)
+		if err != nil {
+			for _, l := range listeners[:i] {
+				l.Close()
+			}
+			return fmt.Errorf("node %q: SOCKS5 port %s: %w", node.Alias, addr, err)
+		}
+		listeners[i] = ln
+	}
+
+	for i, node := range cfg.ForeignNodes {
 		nodeCopy := node // local copy for the closure
 
 		// The dialer spreads new physical pipes across this node's endpoints with a
@@ -28,8 +46,7 @@ func StartIranHub(cfg *config.AppConfig) {
 		dialer := newEndpointDialer(nodeCopy)
 		hubManager.RegisterNode(nodeCopy, dialer.dial)
 
-		// Local SOCKS5 listener, strictly bound to localhost, for X-UI/Xray.
-		go startLocalSocksListener(nodeCopy, hubManager)
+		go serveSocksListener(nodeCopy, listeners[i], hubManager)
 	}
 
 	// Bring up an OS-level TUN interface for every node that opted in. TUN mirrors
@@ -51,6 +68,7 @@ func StartIranHub(cfg *config.AppConfig) {
 	for _, inst := range tunInstances {
 		_ = inst.Close()
 	}
+	return nil
 }
 
 // startTunInterfaces opens a TUN interface for each TUN-enabled node and returns
@@ -89,37 +107,64 @@ func startTunInterfaces(nodes []config.ForeignNode) []*tundev.Instance {
 	return instances
 }
 
-// startLocalSocksListener boots up a TCP server for the node's SOCKS5 port. It
-// binds to node.SocksBind (default 127.0.0.1, private to the host, for X-UI/Xray
-// colocated on the box); set to the container veth IP / 0.0.0.0 so LAN/router
-// clients can reach it when the hub runs in a container.
-func startLocalSocksListener(node config.ForeignNode, hubManager *pool.HubManager) {
+// socksBindAttempts x socksBindBackoff is how long a start waits for a SOCKS port
+// that is still held (e.g. by the previous process during a restart).
+const (
+	socksBindAttempts = 5
+	socksBindBackoff  = time.Second
+)
+
+// bindSocksListener binds the node's SOCKS5 port on node.SocksBind (default
+// 127.0.0.1, private to the host, for X-UI/Xray colocated on the box; a container
+// veth IP / 0.0.0.0 lets LAN/router clients reach it).
+func bindSocksListener(node config.ForeignNode) (net.Listener, string, error) {
 	bind := node.SocksBind
 	if bind == "" {
 		bind = "127.0.0.1"
 	}
 	listenAddr := net.JoinHostPort(bind, fmt.Sprintf("%d", node.LocalSocksPort))
-	listener, err := netx.Listen("tcp", listenAddr)
-	if err != nil {
-		slog.Error("failed to bind SOCKS5 listener", "node", node.Alias, "addr", listenAddr, "err", err)
-		return
+	var err error
+	for i := 0; i < socksBindAttempts; i++ {
+		if i > 0 {
+			time.Sleep(socksBindBackoff)
+		}
+		var ln net.Listener
+		if ln, err = netx.Listen("tcp", listenAddr); err == nil {
+			return ln, listenAddr, nil
+		}
 	}
+	return nil, listenAddr, err
+}
+
+// serveSocksListener serves one node's SOCKS5 port.
+func serveSocksListener(node config.ForeignNode, listener net.Listener, hubManager *pool.HubManager) {
+	bind := node.SocksBind
+	if bind == "" {
+		bind = "127.0.0.1"
+	}
+	listenAddr := listener.Addr().String()
 
 	public := bind != "127.0.0.1" && bind != "localhost" && bind != "::1"
+	allow := parseAllow(node)
 	if public {
-		slog.Warn("SOCKS5 bound to a non-loopback address: only clients from private, loopback and link-local ranges are served",
-			"node", node.Alias, "addr", listenAddr)
+		slog.Warn("SOCKS5 bound to a non-loopback address: only clients from private, loopback, link-local and CGNAT ranges, this host's own addresses and socks_allow are served",
+			"node", node.Alias, "addr", listenAddr, "socks_allow", node.SocksAllow)
 	}
 	slog.Info("SOCKS5 ingress active", "node", node.Alias, "addr", listenAddr)
 
 	limiter := netx.NewLimiter(maxSocksConns, 0)
-	var warned sync.Once
+	var lastWarn time.Time
+	var warnMu sync.Mutex
 	netx.AcceptLoop(listener, "socks "+node.Alias, func(c net.Conn) {
-		if public && !isLocalClient(c.RemoteAddr()) {
+		if public && !isAllowedClient(c.RemoteAddr(), allow) {
 			// An open SOCKS port on a public address would be an open proxy.
-			warned.Do(func() {
-				slog.Warn("refused a SOCKS5 client from a public address", "node", node.Alias, "client", c.RemoteAddr().String())
-			})
+			warnMu.Lock()
+			if time.Since(lastWarn) > time.Minute {
+				lastWarn = time.Now()
+				slog.Warn("refused a SOCKS5 client outside the served networks; add its network to socks_allow (edit-node --socks-allow) to serve it",
+					"node", node.Alias, "client", c.RemoteAddr().String())
+			}
+			warnMu.Unlock()
 			c.Close()
 			return
 		}
@@ -152,8 +197,25 @@ var localNets = func() []*net.IPNet {
 	return out
 }()
 
-// isLocalClient reports whether a SOCKS client address is in localNets.
-func isLocalClient(a net.Addr) bool {
+// parseAllow returns the node's socks_allow networks (invalid entries, which
+// config.Validate refuses on save, are skipped).
+func parseAllow(node config.ForeignNode) []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range node.SocksAllow {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// isLocalClient reports whether a SOCKS client address is in localNets or is
+// one of this host's own addresses (a client on the hub itself reaching a SOCKS
+// port bound to the host's public address comes from that address).
+func isLocalClient(a net.Addr) bool { return isAllowedClient(a, nil) }
+
+// isAllowedClient is isLocalClient plus the networks in allow.
+func isAllowedClient(a net.Addr, allow []*net.IPNet) bool {
 	ta, ok := a.(*net.TCPAddr)
 	if !ok {
 		return true
@@ -164,6 +226,25 @@ func isLocalClient(a net.Addr) bool {
 	}
 	for _, n := range localNets {
 		if n.Contains(ip) {
+			return true
+		}
+	}
+	for _, n := range allow {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return isOwnAddress(ip)
+}
+
+// isOwnAddress reports whether ip is assigned to one of this host's interfaces.
+var isOwnAddress = func(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
 			return true
 		}
 	}

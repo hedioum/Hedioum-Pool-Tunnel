@@ -7,4 +7,4 @@ import (
 	"time"
 )
 
-func tcpRTT(net.Conn) (time.Duration, bool) { return 0, false }
+func tcpTimers(net.Conn) (time.Duration, time.Duration, bool) { return 0, 0, false }

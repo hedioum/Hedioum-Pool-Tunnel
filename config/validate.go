@@ -17,6 +17,11 @@ func (cfg *AppConfig) Validate() error {
 		}
 		return nil
 	}
+	switch cfg.LegacyHubs {
+	case "", "auto", "on", "off":
+	default:
+		return fmt.Errorf("legacy_hubs %q must be auto, on or off", cfg.LegacyHubs)
+	}
 	switch cfg.Role {
 	case "foreign":
 		used := map[int]string{}
@@ -79,6 +84,11 @@ func (cfg *AppConfig) Validate() error {
 				return fmt.Errorf("SOCKS address %s is used by both nodes %q and %q", key, other, n.Alias)
 			}
 			socks[key] = n.Alias
+			for _, c := range n.SocksAllow {
+				if _, _, err := net.ParseCIDR(c); err != nil {
+					return fmt.Errorf("node %q: socks_allow entry %q is not a CIDR", n.Alias, c)
+				}
+			}
 		}
 	}
 	return nil

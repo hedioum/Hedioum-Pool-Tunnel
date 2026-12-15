@@ -22,17 +22,20 @@ func TestListenerAddrs(t *testing.T) {
 	}
 }
 
-func TestAnyListening(t *testing.T) {
+func TestAllListening(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	if !anyListening([]string{"127.0.0.1:1", addr}) {
-		t.Fatal("a listening address was not found")
+	if !allListening([]string{addr}) || !allListening(nil) {
+		t.Fatal("a listening address (or the empty set) was not healthy")
+	}
+	if allListening([]string{"127.0.0.1:1", addr}) {
+		t.Fatal("a set with a closed port counted as listening")
 	}
 	ln.Close()
-	if anyListening([]string{addr}) {
+	if allListening([]string{addr}) {
 		t.Fatal("a closed port counted as listening")
 	}
 }
@@ -67,10 +70,18 @@ func TestRewriteSSHDPort(t *testing.T) {
 	if dropIn || out != "#Port 22\nUsePAM yes\nPort 2022\n" {
 		t.Fatalf("no include: %q %v", out, dropIn)
 	}
+	out, _ = rewriteSSHDPort("Port 22\nMatch User sftp\n  ForceCommand internal-sftp\n", 2022)
+	if out != "#Port 22 # disabled by hedioum-tunnel\nPort 2022\nMatch User sftp\n  ForceCommand internal-sftp\n" {
+		t.Fatalf("Port must go before the first Match block: %q", out)
+	}
 }
 
 func TestSSHDPorts(t *testing.T) {
 	if got := sshdPorts("port 2022\nlistenaddress 0.0.0.0:2022\nport 22\n"); !reflect.DeepEqual(got, []int{2022, 22}) {
 		t.Fatalf("%v", got)
+	}
+	// OpenSSH 10 (Ubuntu 26.10) prints "Port 22".
+	if got := sshdPorts("Port 2022\nListenAddress 0.0.0.0:2022\n"); !reflect.DeepEqual(got, []int{2022}) {
+		t.Fatalf("OpenSSH 10 dump: %v", got)
 	}
 }

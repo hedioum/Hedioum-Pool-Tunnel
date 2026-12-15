@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -155,6 +156,9 @@ func resolveTokenEdit(current, explicit string, rotate bool) (string, string, er
 // preserved unless --token or --rotate-token is given.
 func cmdEditForeign(args []string) {
 	cfg, err := config.LoadConfig()
+	if err != nil && !errors.Is(err, config.ErrNoConfig) {
+		fail("%v", err)
+	}
 	if err != nil || cfg.Role != "foreign" {
 		fail("no foreign config to edit (run setup-foreign first)")
 	}
@@ -179,6 +183,7 @@ func cmdEditForeign(args []string) {
 	domain := fs.String("domain", cfg.Domain, "real domain for a Let's Encrypt cert ('' = self-signed)")
 	acmeEmail := fs.String("acme-email", cfg.ACMEEmail, "Let's Encrypt account email")
 	decoyStyle := fs.String("decoy-style", cfg.DecoyStyle, "camouflage persona: apache|directadmin")
+	legacyHubs := fs.String("legacy-hubs", cfg.LegacyHubs, "grace for hubs of v0.11 and older: auto (until 7 days after the last one) | on | off")
 	egressMode := fs.String("egress-mode", cfg.EgressIPMode, "egress family: ipv4|ipv6|dual")
 	bindIP := fs.String("egress-bind-ip", cfg.EgressBindIP, "egress source IP")
 	httpDecoyPort := fs.Int("http-decoy-port", cfg.HTTPDecoyPort, "plaintext web decoy port (0 disables)")
@@ -204,6 +209,11 @@ func cmdEditForeign(args []string) {
 	case "ipv4", "ipv6", "dual":
 	default:
 		fail("--egress-mode must be ipv4, ipv6, or dual")
+	}
+	switch *legacyHubs {
+	case "", "auto", "on", "off":
+	default:
+		fail("--legacy-hubs must be auto, on or off")
 	}
 	if *bindIP != "" {
 		if err := validIP(*bindIP); err != nil {
@@ -275,6 +285,7 @@ func cmdEditForeign(args []string) {
 	cfg.Domain = *domain
 	cfg.ACMEEmail = *acmeEmail
 	cfg.DecoyStyle = *decoyStyle
+	cfg.LegacyHubs = *legacyHubs
 	cfg.EgressIPMode = *egressMode
 	cfg.EgressBindIP = *bindIP
 	hd, herr := normalizeHTTPDecoyPort(*httpDecoyPort)
@@ -349,6 +360,7 @@ func cmdEditNode(args []string) {
 	nodePorts := fs.String("ports", "", "set endpoint ports as TYPE=PORT,... (any mimic type, e.g. https-alt=443)")
 	socksPort := fs.Int("socks-port", node.LocalSocksPort, "local SOCKS5 bind port")
 	socksBind := fs.String("socks-bind", node.SocksBind, "SOCKS5 bind address (container veth IP / 0.0.0.0 for LAN clients; trusted networks only)")
+	socksAllow := fs.String("socks-allow", strings.Join(node.SocksAllow, ","), "extra client networks served on a non-loopback SOCKS bind, comma-separated CIDRs (\"\" clears; 0.0.0.0/0,::/0 = everyone)")
 	minC := fs.Int("min", node.MinConnections, "min warm-up connections")
 	maxC := fs.Int("max", node.MaxConnections, "max connections")
 	bw := fs.Int("bw", node.BandwidthLimitMbps, "per-connection Mbps cap")
@@ -432,24 +444,31 @@ func cmdEditNode(args []string) {
 		fail("--token: %v", err)
 	}
 
-	cfg.UpdateForeignNode(config.ForeignNode{
-		Alias:               alias,
-		LocalSocksPort:      *socksPort,
-		SocksBind:           *socksBind,
-		AuthToken:           newToken,
-		Endpoints:           buildEndpoints(*targetIP, types, portMap, *tlsServerName),
-		TunEnabled:          tunEnabled,
-		TunName:             tName,
-		TunAddr:             tAddr,
-		DNSEnabled:          *dns,
-		GatewayEnabled:      *gateway,
-		GatewayIface:        *gatewayIface,
-		GatewayLAN:          gatewayLANs,
-		MinConnections:      *minC,
-		MaxConnections:      *maxC,
-		BandwidthLimitMbps:  *bw,
-		BandwidthJitterMbps: *jitter,
-	})
+	allowList, err := parseCIDRList(*socksAllow)
+	if err != nil {
+		fail("--socks-allow: %v", err)
+	}
+
+	// Start from the node as it is, so settings without a flag here survive.
+	edited := *node
+	edited.TargetIP, edited.TargetPort = "", 0 // legacy fields; Endpoints rule
+	edited.LocalSocksPort = *socksPort
+	edited.SocksBind = *socksBind
+	edited.SocksAllow = allowList
+	edited.AuthToken = newToken
+	edited.Endpoints = buildEndpoints(*targetIP, types, portMap, *tlsServerName)
+	edited.TunEnabled = tunEnabled
+	edited.TunName = tName
+	edited.TunAddr = tAddr
+	edited.DNSEnabled = *dns
+	edited.GatewayEnabled = *gateway
+	edited.GatewayIface = *gatewayIface
+	edited.GatewayLAN = gatewayLANs
+	edited.MinConnections = *minC
+	edited.MaxConnections = *maxC
+	edited.BandwidthLimitMbps = *bw
+	edited.BandwidthJitterMbps = *jitter
+	cfg.UpdateForeignNode(edited)
 	if err := config.SaveConfig(cfg); err != nil {
 		fail("failed to save config: %v", err)
 	}
@@ -548,4 +567,19 @@ func applySharingFlags(cfg *config.AppConfig, f sharingFlags) error {
 		color.Yellow("[!] %s", w)
 	}
 	return nil
+}
+
+// parseCIDRList parses a comma-separated CIDR list ("" = none).
+func parseCIDRList(v string) ([]string, error) {
+	var out []string
+	for _, c := range strings.Split(v, ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(c); err != nil {
+			return nil, fmt.Errorf("invalid network %q (want a CIDR such as 203.0.113.0/24)", c)
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }

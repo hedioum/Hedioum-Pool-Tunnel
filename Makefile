@@ -14,7 +14,7 @@ DATE   ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 # -X injects build metadata (Version stays the AppVersion const used by self-update).
 LDFLAGS=-ldflags="-s -w -X main.Commit=$(COMMIT) -X main.Date=$(DATE)"
 
-.PHONY: all build-linux build-linux-arm64 build-linux-armv7 docker docker-multiarch clean fmt deps
+.PHONY: all build-linux build-linux-arm64 build-linux-armv7 release sums docker docker-multiarch clean fmt deps
 
 all: build-linux build-linux-arm64
 
@@ -35,6 +35,16 @@ build-linux-armv7: deps fmt
 	@mkdir -p $(BUILD_DIR)
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-armv7 $(MAIN_PATH)
 	@echo "[✓] ARMv7 Build complete! Static binary is ready at: $(BUILD_DIR)/$(BINARY_NAME)-armv7"
+
+# Release assets: the three Linux binaries plus SHA256SUMS. Upload ALL of them
+# to the GitHub release: install.sh and `hedioum-tunnel update` refuse a binary
+# whose SHA256SUMS entry does not match, and refuse to install at all when the
+# release lists SHA256SUMS but it cannot be downloaded.
+release: build-linux build-linux-arm64 build-linux-armv7 sums
+
+sums:
+	cd $(BUILD_DIR) && sha256sum $(BINARY_NAME) $(BINARY_NAME)-arm64 $(BINARY_NAME)-armv7 > SHA256SUMS
+	@echo "[✓] $(BUILD_DIR)/SHA256SUMS written; upload it with the binaries."
 
 # Build a single-arch container image for the host architecture.
 docker:

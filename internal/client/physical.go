@@ -42,9 +42,9 @@ func (p *Physical) control(network, address string, c syscall.RawConn) error {
 
 // DialContext opens a connection outside the tunnel.
 func (p *Physical) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	// The operating system's keep-alive timers, as the hub's pipes use (netx.KeepAlive),
-	// not Go's 15-second probes.
-	d := net.Dialer{Timeout: 8 * time.Second, Control: p.control, KeepAliveConfig: netx.KeepAlive}
+	// The hub's keep-alive policy, drawn for this connection (netx.KeepAliveConfig), not
+	// Go's 15-second probes.
+	d := net.Dialer{Timeout: 8 * time.Second, Control: p.control, KeepAliveConfig: netx.KeepAliveConfig()}
 	return d.DialContext(ctx, network, addr)
 }
 

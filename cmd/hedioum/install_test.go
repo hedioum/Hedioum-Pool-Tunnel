@@ -1,8 +1,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 )
 
 // TestRenderUnitCapabilities verifies the hub gains CAP_NET_ADMIN (for TUN) while
@@ -54,6 +58,55 @@ func TestRenderUnitHardening(t *testing.T) {
 		}
 		if tun != strings.Contains(u, "DeviceAllow=/dev/net/tun rw\n") || tun == strings.Contains(u, "PrivateDevices=true\n") {
 			t.Errorf("tun=%v: device policy wrong:\n%s", tun, u)
+		}
+	}
+}
+
+// TestWriteUnitIfChanged: an outdated unit is replaced once; a current one is
+// left alone, so the pre-start self-heal cannot loop.
+func TestWriteUnitIfChanged(t *testing.T) {
+	reloads := 0
+	old := daemonReload
+	daemonReload = func() { reloads++ }
+	defer func() { daemonReload = old }()
+	path := filepath.Join(t.TempDir(), "hedioum.service")
+	if writeUnitIfChanged(path, "foreign") {
+		t.Fatal("a missing unit (not installed) must not be created")
+	}
+	if err := os.WriteFile(path, []byte("[Service]\nRestart=always\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !writeUnitIfChanged(path, "foreign") {
+		t.Fatal("an outdated unit was not replaced")
+	}
+	if got, _ := os.ReadFile(path); string(got) != renderUnit(false) {
+		t.Fatal("unit content is not the rendered one")
+	}
+	if writeUnitIfChanged(path, "foreign") {
+		t.Fatal("a current unit was rewritten (would loop)")
+	}
+	if !writeUnitIfChanged(path, "iran") {
+		t.Fatal("a role change did not rewrite the unit")
+	}
+	if reloads != 2 {
+		t.Fatalf("%d reloads, want 2", reloads)
+	}
+}
+
+func TestUsesLocalSSHDecoy(t *testing.T) {
+	cases := []struct {
+		mimics []config.MimicListener
+		want   bool
+	}{
+		{[]config.MimicListener{{Type: "ssh", Port: 22}}, true},
+		{[]config.MimicListener{{Type: "ssh", Port: 22, Decoy: "127.0.0.1:2222"}}, true},
+		{[]config.MimicListener{{Type: "ssh", Port: 22, Decoy: "[::1]:2222"}}, true},
+		{[]config.MimicListener{{Type: "ssh", Port: 22, Decoy: "10.0.0.5:22"}}, false},
+		{[]config.MimicListener{{Type: "tls", Port: 443}}, false},
+	}
+	for i, c := range cases {
+		if got := usesLocalSSHDecoy(&config.AppConfig{Mimics: c.mimics}); got != c.want {
+			t.Errorf("case %d: got %v, want %v", i, got, c.want)
 		}
 	}
 }
