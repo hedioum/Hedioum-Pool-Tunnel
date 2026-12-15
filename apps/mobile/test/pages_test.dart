@@ -10,7 +10,6 @@ import 'package:hedioum/pages/home.dart';
 import 'package:hedioum/pages/server.dart';
 import 'package:hedioum/pages/settings.dart';
 import 'package:hedioum/pages/share.dart';
-import 'package:hedioum/tokens.dart';
 import 'package:hedioum/text.dart';
 
 /// Answers like the service and remembers what it was asked.
