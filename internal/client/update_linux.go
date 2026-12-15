@@ -51,16 +51,21 @@ func installedFormat() string {
 	return "tar"
 }
 
+// updateUnit runs the installer.
+const updateUnit = "hedioum-client-update.service"
+
 // linuxInstall runs the installer in a unit of its own: the package's scripts restart
-// this service, which would end an installer that runs as its child. It waits for the
-// installer, so a failure before the restart is reported; usually this process is
-// stopped first and the next one sees the outcome.
+// this service, which would end an installer that runs as its child. It follows the
+// unit, so a failure before the restart is reported; usually this process is stopped
+// first and the next one sees the outcome.
 func linuxInstall(ctx context.Context, format, file, dir string) error {
 	run := firstFile("/usr/bin/systemd-run", "/bin/systemd-run")
-	if run == "" {
+	ctl := firstFile("/usr/bin/systemctl", "/bin/systemctl")
+	if run == "" || ctl == "" {
 		return errors.New("updates need systemd")
 	}
-	args := []string{"--unit=hedioum-client-update", "--collect", "--quiet", "--wait", "--property=RuntimeMaxSec=900"}
+	// Not --collect: a failed run stays visible until the next one.
+	args := []string{"--unit=" + updateUnit, "--quiet", "--property=RuntimeMaxSec=900"}
 	switch format {
 	case "deb":
 		if apt := firstFile("/usr/bin/apt-get"); apt != "" {
@@ -86,8 +91,30 @@ func linuxInstall(ctx context.Context, format, file, dir string) error {
 	default:
 		return fmt.Errorf("unknown package format %q", format)
 	}
-	_, err := runLong(ctx, 16*time.Minute, run, args...)
-	return err
+	_, _ = runCommand("", ctl, "reset-failed", updateUnit) // an earlier failed update
+	if _, err := runLong(ctx, time.Minute, run, args...); err != nil {
+		return err
+	}
+	// Followed by asking, not by waiting in systemd-run: when this service stops, its
+	// processes are ended, and that must never touch the installer.
+	limit := time.Now().Add(16 * time.Minute)
+	for time.Now().Before(limit) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+		out, _ := runCommand("", ctl, "show", "-p", "ActiveState", "--value", updateUnit)
+		switch strings.TrimSpace(out) {
+		case "active", "activating", "deactivating", "reloading":
+			continue
+		case "failed":
+			log, _ := runCommand("", "journalctl", "-u", updateUnit, "-n", "15", "--no-pager", "-o", "cat")
+			return fmt.Errorf("the installer failed: %s", strings.TrimSpace(log))
+		}
+		return nil // done and gone; the package restarts this service any moment
+	}
+	return errors.New("the installer did not finish in time")
 }
 
 // Limits of an unpacked tar.gz.

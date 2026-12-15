@@ -25,8 +25,20 @@ func desktopUpdates(dir string) updatePlatform {
 	prev := filepath.Join(upd, "previous", "Hedioum.app")
 	return updatePlatform{
 		key: update.MacOSUniversal, dir: upd, auto: true,
-		apply:   func(ctx context.Context, file string) error { return macInstall(ctx, file, upd) },
-		restore: func(ctx context.Context) error { return macRestore(prev, upd) },
+		apply: func(ctx context.Context, file string) error {
+			if err := macInstall(ctx, file, upd); err != nil {
+				return err
+			}
+			restartService()
+			return nil
+		},
+		restore: func(ctx context.Context) error {
+			if err := macRestore(prev, upd); err != nil {
+				return err
+			}
+			restartService()
+			return nil
+		},
 		kept: func() bool {
 			fi, err := os.Lstat(filepath.Join(prev, "Contents", "MacOS", helperName))
 			return err == nil && fi.Mode().IsRegular()
@@ -35,7 +47,8 @@ func desktopUpdates(dir string) updatePlatform {
 }
 
 // macInstall mounts the image in a private folder, copies the app next to the installed
-// one, swaps them, puts the new service program in place and restarts.
+// one, swaps them and puts the new service program in place. The image is detached
+// when it returns.
 func macInstall(ctx context.Context, dmg, dir string) error {
 	if fi, err := os.Lstat(appPath); err != nil || !fi.IsDir() {
 		return errors.New("Hedioum.app is not in the Applications folder; update it by hand")
@@ -89,7 +102,6 @@ func macInstall(ctx context.Context, dmg, dir string) error {
 		_ = move(prev, appPath)
 		return err
 	}
-	restartService()
 	return nil
 }
 
@@ -115,7 +127,6 @@ func macRestore(prev, dir string) error {
 		return fmt.Errorf("the service went back, the app did not: %w", err)
 	}
 	_ = os.RemoveAll(discard)
-	restartService()
 	return nil
 }
 

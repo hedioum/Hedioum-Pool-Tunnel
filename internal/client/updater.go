@@ -143,6 +143,7 @@ func (u *updater) resume() {
 		if Version != r.Installing {
 			u.failed(fmt.Errorf("the update to %s did not complete; %s is still installed", r.Installing, Version))
 			r.To, r.From = "", ""
+			r.Skip = r.Installing // not again by itself, after every check
 		}
 		r.Installing = ""
 	}
@@ -434,6 +435,13 @@ func (u *updater) apply(ctx context.Context, file string, a update.Asset, with f
 	if err == nil {
 		return // the installer replaces this process; until then the status says so
 	}
+	// The installer may itself be stopping this service, which ends what we waited on:
+	// leave the record, and let the next start judge by the version it runs.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(2 * time.Second):
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if prev != nil {
@@ -510,8 +518,8 @@ func interval(s Settings) time.Duration {
 	return 24 * time.Hour
 }
 
-// run checks on schedule, and installs by itself when the user wants that, until ctx
-// ends. A failed check is tried again after an hour.
+// run checks once after a start and then on schedule, and installs by itself when the
+// user wants that, until ctx ends. A failed check is tried again after an hour.
 func (u *updater) run(ctx context.Context) {
 	if u == nil {
 		return
@@ -526,7 +534,7 @@ func (u *updater) run(ctx context.Context) {
 		return
 	case <-time.After(time.Minute + rand.N(3*time.Minute)):
 	}
-	jitter := rand.N(3 * time.Hour)
+	jitter, started := rand.N(3*time.Hour), true
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -535,19 +543,29 @@ func (u *updater) run(ctx context.Context) {
 		checked, tried := time.Unix(u.rec.Checked, 0), time.Unix(u.rec.Tried, 0)
 		auto := s.UpdateAuto && u.plat.auto && u.latest != nil && u.latest.Version != u.rec.Skip && u.st.State != UpdateFailed
 		u.mu.Unlock()
-		every, now := interval(s), u.now()
-		if every > 0 && now.Sub(checked) >= every+jitter*every/(24*time.Hour) && now.Sub(tried) >= time.Hour {
+		if due(u.now(), checked, tried, interval(s), jitter, started) {
 			u.try(func() { _, _ = u.check(ctx) })
 			jitter = rand.N(3 * time.Hour)
 		} else if auto && u.idle() {
 			u.try(func() { u.install(ctx, true) })
 		}
+		started = false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
 	}
+}
+
+// due tells whether to check now. every is the user's interval (0: never); jitter, up
+// to 3 hours a day of it, is added. Just after a start it checks anyway, as what was
+// found before is not kept. Never more than once an hour.
+func due(now, checked, tried time.Time, every, jitter time.Duration, started bool) bool {
+	if every <= 0 || now.Sub(tried) < time.Hour {
+		return false
+	}
+	return started || now.Sub(checked) >= every+jitter*(every/(24*time.Hour))
 }
 
 // idleWatch tells from the traffic whether the tunnel is unused: disconnected, or

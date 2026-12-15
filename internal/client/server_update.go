@@ -33,6 +33,7 @@ func (v survey) outdated() bool {
 // release, and restarts it. The server takes the old program back by itself unless this
 // app logs in again, finds the tunnel answering and confirms within 3 minutes.
 func UpdateServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) SetupEvent {
+	l.Domain = "" // the update keeps the server's settings; verify must not expect another
 	emit(SetupEvent{Step: "connect"})
 	s, _, err := dialServer(ctx, l)
 	if err != nil {

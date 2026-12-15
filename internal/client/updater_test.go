@@ -365,3 +365,76 @@ func TestUpdateSettings(t *testing.T) {
 		t.Fatal("interval")
 	}
 }
+
+func TestDue(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	day, j := 24*time.Hour, 2*time.Hour
+	for name, c := range map[string]struct {
+		checked, tried time.Duration // ago
+		every          time.Duration
+		started, want  bool
+	}{
+		"never":                {checked: 30 * day, tried: 30 * day, every: 0, started: true, want: false},
+		"fresh install":        {checked: 1e6 * time.Hour, tried: 1e6 * time.Hour, every: day, want: true},
+		"checked an hour ago":  {checked: time.Hour, tried: time.Hour, every: day, want: false},
+		"start, tried earlier": {checked: 3 * time.Hour, tried: 3 * time.Hour, every: day, started: true, want: true},
+		"start, just tried":    {checked: 5 * day, tried: 10 * time.Minute, every: day, started: true, want: false},
+		"a day, no jitter yet": {checked: day + time.Hour, tried: day + time.Hour, every: day, want: false},
+		"a day and jitter":     {checked: day + j, tried: day + j, every: day, want: true},
+		"weekly, 7 jitters":    {checked: 7*day + 7*j - time.Minute, tried: 7 * day, every: 7 * day, want: false},
+		"weekly, due":          {checked: 7*day + 7*j, tried: 7 * day, every: 7 * day, want: true},
+		"failed, retry later":  {checked: 3 * day, tried: 30 * time.Minute, every: day, want: false},
+	} {
+		if got := due(now, now.Add(-c.checked), now.Add(-c.tried), c.every, j, c.started); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// The package's scripts stop the service while it follows the installer.
+func TestUpdaterStoppedByInstaller(t *testing.T) {
+	r := newReleases(t)
+	setVersion(t, "1.0.0")
+	state, dir := t.TempDir(), t.TempDir()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	plat := updatePlatform{key: "test", dir: dir, keepOld: true, auto: true, apply: func(context.Context, string) error {
+		stop()
+		return fmt.Errorf("signal: terminated")
+	}}
+	u := testUpdater(t, r, state, plat)
+	u.ctx = ctx
+	r.publish("1.0.0", "test", []byte("v1"))
+	r.publish("1.1.0", "test", []byte("v1.1"))
+	if st := wait(t, u, jobInstall); st.State != UpdateInstalling {
+		t.Fatalf("%+v", st)
+	}
+	setVersion(t, "1.1.0")
+	u = testUpdater(t, r, state, plat)
+	if st := u.status(); st.State != "" || st.Rollback == nil || st.Rollback.To != "1.0.0" {
+		t.Fatalf("after the restart: %+v", st)
+	}
+}
+
+func TestUpdaterSkipsAFailedVersion(t *testing.T) {
+	r := newReleases(t)
+	setVersion(t, "1.0.0")
+	state, dir := t.TempDir(), t.TempDir()
+	fi := &fakeInstall{}
+	plat := updatePlatform{key: "test", dir: dir, apply: fi.apply, auto: true}
+	u := testUpdater(t, r, state, plat)
+	r.publish("1.1.0", "test", []byte("v1.1"))
+	wait(t, u, jobInstall)
+	u = testUpdater(t, r, state, plat) // the installer failed after stopping the service
+	if _, err := u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	u.install(context.Background(), true)
+	if len(fi.got()) != 1 {
+		t.Fatal("a failed version was installed again by itself")
+	}
+	u.install(context.Background(), false)
+	if len(fi.got()) != 2 {
+		t.Fatal("the user cannot try it again")
+	}
+}
