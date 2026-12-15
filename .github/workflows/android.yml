@@ -111,6 +111,8 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo chmod 666 /dev/kvm # the rule may apply only after the trigger settles
+          ls -l /dev/kvm && [ -w /dev/kvm ]
       - name: Every screen
         timeout-minutes: 40
         run: ./scripts/android-shots.sh apps/mobile/build/app/outputs/flutter-apk/app-release.apk shots ${{ matrix.api }}
