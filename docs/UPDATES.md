@@ -1,6 +1,6 @@
 # Updates of the apps
 
-The Android, Linux and macOS apps (and later Windows) update themselves from the GitHub
+The Android, Linux, macOS and Windows apps update themselves from the GitHub
 releases of this repository. One version number and one release carry the server and all
 clients.
 
@@ -26,6 +26,14 @@ clients.
 - **macOS:** the service mounts the dmg privately, replaces `/Applications/Hedioum.app`
   and its own program, and keeps the old app for a rollback. An app kept anywhere else is
   not updated.
+- **Windows:** the service downloads into `%ProgramData%\Hedioum\update` (system and
+  administrators only) and runs the verified Inno Setup installer silently, outside its own
+  process tree, with its temporary files in that folder. The installer stops the service
+  (a live connection stays under the kill switch), replaces the program and starts the new
+  service, which connects again. It also downloads the running version's own installer, so
+  the user can go back. The installer closes the window; the new service opens it again as
+  the tray icon for whoever had it open. Only a copy installed by the installer (in
+  `Program Files\Hedioum`, with its uninstall entry) updates itself; x64 only.
 - **Android:** the service downloads and verifies the APK. The user installs it with
   Android's installer. Nothing is installed automatically.
 
@@ -46,7 +54,7 @@ clients.
    - `apps/mobile/build-go.sh`, which `apps/mobile/build-apk.sh` and `android.yml` call
    - `scripts/build-linux.sh`, which `linux.yml` calls
    - `apps/macos/build.sh`, which `client.yml` calls
-   - the Windows build, on its own branch
+   - the Windows build in `windows.yml`
 
    `HEDIOUM_UPDATE_KEY=RW…` in the environment overrides the file.
 
@@ -124,7 +132,7 @@ clients.
    | `hedioum-client-X.Y.Z-linux-amd64.deb` / `.rpm` / `.tar.gz` | `linux-amd64-deb` / `-rpm` / `-tar` |
    | `hedioum-client-X.Y.Z-linux-arm64.deb` / `.rpm` / `.tar.gz` | `linux-arm64-deb` / `-rpm` / `-tar` |
    | `Hedioum-X.Y.Z.dmg` | `macos-universal` |
-   | `hedioum-X.Y.Z-windows-x64-setup.exe` | `windows-x64` |
+   | `hedioum-client-X.Y.Z-windows-x64-setup.exe` | `windows-x64` |
 
 3. Create the release `vX.Y.Z` as a **draft** and upload every file.
 4. Run the **Sign release** workflow (Actions → Sign release → Run workflow) with the tag.

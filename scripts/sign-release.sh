@@ -26,7 +26,7 @@ platform() {
 	"hedioum-client-$VERSION-linux-arm64.rpm") echo linux-arm64-rpm ;;
 	"hedioum-client-$VERSION-linux-arm64.tar.gz") echo linux-arm64-tar ;;
 	"Hedioum-$VERSION.dmg") echo macos-universal ;;
-	"hedioum-$VERSION-windows-x64-setup.exe") echo windows-x64 ;;
+	"hedioum-client-$VERSION-windows-x64-setup.exe") echo windows-x64 ;;
 	esac
 }
 

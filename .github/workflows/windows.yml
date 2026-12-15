@@ -66,7 +66,11 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\wintun\wintun\LICENSE.txt" out\package\wintun-LICENSE.txt
           (Get-AuthenticodeSignature out\package\wintun.dll).SignerCertificate.Subject
       - run: |
-          go build -trimpath -ldflags '-s -w' -o out\package\hedioum-client.exe ./cmd/hedioum-client
+          # The release key that signs updates (line 2 of packaging/minisign.pub); without it
+          # the client never updates itself.
+          $key = if ($env:HEDIOUM_UPDATE_KEY) { $env:HEDIOUM_UPDATE_KEY } else { (Get-Content packaging\minisign.pub)[1].Trim() }
+          if ($key -notmatch '^[A-Za-z0-9+/=]{56}$') { throw "packaging/minisign.pub: no key on line 2" }
+          go build -trimpath -ldflags "-s -w -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/update.PublicKey=$key" -o out\package\hedioum-client.exe ./cmd/hedioum-client
           go build -trimpath -tags e2e -o out\server\hedioum-tunnel.exe ./cmd/hedioum
           Get-ChildItem -Recurse out | Select-Object FullName, Length | Format-Table -AutoSize
       - uses: actions/upload-artifact@v5
