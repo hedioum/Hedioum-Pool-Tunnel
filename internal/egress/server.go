@@ -1,12 +1,14 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -494,7 +496,9 @@ func vetted(host string) (net.IP, bool, error) {
 
 	// Hostname: resolve once; reject the whole target if ANY resolved address is
 	// non-global (defends against split-horizon answers mixing public + internal).
-	ips, err := net.LookupIP(host)
+	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil {
 		return nil, false, fmt.Errorf("resolve %s: %w", host, err)
 	}
@@ -567,32 +571,6 @@ func safeDialTarget(target string) (net.Conn, error) {
 	return d.Dial(network, net.JoinHostPort(ip.String(), port))
 }
 
-// safeDialUDP vets the UDP target and returns a connected UDP socket to the exact
-// vetted IP (same SSRF policy as TCP; connected so only the target can reply).
-func safeDialUDP(target string) (*net.UDPConn, error) {
-	host, port, err := net.SplitHostPort(target)
-	if err != nil {
-		return nil, fmt.Errorf("invalid target %q: %w", target, err)
-	}
-	ip, isV4, err := vetted(host)
-	if err != nil {
-		return nil, err
-	}
-	p, err := strconv.Atoi(port)
-	if err != nil {
-		return nil, fmt.Errorf("invalid port %q: %w", port, err)
-	}
-	network := "udp6"
-	if isV4 {
-		network = "udp4"
-	}
-	var laddr *net.UDPAddr
-	if egressBindIP != nil && (egressBindIP.To4() != nil) == isV4 {
-		laddr = &net.UDPAddr{IP: egressBindIP}
-	}
-	return net.DialUDP(network, laddr, &net.UDPAddr{IP: ip, Port: p})
-}
-
 // isDialableIP reports whether ip is a public, global unicast internet address
 // safe to dial. It blocks loopback, link-local (incl. 169.254.169.254 cloud
 // metadata), multicast, unspecified, RFC 1918 private, and RFC 6598 CGNAT
@@ -604,8 +582,90 @@ func isDialableIP(ip net.IP) bool {
 	if ip.IsPrivate() {
 		return false // 10/8, 172.16/12, 192.168/16, fc00::/7
 	}
-	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-		return false // 100.64.0.0/10 CGNAT / shared address space
+	for _, n := range deniedNets {
+		if n.Contains(ip) {
+			return false
+		}
 	}
-	return true
+	// 6to4 (2002::/16) and Teredo (2001::/32) embed an IPv4 address that a relay
+	// may forward to: judge the embedded address.
+	if ip4 := embeddedIPv4(ip); ip4 != nil && !isDialableIP(ip4) {
+		return false
+	}
+	return !isOwnAddress(ip)
+}
+
+// lookupTimeout bounds one target name resolution.
+const lookupTimeout = 5 * time.Second
+
+// deniedNets are special-purpose ranges (RFC 6890 and successors) that are not
+// the public internet, beyond what IsGlobalUnicast/IsPrivate already reject.
+var deniedNets = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range []string{
+		"0.0.0.0/8",       // "this network"
+		"100.64.0.0/10",   // CGNAT / shared address space (some cloud metadata)
+		"192.0.0.0/24",    // IETF protocol assignments
+		"192.0.2.0/24",    // TEST-NET-1
+		"198.18.0.0/15",   // benchmarking
+		"198.51.100.0/24", // TEST-NET-2
+		"203.0.113.0/24",  // TEST-NET-3
+		"240.0.0.0/4",     // reserved (incl. 255.255.255.255)
+		"64:ff9b::/96",    // NAT64 well-known prefix: maps to any IPv4, internal included
+		"64:ff9b:1::/48",  // local-use NAT64
+		"100::/64",        // discard-only
+		"2001:db8::/32",   // documentation
+		"2001:10::/28",    // ORCHID
+		"2001:20::/28",    // ORCHIDv2
+	} {
+		_, n, err := net.ParseCIDR(c)
+		if err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}()
+
+// embeddedIPv4 returns the IPv4 address inside a 6to4 or Teredo address.
+func embeddedIPv4(ip net.IP) net.IP {
+	if ip.To4() != nil || len(ip) != net.IPv6len {
+		return nil
+	}
+	switch {
+	case ip[0] == 0x20 && ip[1] == 0x02: // 2002:V4ADDR::/48
+		return net.IPv4(ip[2], ip[3], ip[4], ip[5])
+	case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0 && ip[3] == 0: // Teredo: client IPv4 XORed in the last 32 bits
+		return net.IPv4(^ip[12], ^ip[13], ^ip[14], ^ip[15])
+	}
+	return nil
+}
+
+// ownAddrs caches this host's interface addresses: a target on the server itself
+// would reach services bound to its public IP (a mimic, sshd, a local panel).
+var ownAddrs struct {
+	sync.Mutex
+	at   time.Time
+	list []net.IP
+}
+
+func isOwnAddress(ip net.IP) bool {
+	ownAddrs.Lock()
+	defer ownAddrs.Unlock()
+	if time.Since(ownAddrs.at) > time.Minute {
+		ownAddrs.list = ownAddrs.list[:0]
+		if addrs, err := net.InterfaceAddrs(); err == nil {
+			for _, a := range addrs {
+				if n, ok := a.(*net.IPNet); ok {
+					ownAddrs.list = append(ownAddrs.list, n.IP)
+				}
+			}
+		}
+		ownAddrs.at = time.Now()
+	}
+	for _, o := range ownAddrs.list {
+		if o.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
