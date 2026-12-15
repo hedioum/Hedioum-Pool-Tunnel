@@ -116,7 +116,7 @@ const legacyTapLimit = 1024
 // skipLine drops the first line (the SSH client banner) before check.
 func tapLegacy(replay net.Conn, compat *Compat, skipLine bool, check func([]byte) bool) net.Conn {
 	rc, ok := replay.(*ReplayConn)
-	if !ok || compat == nil || compat.Grace() {
+	if !ok || compat == nil || compat.mode != "auto" || compat.Grace() {
 		return replay
 	}
 	t := &legacyTap{compat: compat, skipLine: skipLine, check: check}
