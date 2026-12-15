@@ -250,3 +250,67 @@ func TestServerPresentsMirroredBanner(t *testing.T) {
 		t.Fatalf("presented banner: got %q want %q", got, banner)
 	}
 }
+
+// TestBannerOnlyProbeReachesSSHDQuickly (D3a): a probe that sends only its banner
+// and waits must see the real sshd's next packet within about a second, not after
+// the 10 s handshake deadline.
+func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
+	sshd, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sshd.Close()
+	go func() {
+		c, err := sshd.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = c.Write([]byte(defaultSSHBanner))
+		if _, err := readBannerConn(c); err != nil { // the replayed client banner
+			return
+		}
+		_, _ = c.Write([]byte("KEXINIT-FROM-SSHD"))
+		time.Sleep(2 * time.Second)
+	}()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	m := &SSHMimic{Token: "0123456789abcdef0123456789abcdef", DecoyAddr: sshd.Addr().String(),
+		Banner: func() string { return defaultSSHBanner }}
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		if _, replay, err := m.Accept(c); err != nil {
+			m.ProxyDecoy(replay)
+		}
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := readBannerConn(c); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := c.Write([]byte("SSH-2.0-OpenSSH_9.6\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 64)
+	n, err := c.Read(buf)
+	if err != nil {
+		t.Fatalf("no packet from sshd: %v", err)
+	}
+	if string(buf[:n]) != "KEXINIT-FROM-SSHD" {
+		t.Fatalf("got %q", buf[:n])
+	}
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Fatalf("sshd's packet arrived after %v", d)
+	}
+}
