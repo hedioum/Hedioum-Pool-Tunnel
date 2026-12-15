@@ -14,13 +14,15 @@ NAME=hedioum-client-$VERSION-linux-$ARCH
 export TREE=out/$NAME
 (cd apps/mobile && flutter build linux --release)
 rm -rf "$TREE" "out/$NAME".*
-install -d "$TREE"/usr/{bin,lib/systemd/system,share/applications,share/doc/hedioum-client,share/icons/hicolor/256x256/apps}
+install -d "$TREE"/usr/{bin,lib/systemd/system,share/applications,share/doc/hedioum-client,share/icons/hicolor/{256x256,512x512,scalable}/apps}
 cp -R "apps/mobile/build/linux/$flutter/release/bundle" "$TREE/usr/lib/hedioum-app"
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/client.Version=$VERSION" -o "$TREE/usr/bin/hedioum-client" ./cmd/hedioum-client
 P=packaging/linux
 cp $P/hedioum-client.service "$TREE/usr/lib/systemd/system/"
 cp $P/com.hedioum.app.desktop "$TREE/usr/share/applications/"
 cp $P/icon.png "$TREE/usr/share/icons/hicolor/256x256/apps/com.hedioum.app.png"
+cp $P/icon-512.png "$TREE/usr/share/icons/hicolor/512x512/apps/com.hedioum.app.png"
+cp $P/icon.svg "$TREE/usr/share/icons/hicolor/scalable/apps/com.hedioum.app.svg"
 cp LICENSE "$TREE/usr/share/doc/hedioum-client/copyright"
 chmod -R u=rwX,go=rX "$TREE"
 NFPM="go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.4"
