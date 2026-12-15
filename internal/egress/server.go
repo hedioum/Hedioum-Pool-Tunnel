@@ -672,8 +672,12 @@ func embeddedIPv4(ip net.IP) net.IP {
 	return nil
 }
 
-// ownAddrs caches this host's interface addresses: a target on the server itself
-// would reach services bound to its public IP (a mimic, sshd, a local panel).
+// ownAddrs caches this host's interface addresses. Targets on them stay refused
+// on purpose: a connection from the host to its own public address goes over
+// the loopback interface, which host firewalls (ufw's "-i lo -j ACCEPT")
+// accept unconditionally, so a token holder would reach every service bound to
+// 0.0.0.0 that the firewall hides from the internet (a database, a panel). A
+// panel on the exit server is reached directly, not through its own tunnel.
 var ownAddrs struct {
 	sync.Mutex
 	at   time.Time

@@ -187,7 +187,11 @@ the client sends a **domain** (not a pre-resolved IP) into SOCKS:
 1. The SOCKS5 ingress reads the destination and, for a domain target, forwards the
    **domain string unchanged** — it never calls a resolver locally.
 2. The domain travels through the tunnel to the egress, which resolves it there
-   (with the same SSRF vetting applied to the result).
+   (with the same SSRF vetting applied to the result). Targets on the foreign's
+   own addresses are refused too: from the host itself they arrive over the
+   loopback interface, which the host firewall accepts unconditionally, so they
+   would expose services the firewall hides from the internet. Open a panel that
+   runs on the exit server directly, not through that server's tunnel.
 3. UDP DNS queries (port 53) ride the UDP-associate path and are likewise
    forwarded to the resolver from the foreign side.
 
