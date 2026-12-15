@@ -235,13 +235,22 @@ class SocketLink implements Link {
 /// What only the system can do; see MainActivity.kt, and desktop.dart for Linux.
 class Android {
   static const _channel = MethodChannel('hedioum');
-  static Future<R?> call<R>(String name, [Object? arguments]) async =>
-      Desktop.on ? await Desktop.call(name, arguments) as R? : await _channel.invokeMethod<R>(name, arguments);
+
+  /// Answers every call instead of the system while the app takes its pictures
+  /// (shots.dart), so made-up screens never touch the phone or the computer.
+  static Future<Object?> Function(String name, Object? arguments)? fake;
+
+  static Future<R?> call<R>(String name, [Object? arguments]) async {
+    final f = fake;
+    if (f != null) return await f(name, arguments) as R?;
+    return Desktop.on ? await Desktop.call(name, arguments) as R? : await _channel.invokeMethod<R>(name, arguments);
+  }
 
   static Future<void> copy(String text) => call('copy', text);
   static Future<void> window({bool secret = false, bool awake = false}) => call('window', {'secret': secret, 'awake': awake});
 
   static Future<PhoneState> state() async {
+    if (fake != null) return const PhoneState();
     if (Desktop.on) return Desktop.state();
     final m = await _channel.invokeMapMethod<String, dynamic>('system') ?? {};
     return PhoneState(

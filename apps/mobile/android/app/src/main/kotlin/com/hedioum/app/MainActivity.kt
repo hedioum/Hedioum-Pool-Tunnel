@@ -69,6 +69,24 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    /**
+     * Pictures of every screen from made-up data (lib/shots.dart), only when adb asked for
+     * them: `adb shell setprop debug.hedioum.shots 1`. No app can set that property, so no
+     * app can make this window show made-up screens; and arguments from an intent are never
+     * passed on.
+     */
+    private val shots: Boolean by lazy {
+        runCatching {
+            ProcessBuilder("getprop", "debug.hedioum.shots").start().inputStream.bufferedReader().readText().trim() == "1"
+        }.getOrDefault(false)
+    }
+
+    override fun getDartEntrypointArgs(): List<String>? {
+        if (!shots) return null
+        val dir = getExternalFilesDir("shots") ?: return null // adb pulls it from Android/data
+        return listOf("--shots", dir.path, "--shots-name", "android-api${Build.VERSION.SDK_INT}")
+    }
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         MethodChannel(engine.dartExecutor.binaryMessenger, "hedioum").setMethodCallHandler { call, result ->
@@ -93,6 +111,10 @@ class MainActivity : FlutterActivity() {
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "socket" -> result.success(noBackupFilesDir.resolve("state/service.sock").path)
+            "shots_done" -> {
+                result.success(null)
+                if (shots) finishAndRemoveTask()
+            }
             "connect" -> connect(result)
             "system" -> result.success(system())
             "crash" -> thread {

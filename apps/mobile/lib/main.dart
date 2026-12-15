@@ -6,11 +6,16 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'desktop.dart';
 import 'model.dart';
 import 'pages/home.dart';
+import 'shots.dart';
 import 'tokens.dart';
 import 'tray.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  if (args.contains('--shots')) {
+    runShots(args); // pictures of every screen from made-up data; see shots.dart
+    return;
+  }
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks(['Vazirmatn'], await rootBundle.loadString('fonts/Vazirmatn-OFL.txt'));
   });
