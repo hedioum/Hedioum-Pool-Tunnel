@@ -83,12 +83,13 @@ Usage:
   hedioum-tunnel edit-node --alias NAME [flags]  Edit a node in place (only the flags
       you pass change; token kept unless --token/--rotate-token)
   hedioum-tunnel remove-node --alias NAME
-  hedioum-tunnel front-proxy [--kind nginx|haproxy] [--public-port 443]   (foreign)
-      Print the nginx/HAProxy config that routes the tunnel's SNI to this foreign's listener,
-      so the tunnel can share a port such as 443 with a panel or user configs. Pair it with
-      edit-foreign --advertise-ports TYPE=443 --bind 127.0.0.1 [--proxy-protocol]
+  hedioum-tunnel front-proxy [--kind nginx|haproxy] [--backend HOST:PORT]   (foreign)
+      Print the nginx/HAProxy config that routes the tunnel's SNI to this foreign's
+      front-proxied listeners (edit-foreign --front-proxy TYPE[,TYPE] [--proxy-protocol]),
+      so the tunnel can share a port such as 443 with a panel or a website. Without
+      --backend, other clients go to Hedioum itself. See docs/FRONT_PROXY.md.
   hedioum-tunnel pairing-token [--public-ip IP]
-      (foreign) Print the paste-only pairing token for the hub, honoring --advertise-ports
+      (foreign) Print the paste-only pairing token for the hub
   hedioum-tunnel speedtest [--node NAME] [--mimic ssh|tls] [--seconds N] [--dir down|up|both]
   hedioum-tunnel probe     [--node NAME]    Test each endpoint (mimic) and report reachability
   hedioum-tunnel check-ip                   Report the egress IP's reputation (clean vs flagged)

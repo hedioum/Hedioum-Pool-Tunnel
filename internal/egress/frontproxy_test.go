@@ -25,25 +25,37 @@ func freeLoopbackPort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// startTLSListener runs one TLS mimic listener with the given front-proxy settings.
-func startTLSListener(t *testing.T, bind string, proxyProtocol bool) int {
+// startTLSListener runs one TLS mimic listener. With proxied, it sits behind a front
+// proxy (FrontProxy) on bind and the returned port is its local port.
+func startTLSListener(t *testing.T, proxied bool, bind string, proxyProtocol bool) int {
 	t.Helper()
 	port := freeLoopbackPort(t)
 	cfg := &config.AppConfig{Role: "foreign", AuthToken: frontProxyToken, DecoyStyle: "apache", ListenBind: bind, ProxyProtocol: proxyProtocol}
+	public := port
+	if proxied {
+		cfg.FrontProxy = map[string]int{"tls": port}
+		public = 443 // the proxy's port; never bound by the listener
+	}
 	certMgr, err := tlscert.NewCertManager(t.TempDir(), "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go startMimicListener(cfg, config.MimicListener{Type: "tls", Port: port}, securestream.NewReplayFilter(0), certMgr)
+	go startMimicListener(cfg, config.MimicListener{Type: "tls", Port: public}, securestream.NewReplayFilter(0), certMgr)
+	waitListening(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	return port
+}
+
+func waitListening(t *testing.T, addr string) {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 200*time.Millisecond)
+		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 		if err == nil {
 			c.Close()
-			return port
+			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("listener did not come up: %v", err)
+			t.Fatalf("listener %s did not come up: %v", addr, err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -73,7 +85,7 @@ func handshake(addr string, header bool) error {
 // Behind a front proxy: a connection that carries the PROXY header is served, one that
 // skipped the proxy is dropped.
 func TestForeignListenerRequiresProxyHeader(t *testing.T) {
-	port := startTLSListener(t, "127.0.0.1", true)
+	port := startTLSListener(t, true, "127.0.0.1", true)
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	if err := handshake(addr, true); err != nil {
 		t.Fatalf("a connection through the proxy must authenticate: %v", err)
@@ -85,60 +97,51 @@ func TestForeignListenerRequiresProxyHeader(t *testing.T) {
 
 // Without the setting, nothing changes: no header expected.
 func TestForeignListenerPlainByDefault(t *testing.T) {
-	port := startTLSListener(t, "", false)
+	port := startTLSListener(t, false, "", false)
 	if err := handshake(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), false); err != nil {
 		t.Fatalf("default listener must keep working: %v", err)
 	}
 }
 
-// ListenBind really restricts the listener to that address.
-func TestForeignListenerBindsToConfiguredAddress(t *testing.T) {
-	port := startTLSListener(t, "127.0.0.1", false)
-	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err == nil {
+// A front-proxied listener binds its local port on the proxy-facing address only, and
+// without PROXY protocol it serves plain connections from the proxy.
+func TestFrontProxiedListenerBindsLoopbackOnly(t *testing.T) {
+	port := startTLSListener(t, true, "", false) // "" = 127.0.0.1
+	if err := handshake(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), false); err != nil {
+		t.Fatalf("a proxied listener without PROXY protocol must serve plain connections: %v", err)
+	}
+	if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(port))); err != nil {
+		t.Fatalf("the listener must be on 127.0.0.1 only, not on every interface: %v", err)
+	} else {
 		l.Close()
-		t.Fatal("the port must already be bound on 127.0.0.1")
 	}
 }
 
-// The SSH mimic cannot be routed by a front proxy (no SNI), so a loopback bind and the
-// PROXY requirement leave it alone: it keeps listening on every interface.
-func TestSSHListenerIgnoresFrontProxyBind(t *testing.T) {
+// The SSH mimic cannot be routed by a front proxy (no SNI): even if the config names it,
+// it keeps listening on its public port on every interface.
+func TestSSHListenerIgnoresFrontProxy(t *testing.T) {
 	port := freeLoopbackPort(t)
-	cfg := &config.AppConfig{Role: "foreign", AuthToken: frontProxyToken, DecoyStyle: "apache", ListenBind: "127.0.0.1", ProxyProtocol: true}
+	cfg := &config.AppConfig{Role: "foreign", AuthToken: frontProxyToken, DecoyStyle: "apache",
+		FrontProxy: map[string]int{"ssh": freeLoopbackPort(t)}, ProxyProtocol: true}
 	certMgr, err := tlscert.NewCertManager(t.TempDir(), "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go startMimicListener(cfg, config.MimicListener{Type: "ssh", Port: port}, securestream.NewReplayFilter(0), certMgr)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 200*time.Millisecond)
-		if err == nil {
-			c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("ssh listener did not come up: %v", err)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	// Another loopback address can still bind the port only if the listener is bound to
-	// 127.0.0.1 alone; a wildcard listener makes this fail.
+	go startMimicListener(cfg, config.MimicListener{Type: "ssh", Port: port, Decoy: "127.0.0.1:1"}, securestream.NewReplayFilter(0), certMgr)
+	waitListening(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(port))); err == nil {
 		l.Close()
-		t.Fatal("the SSH listener must stay on all interfaces, not on the proxy's loopback address")
+		t.Fatal("the SSH listener must stay on all interfaces")
 	}
 }
 
 // Only the mimic types chosen for the front proxy are bound to it and require the PROXY
-// header. A listener that is not in AdvertisePorts stays public and plain.
+// header. Another listener stays public and plain.
 func TestOnlyChosenMimicsAreBehindTheProxy(t *testing.T) {
 	port := freeLoopbackPort(t)
 	cfg := &config.AppConfig{
-		Role: "foreign", AuthToken: frontProxyToken, DecoyStyle: "apache",
-		ListenBind: "127.0.0.1", ProxyProtocol: true,
-		AdvertisePorts: map[string]int{"smtps": 465}, // the tls listener below is NOT chosen
+		Role: "foreign", AuthToken: frontProxyToken, DecoyStyle: "apache", ProxyProtocol: true,
+		FrontProxy: map[string]int{"smtps": 20465}, // the tls listener below is NOT chosen
 	}
 	certMgr, err := tlscert.NewCertManager(t.TempDir(), "", "", "")
 	if err != nil {
@@ -146,18 +149,7 @@ func TestOnlyChosenMimicsAreBehindTheProxy(t *testing.T) {
 	}
 	go startMimicListener(cfg, config.MimicListener{Type: "tls", Port: port}, securestream.NewReplayFilter(0), certMgr)
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-		if err == nil {
-			c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("listener did not come up: %v", err)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	waitListening(t, addr)
 	if err := handshake(addr, false); err != nil {
 		t.Fatalf("an unchosen listener must keep working without a PROXY header: %v", err)
 	}

@@ -189,13 +189,12 @@ func cmdEditForeign(args []string) {
 	httpDecoyPort := fs.Int("http-decoy-port", cfg.HTTPDecoyPort, "plaintext web decoy port (0 disables)")
 	token := fs.String("token", "", "set a specific new auth token (default: keep current)")
 	rotateToken := fs.Bool("rotate-token", false, "generate a fresh auth token")
-	portsSpec := fs.String("ports", "", "set listener ports as TYPE=PORT,... (any mimic type)")
-	bind := fs.String("bind", cfg.ListenBind, "address the listeners bind to (127.0.0.1 behind a front proxy; '' = all interfaces)")
-	proxyProto := fs.Bool("proxy-protocol", cfg.ProxyProtocol, "require a PROXY protocol header from a front proxy (nginx proxy_protocol on / HAProxy send-proxy)")
-	fpAuto := fs.String("front-proxy-auto", "", "put these mimic types behind the front proxy in one step (comma list, or 'all'): each keeps its public port and listens locally on public+offset on 127.0.0.1")
-	fpOffset := fs.Int("front-proxy-offset", defaultFrontProxyOffset, "with --front-proxy-auto: local port = public port + this (8443 -> 48443)")
-	fpOff := fs.String("front-proxy-off", "", "take these mimic types out from behind the front proxy (comma list): they go back to their public port")
-	advertise := fs.String("advertise-ports", formatTypePorts(cfg.AdvertisePorts), "public ports a hub should dial as TYPE=PORT,... when a front proxy forwards them to the listeners")
+	portsSpec := fs.String("ports", "", "set mimic public ports as TYPE=PORT,... (any mimic type)")
+	fpOn := fs.String("front-proxy", "", "put these implicit-TLS mimics behind a front proxy (comma list, or 'all'): each keeps its public port and listens on 127.0.0.1:(20000 + port%10000)")
+	fpOff := fs.String("front-proxy-off", "", "take these mimics out from behind the front proxy (comma list, or 'all')")
+	fpLocal := fs.String("front-proxy-local", "", "choose the local port of front-proxied mimics yourself: TYPE=PORT,...")
+	bind := fs.String("bind", cfg.ListenBind, "address the front-proxied listeners bind to ('' = 127.0.0.1)")
+	proxyProto := fs.Bool("proxy-protocol", cfg.ProxyProtocol, "front-proxied listeners require a PROXY protocol header (nginx proxy_protocol on / HAProxy send-proxy); loopback bind only")
 	_ = fs.Parse(args)
 	setFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -289,30 +288,12 @@ func cmdEditForeign(args []string) {
 	cfg.HTTPDecoyPort = hd
 	cfg.AuthToken = newToken
 
-	advMap, aerr := parseTypePortList(*advertise)
-	if aerr != nil {
-		fail("--advertise-ports: %v", aerr)
-	}
-	warns, perr := applyForeignFrontProxy(cfg, foreignProxyOpts{Bind: bind, ProxyProtocol: proxyProto, Advertise: advMap, AdvertiseSet: true})
-	if perr != nil {
-		fail("%v", perr)
-	}
-	for _, w := range warns {
-		color.Yellow("[!] %s", w)
-	}
-	if *fpOff != "" {
-		if err := removeFrontProxy(cfg, strings.Split(*fpOff, ",")); err != nil {
-			fail("--front-proxy-off: %v", err)
-		}
-	}
-	if *fpAuto != "" {
-		autoWarns, err := autoFrontProxy(cfg, strings.Split(*fpAuto, ","), *fpOffset, *proxyProto)
-		if err != nil {
-			fail("--front-proxy-auto: %v", err)
-		}
-		for _, w := range autoWarns {
-			color.Yellow("[!] %s", w)
-		}
+	if err := applySharingFlags(cfg, sharingFlags{
+		On: *fpOn, Off: *fpOff, Local: *fpLocal,
+		Bind: *bind, BindSet: setFlags["bind"],
+		ProxyProtocol: *proxyProto, ProxyProtocolSet: setFlags["proxy-protocol"],
+	}); err != nil {
+		fail("%v", err)
 	}
 
 	if err := config.SaveConfig(cfg); err != nil {
@@ -499,4 +480,57 @@ func normalizeHTTPDecoyPort(hd int) (int, error) {
 		return 0, err
 	}
 	return hd, nil
+}
+
+// sharingFlags are edit-foreign's port-sharing flags.
+type sharingFlags struct {
+	On, Off, Local   string
+	Bind             string
+	BindSet          bool
+	ProxyProtocol    bool
+	ProxyProtocolSet bool
+}
+
+// applySharingFlags applies the port-sharing flags to an edited config and checks the
+// final state once (so `--front-proxy tls --proxy-protocol` works on a fresh config).
+// Entries for mimics the edit removed are dropped with a note.
+func applySharingFlags(cfg *config.AppConfig, f sharingFlags) error {
+	if f.BindSet {
+		cfg.ListenBind = f.Bind
+	}
+	if f.ProxyProtocolSet {
+		cfg.ProxyProtocol = f.ProxyProtocol
+	}
+	if err := validBind(cfg.ListenBind); err != nil {
+		return fmt.Errorf("--bind: %v", err)
+	}
+	if f.Off != "" {
+		if err := removeFrontProxy(cfg, strings.Split(f.Off, ",")); err != nil {
+			return fmt.Errorf("--front-proxy-off: %v", err)
+		}
+		if f.BindSet {
+			cfg.ListenBind = f.Bind
+		}
+		if f.ProxyProtocolSet {
+			cfg.ProxyProtocol = f.ProxyProtocol
+		}
+	}
+	if f.Local != "" {
+		ports, err := parseTypePortList(f.Local)
+		if err != nil {
+			return fmt.Errorf("--front-proxy-local: %v", err)
+		}
+		if err := setFrontProxyLocal(cfg, ports); err != nil {
+			return fmt.Errorf("--front-proxy-local: %v", err)
+		}
+	}
+	if f.On != "" {
+		if err := addFrontProxy(cfg, strings.Split(f.On, ",")); err != nil {
+			return fmt.Errorf("--front-proxy: %v", err)
+		}
+	}
+	for _, n := range pruneSharing(cfg) {
+		color.Yellow("[!] %s", n)
+	}
+	return validateSharing(cfg)
 }

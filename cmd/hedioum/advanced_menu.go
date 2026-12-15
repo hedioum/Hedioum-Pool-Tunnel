@@ -20,14 +20,14 @@ func onOff(b bool) string {
 
 // foreignProxyOn reports whether any front-proxy setting is active on a foreign.
 func foreignProxyOn(cfg *config.AppConfig) bool {
-	return len(cfg.AdvertisePorts) > 0 || cfg.ListenBind != "" || cfg.ProxyProtocol
+	return len(cfg.FrontProxy) > 0
 }
 
 // runForeignAdvancedMenu is the foreign's "Advanced Settings" entry.
 func runForeignAdvancedMenu(cfg *config.AppConfig) {
 	for {
 		optProxy := fmt.Sprintf("Front proxy (nginx / HAProxy shares a port such as 443)   [%s]", onOff(foreignProxyOn(cfg)))
-		optToken := "Pairing token for the hub (with the proxy's public port)"
+		optToken := "Pairing token for the hub"
 		var choice string
 		if err := survey.AskOne(&survey.Select{
 			Message: "Advanced settings (everything here is off unless you turn it on):",

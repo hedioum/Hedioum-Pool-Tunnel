@@ -111,25 +111,22 @@ func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *
 		return
 	}
 
-	// Dual-stack listen (":port") so an Iran hub can reach us over IPv4 or IPv6, unless this
-	// listener sits behind a front proxy (cfg.ListenBind, e.g. 127.0.0.1). Only the mimic
-	// types chosen for the proxy are bound to it; the others, and the SSH mimic (a proxy
-	// cannot route SSH, there is no SNI), keep their public port.
-	proxied := cfg.FrontProxied(ml.Type)
-	bind := ""
+	// Dual-stack listen (":port") so an Iran hub can reach us over IPv4 or IPv6. A
+	// listener behind a front proxy binds its local port on the proxy-facing address
+	// instead (cfg.FrontProxy; SSH is never proxied, there is no SNI to route on).
+	listenAddr := fmt.Sprintf(":%d", ml.Port)
+	local, proxied := cfg.FrontProxyLocal(ml.Type)
 	if proxied {
-		bind = cfg.ListenBind
+		listenAddr = net.JoinHostPort(cfg.FrontProxyBind(), strconv.Itoa(local))
 	}
-	listenAddr := net.JoinHostPort(bind, strconv.Itoa(ml.Port))
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		slog.Error("failed to bind mimic listener", "type", ml.Type, "addr", listenAddr, "err", err)
 		return
 	}
 	// Behind a front proxy that sends the PROXY protocol, take the real client address
-	// from its header and drop anything that did not come through the proxy. Listeners
-	// that are not behind the proxy are left alone.
-	requireProxy := cfg.ProxyProtocol && proxied
+	// from its header and drop anything that did not come through the proxy.
+	requireProxy := proxied && cfg.ProxyProtocol
 	slog.Info("mimic listener active", "type", ml.Type, "addr", listenAddr, "proxy_protocol", requireProxy)
 
 	for {
@@ -137,19 +134,19 @@ func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *
 		if err != nil {
 			continue
 		}
-		if !requireProxy {
-			go handleIncomingConnection(conn, m, ml.Type)
+		if requireProxy {
+			go func(conn net.Conn) {
+				c, err := proxyproto.Accept(conn, proxyHeaderTimeout)
+				if err != nil {
+					slog.Debug("dropped a connection without a PROXY header", "type", ml.Type, "err", err)
+					conn.Close()
+					return
+				}
+				handleIncomingConnection(c, m, ml.Type)
+			}(conn)
 			continue
 		}
-		go func(conn net.Conn) {
-			c, err := proxyproto.Accept(conn, proxyHeaderTimeout)
-			if err != nil {
-				slog.Debug("dropped a connection without a PROXY header", "type", ml.Type, "err", err)
-				conn.Close()
-				return
-			}
-			handleIncomingConnection(c, m, ml.Type)
-		}(conn)
+		go handleIncomingConnection(conn, m, ml.Type)
 	}
 }
 

@@ -150,4 +150,23 @@ func editForeignConfig(cfg *config.AppConfig) {
 	cfg.EgressIPMode = mode
 	cfg.AuthToken = tok
 	color.Green("[✓] Foreign configuration updated (mimics: %s, domain: %q, style: %s).", strings.Join(types, ","), domain, style)
+	warnSharingAfterEdit(cfg)
+}
+
+// warnSharingAfterEdit keeps the port-sharing settings in step with an edited mimic set:
+// entries for removed mimics are dropped, and a front proxy that no longer fits (for
+// example a new domain that differs from the tunnel SNI) is reported. The ports asked
+// above are always the public ports; a front-proxied listener keeps its local port.
+func warnSharingAfterEdit(cfg *config.AppConfig) {
+	for _, n := range pruneSharing(cfg) {
+		color.Yellow("[!] %s", n)
+	}
+	if err := validateSharing(cfg); err != nil {
+		color.Yellow("[!] Port sharing: %v", err)
+		color.Yellow("    Fix it under Advanced Settings > Front proxy (or edit-foreign).")
+		return
+	}
+	if len(cfg.FrontProxy) > 0 {
+		color.Cyan("[i] A front proxy is in use: print its config again (Advanced Settings > Front proxy > Show) in case the SNI or ports changed.")
+	}
 }

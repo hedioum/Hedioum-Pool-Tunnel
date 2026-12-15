@@ -49,37 +49,39 @@ type AppConfig struct {
 	// Mimics lists the camouflage listeners the foreign runs (SSH, TLS, ...). If
 	// empty, a single SSH listener is synthesized from ForeignListenPort/DecoyPort.
 	Mimics []MimicListener `json:"mimics,omitempty"`
-	// ListenBind is the address the mimic listeners bind to ("" = all interfaces). Use
-	// "127.0.0.1" when a front proxy (nginx stream, HAProxy) owns the public port and
-	// forwards the tunnel's SNI to the listener.
+	// FrontProxy puts mimic listeners behind a TCP front proxy (nginx stream, HAProxy)
+	// that owns their public port and routes by TLS SNI. It maps a mimic type to the
+	// LOCAL port its listener binds on ListenBind; the mimic's Port stays the public
+	// port the hub dials (and the proxy listens on). Empty = no front proxy.
+	FrontProxy map[string]int `json:"front_proxy,omitempty"`
+	// ListenBind is the address the front-proxied listeners bind to ("" = 127.0.0.1).
+	// It does not affect listeners that are not behind the proxy.
 	ListenBind string `json:"listen_bind,omitempty"`
-	// ProxyProtocol makes the TLS-family mimic listeners require a PROXY protocol header
-	// (v1 or v2), as sent by a front proxy with `proxy_protocol on` (nginx) / `send-proxy`
-	// (HAProxy). Connections without one are dropped, so use it with a loopback ListenBind.
+	// ProxyProtocol makes the front-proxied listeners require a PROXY protocol header
+	// (v1 or v2), as sent by nginx `proxy_protocol on;` / HAProxy `send-proxy`. Only
+	// allowed with a loopback ListenBind.
 	ProxyProtocol bool `json:"proxy_protocol,omitempty"`
-	// AdvertisePorts maps a mimic type to the public port a hub should dial when it
-	// differs from the port the listener binds (a front proxy listens on 443 and forwards
-	// to the listener). Used for the pairing token and the hub commands.
-	AdvertisePorts map[string]int `json:"advertise_ports,omitempty"`
 
 	// Iran Node specific properties
 	ForeignNodes []ForeignNode `json:"foreign_nodes,omitempty"`
 }
 
-// FrontProxied reports whether the listener of a mimic type sits behind the front proxy:
-// bound to ListenBind and, when ProxyProtocol is set, requiring the PROXY header. When
-// AdvertisePorts names types, only those are behind the proxy and every other listener
-// stays public as usual; when it names none, the older rule applies and every non-SSH
-// listener follows ListenBind / ProxyProtocol. SSH has no SNI, so it is never proxied.
-func (c *AppConfig) FrontProxied(ty string) bool {
+// FrontProxyLocal returns the local port of a front-proxied listener type. SSH has no
+// SNI, so it is never behind the proxy.
+func (c *AppConfig) FrontProxyLocal(ty string) (int, bool) {
 	if ty == "ssh" {
-		return false
+		return 0, false
 	}
-	if len(c.AdvertisePorts) > 0 {
-		_, ok := c.AdvertisePorts[ty]
-		return ok
+	p, ok := c.FrontProxy[ty]
+	return p, ok && p > 0
+}
+
+// FrontProxyBind is the address front-proxied listeners bind to.
+func (c *AppConfig) FrontProxyBind() string {
+	if c.ListenBind == "" {
+		return "127.0.0.1"
 	}
-	return c.ListenBind != "" || c.ProxyProtocol
+	return c.ListenBind
 }
 
 // MimicListener is one camouflage listener on the foreign node.
