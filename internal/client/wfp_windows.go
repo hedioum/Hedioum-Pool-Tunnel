@@ -49,6 +49,22 @@ func serviceTargets(exe string) (wfpTargets, error) {
 	return wfpTargets{appID: id, service: sd}, nil
 }
 
+// underService reports whether this process carries the service's SID: the service and
+// the engines it starts do, a person's own "run" does not.
+func underService() bool {
+	groups, err := windows.GetCurrentProcessToken().GetTokenGroups()
+	if err != nil {
+		return false
+	}
+	want := serviceSID(winService)
+	for _, g := range groups.AllGroups() {
+		if g.Sid.String() == want {
+			return true
+		}
+	}
+	return false
+}
+
 // installedProgram is the program the service runs. The rules always name that one, also
 // when a user's copy elsewhere asks for them.
 func installedProgram() string { return filepath.Join(ProgramDir, "hedioum-client.exe") }
@@ -157,11 +173,13 @@ func toWF(r wfpRule, layer wf.LayerID, sub wf.SublayerID, provider wf.ProviderID
 		add(wf.FieldIPLocalInterface, wf.MatchTypeEqual, t.tunnel)
 	}
 	if r.Service {
-		if t.appID == "" || t.service == nil {
+		if t.appID == "" {
 			return nil, false
 		}
 		add(wf.FieldALEAppID, wf.MatchTypeEqual, t.appID)
-		add(wf.FieldALEUserID, wf.MatchTypeEqual, t.service)
+		if t.service != nil {
+			add(wf.FieldALEUserID, wf.MatchTypeEqual, t.service)
+		}
 	}
 	for _, p := range r.Protos {
 		add(wf.FieldIPProtocol, wf.MatchTypeEqual, wf.IPProto(p))

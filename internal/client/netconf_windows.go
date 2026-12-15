@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -245,9 +246,19 @@ func (c *winNet) EnableTunnel(string) error {
 func (c *winNet) protect(tunnel uint64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t, err := serviceTargets(installedProgram())
+	var t wfpTargets
+	var err error
+	if underService() {
+		t, err = serviceTargets(installedProgram())
+	} else {
+		// A person's own "run": this program, wherever it lives, may still ask the network's
+		// resolver for the server's name. Its rules end with it.
+		var exe string
+		if exe, err = os.Executable(); err == nil {
+			t.appID, err = wf.AppID(exe)
+		}
+	}
 	if err != nil {
-		// Run without the service, the program may live anywhere; it then needs no exception.
 		slog.Warn("no firewall exception for the engine", "err", err)
 		t = wfpTargets{}
 	}

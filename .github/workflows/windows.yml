@@ -7,7 +7,7 @@ on:
   push:
     branches: ['feature/windows-client']
   pull_request:
-    paths: ['cmd/hedioum-client/**', 'internal/client/**', 'apps/mobile/lib/**', 'apps/mobile/windows/**', 'scripts/windows-*', 'go.mod', '.github/workflows/windows.yml']
+    paths: ['cmd/hedioum-client/**', 'internal/client/**', 'apps/mobile/lib/**', 'apps/mobile/windows/**', 'packaging/windows/**', 'scripts/windows-*', 'go.mod', '.github/workflows/windows.yml']
   workflow_dispatch:
 
 permissions:
@@ -63,6 +63,7 @@ jobs:
           Expand-Archive "$env:RUNNER_TEMP\wintun.zip" "$env:RUNNER_TEMP\wintun"
           New-Item -ItemType Directory -Force out\package | Out-Null
           Copy-Item "$env:RUNNER_TEMP\wintun\wintun\bin\amd64\wintun.dll" out\package\
+          Copy-Item "$env:RUNNER_TEMP\wintun\wintun\LICENSE.txt" out\package\wintun-LICENSE.txt
           (Get-AuthenticodeSignature out\package\wintun.dll).SignerCertificate.Subject
       - run: |
           go build -trimpath -ldflags '-s -w' -o out\package\hedioum-client.exe ./cmd/hedioum-client
@@ -92,9 +93,32 @@ jobs:
       - uses: actions/upload-artifact@v5
         with: {name: hedioum-window-x64, path: apps/mobile/build/windows/x64/runner/Release}
 
-  system:
+  installer:
     needs: [build, window]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run: {shell: pwsh}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with: {name: hedioum-windows-x64, path: out/package}
+      - uses: actions/download-artifact@v6
+        with: {name: hedioum-window-x64, path: out/package/window}
+      - name: Inno Setup
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $v = [regex]::Match((Get-Content -Raw internal\client\helper.go), 'var Version = "([^"]+)"').Groups[1].Value
+          $n = ($v -split '-')[0]
+          & $iscc /Q "/DAppVersion=$v" "/DNumericVersion=$n" "/DSource=$PWD\out\package" "/DOutput=$PWD\out\setup" packaging\windows\hedioum.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem out\setup | Select-Object Name, Length
+      - uses: actions/upload-artifact@v5
+        with: {name: hedioum-windows-x64-setup, path: out/setup}
+
+  system:
+    needs: [build, installer]
     strategy:
       fail-fast: false
       matrix:
@@ -106,13 +130,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
-        with: {name: hedioum-windows-x64, path: package}
+        with: {name: hedioum-windows-x64-setup, path: setup}
       - uses: actions/download-artifact@v6
         with: {name: test-server, path: server}
-      - uses: actions/download-artifact@v6
-        continue-on-error: true
-        with: {name: hedioum-window-x64, path: package/window}
-      - run: ./scripts/windows-e2e.ps1 package server/hedioum-tunnel.exe shots
+      - run: ./scripts/windows-e2e.ps1 (Get-Item setup/*-setup.exe).FullName server/hedioum-tunnel.exe shots
       - uses: actions/upload-artifact@v5
         if: always()
         with: {name: 'shots-${{ matrix.os }}', path: shots}
