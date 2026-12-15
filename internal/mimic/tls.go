@@ -253,13 +253,8 @@ const (
 
 // HelloProfileFor returns the ClientHello family for a mimic type.
 func HelloProfileFor(mimicType string) HelloProfile {
-	switch mimicType {
-	case "smtp", "imap", "smtps", "imaps":
-		return HelloMail
-	case "postgres", "mysql":
-		return HelloDatabase
-	}
-	return HelloBrowser
+	t, _ := LookupType(mimicType)
+	return t.Hello
 }
 
 // uclient builds the uTLS client of a profile.

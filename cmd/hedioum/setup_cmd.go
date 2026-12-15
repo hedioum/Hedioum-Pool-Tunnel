@@ -11,6 +11,7 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/persona"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
@@ -22,11 +23,7 @@ import (
 // different mimic sets).
 // mimicTypesAll is the whole implemented arsenal, in a stable order. "all" expands
 // to this; the wizard and validators share it so CLI and wizard never disagree.
-var mimicTypesAll = []string{
-	"ssh", "tls", "https-alt", "smtp", "imap", "smtps", "imaps",
-	"directadmin", "docker", "grafana", "prometheus",
-	"cpanel", "whm", "webmail", "postgres", "mysql",
-}
+var mimicTypesAll = mimic.TypeNames()
 
 func validMimicType(t string) bool {
 	for _, m := range mimicTypesAll {
