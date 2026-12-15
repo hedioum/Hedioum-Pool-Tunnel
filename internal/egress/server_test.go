@@ -25,12 +25,26 @@ func TestIsDialableIP(t *testing.T) {
 		{"100.64.0.1", false},      // CGNAT low edge
 		{"100.100.100.200", false}, // CGNAT (Alibaba metadata)
 		{"100.127.255.255", false}, // CGNAT high edge
+		// Special-purpose ranges (S3).
+		{"0.1.2.3", false},                              // "this network"
+		{"192.0.0.8", false},                            // IETF assignments
+		{"198.18.0.1", false},                           // benchmarking
+		{"198.19.255.254", false},                       // benchmarking high edge
+		{"240.0.0.1", false},                            // reserved
+		{"255.255.255.255", false},                      // broadcast
+		{"64:ff9b::a00:1", false},                       // NAT64 of 10.0.0.1
+		{"64:ff9b::808:808", false},                     // NAT64 of anything
+		{"2002:a00:1::1", false},                        // 6to4 embedding 10.0.0.1
+		{"2002:7f00:1::1", false},                       // 6to4 embedding 127.0.0.1
+		{"2001:0:4136:e378:8000:63bf:f5ff:fffe", false}, // Teredo client 10.0.0.1
+		{"2001:db8::1", false},                          // documentation
 		// Allowed (public global unicast).
 		{"8.8.8.8", true},
 		{"1.1.1.1", true},
 		{"100.63.255.255", true}, // just below CGNAT
 		{"100.128.0.1", true},    // just above CGNAT
 		{"2606:4700:4700::1111", true},
+		{"2002:808:808::1", true}, // 6to4 embedding a public address
 	}
 	for _, c := range cases {
 		ip := net.ParseIP(c.ip)
@@ -40,6 +54,22 @@ func TestIsDialableIP(t *testing.T) {
 		if got := isDialableIP(ip); got != c.want {
 			t.Errorf("isDialableIP(%s) = %v, want %v", c.ip, got, c.want)
 		}
+	}
+}
+
+// The server's own addresses are not targets (they reach its own services).
+func TestOwnAddressBlocked(t *testing.T) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && !isOwnAddress(n.IP) {
+			t.Fatalf("own address %s not recognized", n.IP)
+		}
+	}
+	if isOwnAddress(net.ParseIP("8.8.8.8")) {
+		t.Fatal("8.8.8.8 is not this host")
 	}
 }
 

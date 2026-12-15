@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/egress"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/persona"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
@@ -21,11 +24,7 @@ import (
 // different mimic sets).
 // mimicTypesAll is the whole implemented arsenal, in a stable order. "all" expands
 // to this; the wizard and validators share it so CLI and wizard never disagree.
-var mimicTypesAll = []string{
-	"ssh", "tls", "https-alt", "smtp", "imap", "smtps", "imaps",
-	"directadmin", "docker", "grafana", "prometheus",
-	"cpanel", "whm", "webmail", "postgres", "mysql",
-}
+var mimicTypesAll = mimic.TypeNames()
 
 func validMimicType(t string) bool {
 	for _, m := range mimicTypesAll {
@@ -100,6 +99,7 @@ func cmdSetupForeign(args []string) {
 	moveSSH := fs.Bool("move-ssh", false, "relocate OpenSSH to --decoy-port")
 	httpDecoyPort := fs.Int("http-decoy-port", 80, "plaintext web decoy port (0 to disable)")
 	token := fs.String("token", "", "auth token (generated if empty)")
+	force := fs.Bool("force", false, "replace an existing configuration that cannot be read")
 	publicIP := fs.String("public-ip", "", "public IP to embed in the pairing token (auto-detected if empty)")
 	_ = fs.Parse(args)
 
@@ -243,6 +243,10 @@ func cmdSetupForeign(args []string) {
 		fail("--http-decoy-port: %v", err)
 	}
 
+	if _, lerr := config.LoadConfig(); lerr != nil && !errors.Is(lerr, config.ErrNoConfig) && !*force {
+		fail("%v\n    Fix that file, or pass --force to replace it (it is kept as a .corrupt-<time> copy).", lerr)
+	}
+
 	cfg := &config.AppConfig{
 		Role:              "foreign",
 		ForeignListenPort: *sshPort,
@@ -259,6 +263,17 @@ func cmdSetupForeign(args []string) {
 	}
 	if err := config.SaveConfig(cfg); err != nil {
 		fail("failed to save config: %v", err)
+	}
+	if *token == "" {
+		// A new token: no hub of v0.11 or older can be using this server.
+		if err := egress.MarkFreshInstall(); err != nil {
+			color.Yellow("[!] Could not record the fresh setup (%v); old-hub grace stays on for a week.", err)
+		}
+	}
+	if usesLocalSSHDecoy(cfg) {
+		if w := sysutil.SSHDPasswordWarning(); w != "" {
+			color.Yellow("[!] %s", w)
+		}
 	}
 	if chosenPersona != "" {
 		color.Green("[✓] Persona: %s (SSH backbone + %d coherent mimics).", chosenPersona, len(types)-1)
@@ -336,6 +351,7 @@ func cmdAddNode(args []string) {
 	tlsServerName := fs.String("tls-servername", "", "TLS SNI (set to the foreign's domain for a real cert)")
 	socksPort := fs.Int("socks-port", 0, "local SOCKS5 bind port")
 	socksBind := fs.String("socks-bind", "127.0.0.1", "SOCKS5 bind address (use the container veth IP or 0.0.0.0 for LAN/router clients; only on a trusted network)")
+	socksAllow := fs.String("socks-allow", "", "extra client networks served on a non-loopback SOCKS bind, comma-separated CIDRs")
 	token := fs.String("token", "", "auth token from the foreign node")
 	profile := fs.String("profile", "balanced", "throughput profile: balanced|high-speed")
 	min := fs.Int("min", 0, "min warm-up connections (0 = profile)")
@@ -475,8 +491,10 @@ func cmdAddNode(args []string) {
 	}
 
 	cfg, err := config.LoadConfig()
-	if err != nil {
+	if errors.Is(err, config.ErrNoConfig) {
 		cfg = &config.AppConfig{Role: "iran"}
+	} else if err != nil {
+		fail("%v", err) // never replace an unreadable config with a one-node config
 	}
 	if cfg.Role == "" {
 		cfg.Role = "iran"
@@ -520,10 +538,15 @@ func cmdAddNode(args []string) {
 		}
 	}
 
+	allowList, err := parseCIDRList(*socksAllow)
+	if err != nil {
+		fail("--socks-allow: %v", err)
+	}
 	cfg.UpdateForeignNode(config.ForeignNode{
 		Alias:               *alias,
 		LocalSocksPort:      *socksPort,
 		SocksBind:           *socksBind,
+		SocksAllow:          allowList,
 		AuthToken:           authKey,
 		Endpoints:           endpoints,
 		TunEnabled:          tunEnabled,

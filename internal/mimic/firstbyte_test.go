@@ -13,7 +13,7 @@ import (
 )
 
 // firstByteCap is how many leading wire bytes we inspect. Wide enough to contain a
-// full protocol prologue (e.g. a MySQL greeting's "mysql_native_password" run), so
+// full protocol prologue (e.g. a MySQL greeting's "caching_sha2_password" run), so
 // the printable-run exemption (Ex4) is evaluated on what the GFW actually sees in
 // the first packet.
 const firstByteCap = 128

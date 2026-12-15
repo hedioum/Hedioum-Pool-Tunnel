@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,5 +190,68 @@ func TestPaddingVariesFrameSize(t *testing.T) {
 	// Even the smallest frame carries the two AEAD headers/tags for a 1-byte payload.
 	if wantMin := lenHdrLen + tagSize + 1 + tagSize; minSize < wantMin {
 		t.Fatalf("min frame size %d below AEAD overhead floor %d", minSize, wantMin)
+	}
+}
+
+// TestClientRejectsReflectedSalt (S2): a peer that echoes the client's salt
+// would make the client's own frames decrypt as server data; refuse it.
+func TestClientRejectsReflectedSalt(t *testing.T) {
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	go func() {
+		salt := make([]byte, saltSize)
+		if _, err := io.ReadFull(s, salt); err != nil {
+			return
+		}
+		go func() { _, _ = io.Copy(io.Discard, s) }() // swallow the auth frame
+		_, _ = s.Write(salt)                          // reflect the salt back
+	}()
+	if _, err := ClientHandshake(c, c, "token"); err == nil || !strings.Contains(err.Error(), "reflection") {
+		t.Fatalf("reflected salt accepted: %v", err)
+	}
+}
+
+// TestClientRejectsKexInit: a server that handed the hub to its real sshd
+// answers with a KEXINIT; the dial fails at once instead of at the first ping.
+func TestClientRejectsKexInit(t *testing.T) {
+	c, s := net.Pipe()
+	defer c.Close()
+	defer s.Close()
+	go func() {
+		go func() { _, _ = io.Copy(io.Discard, s) }()
+		kex := append([]byte{0x00, 0x00, 0x04, 0x0c, 0x0a, 0x14}, bytes.Repeat([]byte{1}, 26)...)
+		_, _ = s.Write(kex)
+	}()
+	_, err := ClientHandshake(c, c, "0123456789abcdef0123456789abcdef")
+	if err == nil || !strings.Contains(err.Error(), "sshd") {
+		t.Fatalf("want a KEXINIT rejection, got %v", err)
+	}
+}
+
+func TestIsClientAuth(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	c, s := net.Pipe()
+	defer s.Close()
+	got := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, 2048)
+		n, _ := io.ReadAtLeast(s, buf, 32+20+8+16)
+		// Read whatever else the first flight holds (padding).
+		_ = s.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		m, _ := s.Read(buf[n:])
+		got <- buf[:n+m]
+		c.Close()
+	}()
+	_, _ = ClientHandshake(c, c, token)
+	first := <-got
+	if !IsClientAuth(token, first) {
+		t.Fatal("a real client's first flight was not recognized")
+	}
+	if IsClientAuth("another-token-0123456789abcdef01", first) {
+		t.Fatal("recognized under another token")
+	}
+	if IsClientAuth(token, first[:40]) {
+		t.Fatal("recognized from a truncated flight")
 	}
 }

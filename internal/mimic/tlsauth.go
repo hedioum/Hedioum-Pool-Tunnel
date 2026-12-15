@@ -89,3 +89,14 @@ func serverVerifyTLS(w io.Writer, r io.Reader, token string, certFP [32]byte, fi
 	}
 	return nil
 }
+
+// isTLSClientAuth reports whether b starts with a valid client auth record for
+// token over the certificate certFP (offline; no replay filter).
+func isTLSClientAuth(b []byte, token string, certFP [32]byte) bool {
+	n := len(tlsAuthMagic) + tlsNonceLen + tlsMACLen
+	if len(b) < n || string(b[:len(tlsAuthMagic)]) != tlsAuthMagic {
+		return false
+	}
+	nonce := b[len(tlsAuthMagic) : len(tlsAuthMagic)+tlsNonceLen]
+	return hmac.Equal(b[len(tlsAuthMagic)+tlsNonceLen:n], tlsAuthMAC(token, certFP, nonce, 'C'))
+}

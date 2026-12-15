@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/firewall"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/logging"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 	"golang.org/x/term"
 )
 
@@ -73,6 +76,11 @@ func main() {
 
 	isFirstLaunch := false
 	cfg, err := config.LoadConfig()
+	if err != nil && !errors.Is(err, config.ErrNoConfig) {
+		// A config exists but cannot be read: never run the wizard over it (that
+		// would replace every token and node). Exit non-zero so systemd shows it.
+		fail("%v\nFix the file, or restore the previous version: cp %s.bak %s", err, config.Path(), config.Path())
+	}
 	if err != nil {
 		isFirstLaunch = true
 		// The setup wizard needs an interactive terminal. When stdin is not a TTY
@@ -117,11 +125,22 @@ func main() {
 func runDaemon(cfg *config.AppConfig) {
 	logging.Init(false) // level via HEDIOUM_LOG_LEVEL (debug|info|warn|error)
 	slog.Info("hedioum daemon starting", "version", AppVersion, "role", cfg.Role)
+	if err := cfg.Validate(); err != nil {
+		slog.Warn("configuration has a conflict; fix it with edit-foreign/edit-node", "err", err)
+	}
 	switch cfg.Role {
 	case "foreign":
-		egress.StartForeignDaemon(cfg)
+		if err := egress.StartForeignDaemon(cfg); err != nil {
+			// Exit non-zero so systemd (and the update health check) sees the
+			// failure instead of an "active" daemon with no listener.
+			slog.Error("egress failed to start", "err", err)
+			os.Exit(1)
+		}
 	case "iran":
-		ingress.StartIranHub(cfg)
+		if err := ingress.StartIranHub(cfg); err != nil {
+			slog.Error("hub failed to start", "err", err)
+			os.Exit(1)
+		}
 	default:
 		// Fail securely if role is corrupted or undefined.
 		slog.Error("undefined role in config; refusing to start", "role", cfg.Role)
@@ -138,8 +157,34 @@ func handleOpenFirewall() {
 		color.Yellow("[-] open-firewall: no configuration yet (%v); nothing to do.", err)
 		return
 	}
+	if selfHealUnit(cfg.Role) {
+		color.Yellow("[-] The systemd unit differed from this version's and has been replaced (the old one is kept as %s.bak; put your own changes in a drop-in with 'systemctl edit hedioum'); restarting under the new unit.", installUnitPath)
+		os.Exit(1)
+	}
+	if cfg.Role == "iran" {
+		prepareGatewayForwarding(cfg)
+		return
+	}
 	if cfg.Role != "foreign" {
 		return
+	}
+	// The sandboxed daemon can write only /etc/hedioum/tls (its certificate
+	// cache); create it here, where /etc/hedioum is still writable.
+	if err := os.MkdirAll(tlsCacheDir, 0700); err != nil {
+		color.Yellow("[-] Could not create %s: %v", tlsCacheDir, err)
+	}
+
+	if usesLocalSSHDecoy(cfg) {
+		changed, warning, err := sysutil.ExemptLoopbackFromSSHDPenalties()
+		switch {
+		case err != nil:
+			color.Yellow("[-] sshd: %v", err)
+		case changed:
+			color.Green("[✓] sshd no longer penalizes the connections the SSH mimic forwards from loopback.")
+		}
+		if warning != "" {
+			color.Yellow("[!] %s", warning)
+		}
 	}
 
 	for _, port := range firewallPorts(cfg) {
@@ -152,6 +197,42 @@ func handleOpenFirewall() {
 			color.Cyan("[i] No active host firewall detected; tcp/%d needs no rule.", port)
 		default:
 			color.Green("[✓] Ensured tcp/%d is open via %s.", port, backend)
+		}
+	}
+}
+
+// usesLocalSSHDecoy reports whether an SSH mimic forwards strangers to an sshd
+// on this host.
+func usesLocalSSHDecoy(cfg *config.AppConfig) bool {
+	for _, ml := range cfg.Mimics {
+		if ml.Type != "ssh" {
+			continue
+		}
+		if ml.Decoy == "" {
+			return true
+		}
+		if host, _, err := net.SplitHostPort(ml.Decoy); err == nil {
+			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() || host == "localhost" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tlsCacheDir is the foreign's certificate cache (the egress' tlsCertDir).
+const tlsCacheDir = "/etc/hedioum/tls"
+
+// prepareGatewayForwarding turns IPv4 forwarding on for a hub with a gateway
+// node. The daemon cannot do it under ProtectKernelTunables; this runs in the
+// privileged pre-start step.
+func prepareGatewayForwarding(cfg *config.AppConfig) {
+	for _, n := range cfg.ForeignNodes {
+		if n.GatewayEnabled {
+			if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0644); err != nil {
+				color.Yellow("[-] Could not enable IPv4 forwarding for gateway mode: %v", err)
+			}
+			return
 		}
 	}
 }

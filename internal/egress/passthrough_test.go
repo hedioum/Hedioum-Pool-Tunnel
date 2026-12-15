@@ -260,9 +260,10 @@ func (f *fakeMimic) Accept(c net.Conn) (net.Conn, net.Conn, error) {
 func (f *fakeMimic) ProxyDecoy(c net.Conn) { f.decoy <- c }
 func (f *fakeMimic) Name() string          { return "fake" }
 
-// A client that stalls inside its hello is handed to the decoy on the raw connection
-// once the mimic's own handshake deadline passes, as without pass-through.
-func TestPassthroughStalledHelloGoesToDecoy(t *testing.T) {
+// A client that stalls inside its hello is closed once the mimic's own handshake
+// deadline passes, as a TLS server does; it is never handed to a decoy (which
+// would answer a TLS client in plaintext).
+func TestPassthroughStalledHelloIsClosed(t *testing.T) {
 	old := helloPeekTimeout
 	helloPeekTimeout = 200 * time.Millisecond
 	defer func() { helloPeekTimeout = old }()
@@ -270,20 +271,20 @@ func TestPassthroughStalledHelloGoesToDecoy(t *testing.T) {
 	f := &fakeMimic{decoy: make(chan net.Conn, 1), accepted: make(chan net.Conn, 1)}
 	client, server := net.Pipe()
 	defer client.Close()
-	go r.handle(server, f, "tls")
+	released := make(chan struct{})
+	go r.handle(server, f, "tls", func() { close(released) })
 	go func() { _, _ = client.Write([]byte{0x16, 0x03, 0x01, 0x02, 0x00, 0x01}) }() // half a hello
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, err := client.Read(make([]byte, 64)); err == nil {
+		t.Fatalf("the stalled client got %d bytes instead of a close", n)
+	}
 	select {
-	case c := <-f.decoy:
-		if c != server {
-			t.Fatal("the decoy must get the raw connection")
-		}
-		if _, err := c.Read(make([]byte, 1)); err == nil {
-			t.Fatal("the deadline must already be expired, as after the mimic's handshake timeout")
-		}
+	case <-f.decoy:
+		t.Fatal("a stalled hello must not reach the decoy")
 	case <-f.accepted:
 		t.Fatal("a stalled hello must not reach the mimic handshake again")
+	case <-released:
 	case <-time.After(3 * time.Second):
-		t.Fatal("nothing happened")
+		t.Fatal("the pre-auth slot was not released")
 	}
-	server.Close()
 }

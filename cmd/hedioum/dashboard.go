@@ -123,8 +123,8 @@ func runInteractiveDashboard(cfg *config.AppConfig) {
 				}
 				fmt.Printf(" ├─ Persona     : %s (%d mimics)\n", personaLabel, len(cfg.Mimics))
 				fmt.Printf(" ├─ Listen Port : %d\n", cfg.ForeignListenPort)
-				fmt.Printf(" └─ Auth Token  : %s\n", color.HiYellowString(cfg.AuthToken))
-				color.HiBlack("    (Use this token when configuring your Iran Hub)")
+				fmt.Printf(" └─ Auth Token  : %s\n", color.HiYellowString(maskToken(cfg.AuthToken)))
+				color.HiBlack("    (masked; print the full pairing token for your Iran Hub with: hedioum-tunnel pairing-token)")
 			}
 
 		case strings.Contains(action, "View Real-time Logs"):
@@ -340,4 +340,13 @@ func runInterruptible(name string, arg ...string) {
 	_ = cmd.Run()
 	close(done)
 	signal.Stop(sig)
+}
+
+// maskToken shows only the ends of a secret, for status screens that may be
+// shared or recorded.
+func maskToken(t string) string {
+	if len(t) <= 8 {
+		return strings.Repeat("*", len(t))
+	}
+	return t[:4] + strings.Repeat("*", len(t)-8) + t[len(t)-4:]
 }

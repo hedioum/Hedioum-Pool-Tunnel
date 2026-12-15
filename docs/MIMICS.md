@@ -12,10 +12,20 @@ All mimics share one design:
 [ camouflage handshake ] → [ single-layer auth + crypto ] → [ yamux multiplexing ]
 ```
 
-Unauthenticated peers (active probes, scanners, a curious browser) never see an
-error or a dropped connection — they are transparently handed to a
-**protocol-appropriate decoy**, so the port is indistinguishable from a genuine
-service.
+Unauthenticated peers (active probes, scanners, a curious browser) are answered
+by a **protocol-appropriate decoy**: the real `sshd`, an Apache-shaped web site,
+a Postfix/Dovecot-shaped mail dialogue, or a PostgreSQL/MySQL-shaped error, each
+failing the way that service fails (a TLS alert and a close after a bad
+ClientHello, `400` for plain HTTP on a TLS web port, `530` before STARTTLS, and
+so on).
+
+**Known limits.** The decoys are built-in imitations, not the real programs:
+their texts follow the real servers but are not byte-verified against every
+version, the server's TLS stack is Go's (not OpenSSL's), and a determined prober
+with time to compare against real installs can still find differences. For the
+strongest camouflage, point a listener's `decoy` at a real service, use the SSH
+mimic (its decoy *is* the real sshd), and set a domain so the TLS ports present a
+real Let's Encrypt certificate.
 
 ---
 
@@ -24,28 +34,40 @@ service.
 | Mimic   | Default port | On the wire looks like             | Decoy for unauthorized peers        |
 |---------|--------------|------------------------------------|-------------------------------------|
 | `ssh`   | 22           | An OpenSSH server                  | The host's **real `sshd`** (banner mirrored byte-for-byte) |
-| `tls`   | 443          | An HTTPS web server                | A built-in `nginx`-style **web page** (or a real backend)  |
-| `smtp`  | 587          | A mail server doing **STARTTLS**   | Web/TLS decoy after the STARTTLS upgrade              |
-| `imap`  | 143          | A mail server doing **STARTTLS**   | Web/TLS decoy after the STARTTLS upgrade              |
-| `smtps` | 465          | **Implicit-TLS** SMTP submission   | Built-in web page (same as `tls`)   |
-| `imaps` | 993          | **Implicit-TLS** IMAP (IMAPS)      | Built-in web page (same as `tls`)   |
+| `tls`   | 443          | An HTTPS web server                | A built-in **Apache-shaped web site** (or a real backend)  |
+| `smtp`  | 587          | A mail server doing **STARTTLS**   | A Postfix-shaped SMTP dialogue, before and after STARTTLS |
+| `imap`  | 143          | A mail server doing **STARTTLS**   | A Dovecot-shaped IMAP dialogue, before and after STARTTLS |
+| `smtps` | 465          | **Implicit-TLS** SMTP submission   | The Postfix-shaped dialogue inside TLS (greets after ~1 s of silence) |
+| `imaps` | 993          | **Implicit-TLS** IMAP (IMAPS)      | The Dovecot-shaped dialogue inside TLS (greets after ~1 s of silence) |
+| `postgres` | 5432      | PostgreSQL negotiating SSL         | PostgreSQL errors (no `pg_hba.conf` entry, SCRAM failure) |
+| `mysql` | 3306         | MySQL 8.0 negotiating SSL          | MySQL errors (`1043`, `3159`, `1045`) |
 
 **STARTTLS vs implicit TLS.** `smtp`/`imap` (587/143) start in *plaintext* and
 upgrade to TLS via a `STARTTLS` command — a mail client negotiating STARTTLS is
 what a probe sees. `smtps`/`imaps` (465/993) are **TLS from the first byte**
-(no plaintext prologue) — identical to the `tls` mimic, just on the conventional
-mail-over-TLS ports. Pick whichever your network treats as least suspicious.
+(no plaintext prologue) — the `tls` mimic on the conventional mail-over-TLS
+ports, with a mail decoy. Pick whichever your network treats as least suspicious.
 
 ### SSH mimic
 Presents a real `SSH-2.0-...` banner mirrored **byte-for-byte** from the host's
 own `sshd` (SSH binds the banner into its key-exchange hash, so this must match
 exactly). Relocate the real `sshd` to a decoy port first (`--move-ssh` moves it
 to `--decoy-port`, default 2022); unauthorized probes are proxied there and
-complete a genuine SSH handshake.
+complete a genuine SSH handshake. The hub sends its banner and its
+authentication in one flight, so a peer that sends only its banner (or an SSH
+key exchange) is handed to `sshd` at once and gets sshd's own timing. On
+OpenSSH 9.8 and later the foreign exempts loopback from sshd's
+`PerSourcePenalties` (a drop-in in `sshd_config.d`), because every forwarded
+stranger reaches sshd from 127.0.0.1.
+With `--move-ssh` the same `sshd` (same host key) also answers directly on the
+decoy port; restrict that port in your firewall if you have another way in.
 
 ### TLS mimic
-Performs a **real TLS handshake** using a self-signed ECDSA P-256 certificate
-that the node generates on first start (no domain, no CA, no user involvement).
+Performs a **real TLS handshake**. With a domain set it presents a real Let's
+Encrypt certificate (obtained in the background; handshakes never wait for it).
+Without one it uses a self-signed certificate shaped like a Debian/Ubuntu
+snake-oil certificate (RSA-2048, the host name, 10 years), generated on first
+start.
 That TLS session is the *single* crypto layer — there is **no second encryption
 inside it**, so throughput stays uniform.
 
@@ -57,21 +79,48 @@ terminates TLS with its own cert cannot pass. A wrong token — or a real
 browser — fails this check and is served the built-in web page instead.
 
 The **client** side uses [uTLS](https://github.com/refraction-networking/utls)
-with a real Chrome `ClientHello`, so the JA3 fingerprint matches a mainstream
-browser rather than a Go program. The server certificate is pinned **TOFU**
+with the `ClientHello` of the client a real user of that port runs: Chrome on web
+ports and panels, a Firefox/NSS (Thunderbird) hello without ALPN on mail ports,
+and Go's own hello on database ports. The server certificate is pinned **TOFU**
 (trust-on-first-use, warn-only — the token auth is the real gate).
 
-### SMTP / IMAP mimics (STARTTLS)
-These emit a short plaintext mail-protocol prologue (`220 ... ESMTP` / `EHLO` /
-`STARTTLS`, or `* OK ... STARTTLS`) and then upgrade into the **exact same TLS
-mimic** described above. On the wire the connection looks like a mail client
-negotiating STARTTLS with a mail server — no domain required.
+### Hubs of v0.11 and older (`legacy_hubs`)
+A current hub is recognized from its first bytes: on SSH its authentication
+arrives with its banner, on TLS its ClientHello carries a mark (the session ID is
+an HMAC of the ClientHello random under the token; to anyone else it is 32
+random bytes). The foreign then answers a stranger with the real service's
+timing: sshd's key exchange and the Postfix/Dovecot greeting at once.
 
-> Note: the post-STARTTLS decoy is the TLS/web decoy. A determined prober that
-> completes STARTTLS and then speaks SMTP/IMAP inside TLS will get an HTTP
-> response rather than a mail dialog. For the strongest mail decoy, point the
-> listener's `decoy` at a real mail server. The plaintext prologue is the primary
-> camouflage.
+Hubs of v0.11 and older send their authentication a round trip later and do
+not mark their hello, so for them the foreign waits a little before it treats a
+silent peer as a stranger: max(4 RTT, 2 RTO) + 300 ms, between 3 and 8 s. This
+grace is controlled by `legacy_hubs` in the foreign's config
+(`edit-foreign --legacy-hubs`):
+
+- `auto` (default): kept until 7 days after the last old hub authenticated
+  (remembered in `/var/lib/hedioum/legacy-hub`). An update from v0.11 starts
+  with the grace (its hubs may still be old); a fresh `setup-foreign` with a
+  new token starts without it, since no old hub can know that token. If an old
+  hub dials while the grace is off, its first dial goes to the decoy, the
+  foreign notices a valid, never-used login on the way, logs a warning and
+  re-opens the grace for 7 days (saved at once), so its next dial works. A
+  recorded login sent again does not re-open it.
+- `on`: always wait (mixed fleets that update slowly).
+- `off`: never wait (every hub is current); old hubs then fail on ssh, smtps
+  and imaps.
+
+While the grace is on, a banner-only SSH probe gets sshd's key exchange and a
+silent client on smtps/imaps gets the greeting after the grace, not at once.
+
+### SMTP / IMAP mimics (STARTTLS)
+These emit a plaintext mail-protocol prologue (a Postfix `220 <host> ESMTP
+Postfix (Ubuntu)` greeting and EHLO list, or a Dovecot `* OK [CAPABILITY ...]`
+greeting) and then upgrade into the **same TLS mimic** described above. The hub
+says `EHLO` with its own address literal, as a mail client without a host name
+does. A prober that stays in plaintext, or completes STARTTLS and then speaks
+SMTP/IMAP inside TLS, gets the mail dialogue (authentication always fails); it
+never gets HTTP. For the strongest mail decoy, point the listener's `decoy` at a
+real mail server.
 
 ---
 
@@ -170,7 +219,11 @@ the client sends a **domain** (not a pre-resolved IP) into SOCKS:
 1. The SOCKS5 ingress reads the destination and, for a domain target, forwards the
    **domain string unchanged** — it never calls a resolver locally.
 2. The domain travels through the tunnel to the egress, which resolves it there
-   (with the same SSRF vetting applied to the result).
+   (with the same SSRF vetting applied to the result). Targets on the foreign's
+   own addresses are refused too: from the host itself they arrive over the
+   loopback interface, which the host firewall accepts unconditionally, so they
+   would expose services the firewall hides from the internet. Open a panel that
+   runs on the exit server directly, not through that server's tunnel.
 3. UDP DNS queries (port 53) ride the UDP-associate path and are likewise
    forwarded to the resolver from the foreign side.
 

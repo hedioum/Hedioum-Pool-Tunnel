@@ -1,8 +1,10 @@
 package mimic
 
 import (
+	"fmt"
 	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
@@ -19,14 +21,23 @@ type SSHMimic struct {
 	// sshd so a genuine SSH client routed to the decoy completes key exchange. If
 	// nil or "", a synthesized banner is used.
 	Banner func() string
+	// Compat decides the grace for hubs of v0.11 and older (nil keeps it).
+	Compat *Compat
+	// Penalty scores the strangers handed to sshd per source (nil = none).
+	Penalty *SSHPenalty
 }
 
 func (m *SSHMimic) Accept(conn net.Conn) (net.Conn, net.Conn, error) {
+	if m.Penalty.Refused(conn.RemoteAddr()) {
+		_, _ = conn.Write([]byte(sshPenaltyRefusal))
+		conn.Close()
+		return nil, nil, fmt.Errorf("%w: source penalized", ErrHandled)
+	}
 	banner := ""
 	if m.Banner != nil {
 		banner = m.Banner()
 	}
-	return PerformServerHandshake(conn, m.Token, m.Filter, banner)
+	return performServerHandshake(conn, m.Token, m.Filter, banner, m.Compat)
 }
 
 // ProxyDecoy bridges an unauthorized peer to the real sshd. Because our mimic
@@ -43,10 +54,16 @@ func (m *SSHMimic) ProxyDecoy(replay net.Conn) {
 
 	_ = ConsumeDecoyServerBanner(decoyConn)
 
+	start := time.Now()
+	var sent atomic.Int64
 	errCh := make(chan error, 2)
-	go func() { _, err := io.Copy(decoyConn, replay); errCh <- err }()
+	go func() { n, err := io.Copy(decoyConn, replay); sent.Store(n); errCh <- err }()
 	go func() { _, err := io.Copy(replay, decoyConn); errCh <- err }()
 	<-errCh
+	replay.Close()
+	decoyConn.Close()
+	<-errCh
+	m.Penalty.Record(replay.RemoteAddr(), sent.Load(), time.Since(start))
 }
 
 func (m *SSHMimic) Name() string { return "ssh" }

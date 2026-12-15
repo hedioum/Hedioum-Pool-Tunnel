@@ -2,7 +2,11 @@
 
 package tundev
 
-import "testing"
+import (
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
 
 func TestTunIndex(t *testing.T) {
 	cases := map[string]int{
@@ -34,5 +38,20 @@ func TestGatewayTableAndPriorityDistinctPerNode(t *testing.T) {
 	// Table id must stay clear of the reserved local/main/default (255/254/253).
 	if t0 <= 255 {
 		t.Errorf("route table %d overlaps reserved tables (<=255)", t0)
+	}
+}
+
+// TestKillSwitchRouteShape (N3): the kill-switch default is an unreachable route
+// with a metric above the TUN default, in our table, for both families.
+func TestKillSwitchRouteShape(t *testing.T) {
+	for _, fam := range []int{unix.AF_INET, unix.AF_INET6} {
+		r := unreachableDefault(fam, 0x6864)
+		ones, bits := r.Dst.Mask.Size()
+		if r.Type != unix.RTN_UNREACHABLE || r.Table != 0x6864 || ones != 0 || r.Priority == 0 || r.LinkIndex != 0 {
+			t.Fatalf("family %d: %+v", fam, r)
+		}
+		if (fam == unix.AF_INET6) != (bits == 128) {
+			t.Fatalf("family %d has a /%d mask", fam, bits)
+		}
 	}
 }

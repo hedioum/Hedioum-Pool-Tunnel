@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
-	"net"
 	"sort"
 	"sync"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 )
 
 // hubYamuxConfig tunes Yamux for high-latency, high-throughput WAN links.
@@ -24,16 +24,21 @@ func hubYamuxConfig() *yamux.Config {
 }
 
 // clientMimicFor builds the client camouflage for an endpoint's mimic type.
+// Every implicit-TLS persona shares the plain TLS mimic on its own port (the
+// disguise is server-side: the decoy shown to unauthorized probes); the
+// ClientHello is the one a real client of that port sends.
 func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
-	switch ep.Mimic {
-	case "tls", "smtps", "imaps", "directadmin", "https-alt", "docker", "grafana", "prometheus",
-		"cpanel", "whm", "webmail":
-		// Implicit TLS: every panel/registry persona shares the plain TLS mimic on its
-		// own port (the disguise is server-side: the decoy shown to unauthorized probes).
-		return &mimic.TLSClient{Token: token, ServerName: ep.ServerName}
-	case "smtp", "imap", "postgres", "mysql":
-		return &mimic.StartTLSClient{Proto: ep.Mimic, TLS: &mimic.TLSClient{Token: token, ServerName: ep.ServerName}}
-	default: // "ssh"
+	t, ok := mimic.LookupType(ep.Mimic)
+	if !ok {
+		return &mimic.SSHClient{Token: token} // unknown type: the legacy default
+	}
+	tlsClient := &mimic.TLSClient{Token: token, ServerName: ep.ServerName, Profile: t.Hello}
+	switch t.Family {
+	case mimic.FamilyTLS:
+		return tlsClient
+	case mimic.FamilySTARTTLS:
+		return &mimic.StartTLSClient{Proto: ep.Mimic, TLS: tlsClient}
+	default:
 		return &mimic.SSHClient{Token: token}
 	}
 }
@@ -41,21 +46,29 @@ func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
 // DialEndpoint dials one endpoint: TCP connect, mimic handshake, Yamux client.
 // Shared by the pool dialer and the speedtest CLI.
 func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, error) {
-	conn, err := net.DialTimeout("tcp", ep.Target, 8*time.Second)
+	s, _, err := dialEndpoint(ep, token, cfg)
+	return s, err
+}
+
+// dialEndpoint is DialEndpoint that also returns the pipe's read-activity
+// tracker, for keepAlive.
+func dialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, *netx.ActivityConn, error) {
+	conn, err := netx.Dialer(8*time.Second).Dial("tcp", ep.Target)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	secureConn, err := clientMimicFor(ep, token).Dial(conn)
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("%s mimic handshake failed: %w", ep.Mimic, err)
+		return nil, nil, fmt.Errorf("%s mimic handshake failed: %w", ep.Mimic, err)
 	}
-	session, err := yamux.Client(secureConn, cfg)
+	act := netx.TrackActivity(secureConn)
+	session, err := yamux.Client(netx.CoalesceYamux(act), cfg)
 	if err != nil {
 		secureConn.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	return session, nil
+	return session, act, nil
 }
 
 // ProbeEndpoint dials one endpoint end-to-end (TCP + mimic handshake + yamux) and
@@ -98,18 +111,11 @@ const (
 	epCooldownMax   = 10 * time.Minute
 )
 
-// dialPriority orders fallback attempts by how likely a port is to be reachable from
-// a censored network: 443/8443 first, ssh last (it is the most commonly blocked).
-var dialPriority = map[string]int{
-	"tls": 0, "https-alt": 1,
-	"smtps": 2, "imaps": 2, "directadmin": 2, "cpanel": 2, "whm": 2, "webmail": 2,
-	"grafana": 2, "prometheus": 2, "docker": 2,
-	"smtp": 3, "imap": 3, "postgres": 4, "mysql": 4, "ssh": 5,
-}
-
+// dialRank orders fallback attempts by how likely a port is to be reachable from
+// a censored network (see mimic.TypeInfo.DialRank).
 func dialRank(m string) int {
-	if r, ok := dialPriority[m]; ok {
-		return r
+	if t, ok := mimic.LookupType(m); ok {
+		return t.DialRank
 	}
 	return 3
 }
@@ -223,7 +229,7 @@ func (d *endpointDialer) recordFailure(target string) {
 func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	var lastErr error
 	for _, ep := range d.attemptOrder() {
-		session, err := DialEndpoint(ep, d.node.AuthToken, d.cfg)
+		session, act, err := dialEndpoint(ep, d.node.AuthToken, d.cfg)
 		if err != nil {
 			d.recordFailure(ep.Target)
 			slog.Warn("pipe dial failed", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target, "err", err)
@@ -232,7 +238,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		}
 		d.recordSuccess(ep.Target)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
-		go keepAlive(session)
+		go keepAlive(session, act)
 		return session, ep.Mimic, nil
 	}
 	if lastErr == nil {
@@ -241,14 +247,47 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	return nil, "", lastErr
 }
 
-// keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity checks.
-func keepAlive(s *yamux.Session) {
+// pingWait is the pause between two pings: 20-45 s, drawn each time.
+var pingWait = func() time.Duration { return time.Duration(mrand.IntN(26)+20) * time.Second }
+
+// pingFailuresToClose is how many pings in a row must fail, with no byte
+// arriving meanwhile, before the hub closes a pipe.
+const pingFailuresToClose = 3
+
+// keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity
+// checks, and closes a pipe that is dead (black-holed, or dropped without a FIN)
+// so the pool stops using it before the kernel gives up on it. A ping can time
+// out on a throttled but working link (yamux waits 10 s), so a pipe is closed
+// only after pingFailuresToClose failed pings in a row with no byte received
+// since the first of them: any byte from the foreign counts as liveness. A dead
+// pipe is then closed after about 1-2.5 minutes.
+func keepAlive(s *yamux.Session, act *netx.ActivityConn) {
+	failures := 0
+	var since time.Time // when the run of failed pings started
 	for {
 		if s.IsClosed() {
 			return
 		}
-		time.Sleep(time.Duration(mrand.IntN(26)+20) * time.Second)
-		if _, err := s.Ping(); err != nil {
+		time.Sleep(pingWait())
+		start := time.Now()
+		if _, err := s.Ping(); err == nil {
+			failures = 0
+			continue
+		}
+		if act != nil && act.LastRead().After(start) {
+			failures = 0 // slow, not dead: data arrived while we waited
+			continue
+		}
+		if failures == 0 {
+			since = start
+		}
+		failures++
+		if act != nil && act.LastRead().After(since) {
+			failures = 1 // data arrived during the run: start counting again
+			since = start
+		}
+		if failures >= pingFailuresToClose {
+			_ = s.Close()
 			return
 		}
 	}

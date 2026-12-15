@@ -95,7 +95,7 @@ func TestResolveTokenEdit(t *testing.T) {
 		t.Fatalf("keep: %q %q %v", tok, note, err)
 	}
 	// explicit wins
-	if tok, _, err := resolveTokenEdit("current-tok", "abcdef0123456789", false); err != nil || tok != "abcdef0123456789" {
+	if tok, _, err := resolveTokenEdit("current-tok", "abcdef0123456789abcdef0123456789", false); err != nil || tok != "abcdef0123456789abcdef0123456789" {
 		t.Fatalf("explicit: %q %v", tok, err)
 	}
 	// invalid explicit errors
