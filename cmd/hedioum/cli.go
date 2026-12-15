@@ -101,7 +101,7 @@ Usage:
       (foreign) Print the paste-only pairing token for the hub
   hedioum-tunnel speedtest [--node NAME] [--mimic ssh|tls] [--seconds N] [--dir down|up|both]
   hedioum-tunnel probe     [--node NAME]    Test each endpoint (mimic) and report reachability
-  hedioum-tunnel check-ip                   Report the egress IP's reputation (clean vs flagged)
+  hedioum-tunnel check-ip [--node NAME]    Report the egress IP's reputation (on a hub: through the node's tunnel)
 
 Flags for the default mode:
   --reset            Wipe the config and re-run the setup wizard
