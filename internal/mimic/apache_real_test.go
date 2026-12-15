@@ -78,6 +78,7 @@ func TestApacheMatchesLiveApache(t *testing.T) {
 		{"no Host names the local address", "GET / HTTP/1.1\r\n\r\n",
 			[]string{"HTTP/1.1 400 Bad Request\r\n", "Server at 127.0.0.1 Port "}, nil, true},
 		{"HTTP/0.9", "GET /\r\n", nil, []string{"HTTP"}, true},
+		{"garbage line", "\x01\x02\x03 garbage\r\n\r\n", []string{"HTTP/1.1 400 Bad Request\r\n", "Server at 127.0.0.1 Port "}, nil, true},
 		{"asked keep-alive", "GET /x HTTP/1.1\r\nHost: web01\r\nConnection: keep-alive\r\n\r\n",
 			[]string{"HTTP/1.1 404 Not Found\r\n", "Keep-Alive: timeout=5, max=100\r\nConnection: Keep-Alive\r\nContent-Type"}, nil, false},
 	}

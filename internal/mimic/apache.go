@@ -103,8 +103,8 @@ func readApacheHead(conn net.Conn, br *bufio.Reader) ([]byte, error) {
 		head = append(head, line...)
 		break
 	}
-	if len(bytes.Fields(head)) == 2 {
-		return head, nil // HTTP/0.9 simple request; the caller closes
+	if isHTTP09(head) {
+		return head, nil // the caller closes
 	}
 	for n := 0; ; n++ {
 		line, err := br.ReadSlice('\n')
@@ -160,8 +160,8 @@ func serveApache(conn net.Conn, site *apacheSite) {
 			}
 			return
 		}
-		if len(bytes.Fields(head)) == 2 {
-			return // HTTP/0.9: Apache closes without an answer
+		if isHTTP09(head) {
+			return // HTTP/0.9 is refused: Apache closes without an answer
 		}
 		req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(head)))
 		if err != nil {
@@ -225,6 +225,12 @@ func lingerClose(conn net.Conn) {
 			return
 		}
 	}
+}
+
+// isHTTP09 reports an HTTP/0.9 simple request line ("GET /path").
+func isHTTP09(line []byte) bool {
+	f := bytes.Fields(line)
+	return len(f) == 2 && string(f[0]) == "GET"
 }
 
 // headerValue returns a header of a raw request head.
