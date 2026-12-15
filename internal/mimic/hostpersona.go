@@ -273,3 +273,10 @@ func (h hostOS) dovecotTag() string {
 	}
 	return " (Ubuntu)"
 }
+
+// DetectHost reads the host's distribution and package versions now, so the
+// first probe does not wait for apt. It returns what the decoys will show.
+func DetectHost() (apache, mysql string) {
+	h := hostInfo()
+	return h.apacheServer(), h.mysql
+}

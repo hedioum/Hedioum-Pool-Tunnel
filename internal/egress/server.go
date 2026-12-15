@@ -93,6 +93,11 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 		slog.Warn("replay journal unavailable; replay protection is in memory only until the next restart", "path", replayJournalPath, "err", err)
 	}
 
+	// The decoys name the host's own Apache/MySQL versions; look them up before
+	// the first probe arrives.
+	apacheVer, mysqlVer := mimic.DetectHost()
+	slog.Info("decoy software versions", "apache", apacheVer, "mysql", mysqlVer)
+
 	compat = mimic.NewCompat(cfg.LegacyHubs, legacyHubPath)
 	slog.Info("grace for hubs of v0.11 and older", "legacy_hubs", cfg.LegacyHubs, "active", compat.Grace())
 
