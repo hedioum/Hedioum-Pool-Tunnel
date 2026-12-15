@@ -3,12 +3,12 @@
 # The foreign node runs on the same runner. Built with "-tags e2e", it pins its sockets to
 # the physical network card and holds a hard firewall permit above the client's, so its
 # traffic neither re-enters the tunnel nor meets the kill switch.
-# Usage: windows-e2e.ps1 PACKAGE_DIR SERVER_EXE [PICTURE_DIR]
-param([string]$Package, [string]$Server, [string]$Shots = "")
+# Usage: windows-e2e.ps1 SETUP_EXE SERVER_EXE [PICTURE_DIR]
+param([string]$Setup, [string]$Server, [string]$Shots = "")
 $ErrorActionPreference = "Continue"
 if (-not $env:CI -or -not $env:GITHUB_RUN_ID) { throw "only for a disposable CI machine" }
 
-$Package = (Resolve-Path $Package).Path
+$Setup = (Resolve-Path $Setup).Path
 if ($Shots) { New-Item -ItemType Directory -Force $Shots | Out-Null; $Shots = (Resolve-Path $Shots).Path }
 $Server = (Resolve-Path $Server).Path
 $Key = "0123456789abcdef0123456789abcdef"
@@ -55,6 +55,9 @@ function Snapshot {
 	"filters $(OurFilters)"
 	"service $([bool](Get-Service HedioumClient -ErrorAction SilentlyContinue))"
 	"data $(Test-Path $Data)"
+	"program $(Test-Path $Prog)"
+	"entry $(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{6865DE69-6F75-4D00-8065-64696F756D01}_is1')"
+	"shortcut $(Test-Path (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Hedioum.lnk'))"
 	"profiles $((Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles' | Where-Object { (Get-ItemProperty $_.PSPath).ProfileName -like 'Hedioum*' }).Count)"
 	"drivers $((pnputil /enum-drivers | Select-String -SimpleMatch 'wintun.inf').Count)"
 }
@@ -141,12 +144,15 @@ $seen = Capture { Resolve-DnsName "probe$(Get-Random).example.org" -Server $LanD
 Check "(the leak detector sees a query to the network's resolver)" { $seen -match "> ${LanDNS}:53" }
 
 Write-Host "== install =="
-Check "service installs" { & $Package\hedioum-client.exe install; $LASTEXITCODE -eq 0 }
+# The installer, silent, as an administrator would roll it out.
+function RunSetup { (Start-Process $Setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$(Join-Path $Work 'setup.log')" -Wait -PassThru).ExitCode }
+Check "the installer runs" { $c = RunSetup; if ($c -ne 0) { Get-Content (Join-Path $Work "setup.log") -Tail 30 }; $c -eq 0 }
+Check "the program and the window are in place" { (Test-Path $Client) -and (Test-Path (Join-Path $Prog "Hedioum.exe")) -and (Test-Path (Join-Path $Prog "wintun-LICENSE.txt")) }
+Check "it is listed in the Start menu" { Test-Path (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Hedioum.lnk") }
 Check "it starts with Windows" { (Get-Service HedioumClient).StartType -eq "Automatic" -and (Get-Service HedioumClient).Status -eq "Running" }
 Check "it restarts after a crash" { (sc.exe qfailure HedioumClient) -match "RESTART" }
 Check "users cannot change the program" { -not ((Get-Acl $Prog).Access | Where-Object { $_.IdentityReference -match 'Users|Everyone|Authenticated' -and $_.FileSystemRights -match 'Write|Modify|FullControl' -and $_.AccessControlType -eq 'Allow' }) }
 Check "users cannot read the state" { $a = (Get-Acl $Data).Access; -not ($a | Where-Object { $_.IdentityReference -notmatch 'SYSTEM|Administrators' }) -and (Get-Acl $Data).AreAccessRulesProtected }
-Copy-Item -Recurse -Force (Join-Path $Package "window\*") $Prog
 
 Write-Host "== users =="
 $open = "C:\hedioum-e2e"; New-Item -ItemType Directory -Force $open | Out-Null; icacls $open /grant "Users:(OI)(CI)M" | Out-Null
@@ -244,7 +250,7 @@ Check "server back: reconnects by itself" { WaitState connected 60 }
 Check "server back: web works" { Web }
 
 Write-Host "== upgrade while connected =="
-$leaks = Capture { & $Package\hedioum-client.exe install | Out-Host; $script:upgraded = $LASTEXITCODE }
+$leaks = Capture { $script:upgraded = RunSetup }
 Check "upgraded" { $script:upgraded -eq 0 }
 Check "no DNS left meanwhile" { if ($leaks) { $leaks; $false } else { $true } }
 Check "connected after the upgrade" { WaitState connected 60 }
@@ -294,8 +300,9 @@ Check "web works" { Web }
 
 Write-Host "== removal =="
 KeepLogs
-Check "uninstall" { & $Client uninstall; $LASTEXITCODE -eq 0 }
-Remove-Item -Recurse -Force $Prog -ErrorAction SilentlyContinue
+# The uninstaller hands over to a copy of itself and returns at once; wait for that copy.
+Check "the uninstaller runs" { (Start-Process (Join-Path $Prog "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru).ExitCode -eq 0 }
+Check "the uninstaller finishes" { for ($i = 0; $i -lt 120; $i++) { if (-not (Test-Path $Prog) -and -not (Get-Service HedioumClient -ErrorAction SilentlyContinue)) { return $true }; Start-Sleep 1 }; Get-ChildItem -Recurse $Prog -ErrorAction SilentlyContinue; $false }
 $after = Snapshot
 Check "everything is as before" { $d = Compare-Object $before $after; if ($d) { $d | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }; $false } else { $true } }
 Check "web works" { Web }
