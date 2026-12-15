@@ -4,6 +4,9 @@ name: Publish container image
 # Registry (GHCR). Runs automatically when a v* tag is pushed, and can be
 # triggered by hand (workflow_dispatch) to (re)publish a specific version.
 #
+# Actions are pinned to commit SHAs (the comment names the release). :latest is
+# pushed only from a v* tag, never from a manual run.
+#
 # Auth uses the built-in GITHUB_TOKEN with `packages: write` — no PAT needed.
 # The image build cross-compiles the Go binary in the amd64 build stage, so the
 # arm64/armv7 images need no QEMU emulation (the runtime stage is FROM scratch).
@@ -19,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag to publish (e.g. 0.10.0). Also tagged :latest.'
+        description: 'Version tag to publish (e.g. 0.10.0). :latest moves only on a v* tag push.'
         required: true
         default: '0.10.0'
 
@@ -32,13 +35,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -46,23 +51,23 @@ jobs:
 
       - name: Derive image tags
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/pool-tunnel
           tags: |
             type=semver,pattern={{version}}
             type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and push (amd64, arm64, armv7)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          provenance: false
+          provenance: mode=max
 
       - name: Summary
         run: |
