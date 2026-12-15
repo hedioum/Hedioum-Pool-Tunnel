@@ -18,8 +18,9 @@
 # number. A version below the server's current one is written for the clients only, with
 # a warning, until the release number is chosen.
 #
-# What it leaves alone: internal/client/provision.go installs a released server whose
-# checksums are written there by hand after that release exists (docs/RELEASING.md).
+# Nothing else needs it: the apps install the server of their own release, checked with
+# its signed manifest; the pin in internal/client/provision.go is only a fallback
+# (docs/RELEASING.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

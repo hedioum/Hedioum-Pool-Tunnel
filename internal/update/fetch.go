@@ -149,7 +149,17 @@ func (s Source) manifest(ctx context.Context, folder string) (Manifest, error) {
 		}
 		return Manifest{}, err
 	}
-	trusted, err := s.Key.Verify(body, sig)
+	return s.Key.Manifest(body, sig)
+}
+
+// Manifest checks a manifest and its signature file, however they were fetched: the
+// signature, the manifest's contents, and the version the signer named, which must be
+// the manifest's own. Every failure has the code CodeBadSignature.
+func (k Key) Manifest(body, sig []byte) (Manifest, error) {
+	if k.Pub == nil {
+		return Manifest{}, errors.New("no release key")
+	}
+	trusted, err := k.Verify(body, sig)
 	if err != nil {
 		return Manifest{}, fail(CodeBadSignature, err)
 	}

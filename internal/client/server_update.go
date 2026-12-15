@@ -26,11 +26,11 @@ func installedVersion(line string) string {
 // outdated reports whether the server runs an older program than the one this app
 // installs. An unknown version is not called old.
 func (v survey) outdated() bool {
-	return v.installed != "" && update.Newer(serverVersion, v.installed)
+	return v.installed != "" && update.Newer(targetServerVersion(), v.installed)
 }
 
-// UpdateServer replaces the program of a server that is already set up by the pinned
-// release, and restarts it. The server takes the old program back by itself unless this
+// UpdateServer replaces the program of a server that is already set up by the one of
+// this app's release (or the pinned one, see serverBinaryFor), and restarts it. The server takes the old program back by itself unless this
 // app logs in again, finds the tunnel answering and confirms within 3 minutes.
 func UpdateServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) SetupEvent {
 	l.Domain = "" // the update keeps the server's settings; verify must not expect another
@@ -53,7 +53,7 @@ func UpdateServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Set
 	if _, err := v.existingToken(s.ip); err != nil {
 		return failed(err)
 	}
-	asset, known := serverAssets[v.arch]
+	_, known := serverAssets[v.arch]
 	switch {
 	case !known:
 		return failed(coded(CodeUnsupported, fmt.Errorf("processor %s", v.arch)))
@@ -66,11 +66,18 @@ func UpdateServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Set
 	case !v.outdated():
 		return SetupEvent{Done: true, Installed: v.installed}
 	}
-	part := func(name string) string {
-		return fmt.Sprintf("URL='%s%s'\nSUM='%s'\n%s\n%s\n", serverRelease, asset[0], asset[1], setupScript, name)
-	}
 	hide := func(out string, err error) error { return withOutput(err, out, l.Password, v.key()) }
 	emit(SetupEvent{Step: "download"})
+	bin, err := s.serverBinaryFor(v.arch)
+	if err != nil {
+		return failed(err)
+	}
+	if !update.Newer(bin.version, v.installed) { // this version was never released: the pin is no newer
+		return SetupEvent{Done: true, Installed: v.installed}
+	}
+	part := func(name string) string {
+		return fmt.Sprintf("URL='%s'\nSUM='%s'\n%s\n%s\n", bin.url, bin.sum, setupScript, name)
+	}
 	if out, err := s.run(4*time.Minute, s.sudo, part("download")); err != nil {
 		return failed(hide(out, err))
 	}
@@ -84,10 +91,10 @@ func UpdateServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Set
 	case <-time.After(8 * time.Second):
 	case <-ctx.Done():
 	}
-	ev, err := verify(ctx, l, plan{version: serverVersion})
+	ev, err := verify(ctx, l, plan{version: bin.version})
 	if err != nil {
 		return failed(coded(CodeReverted, fmt.Errorf("%w; the server goes back to its old version by itself within 3 minutes", err)))
 	}
-	ev.Installed = serverVersion
+	ev.Installed = bin.version
 	return ev
 }

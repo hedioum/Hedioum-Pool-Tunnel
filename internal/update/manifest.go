@@ -22,6 +22,11 @@ const (
 	LinuxARM64Tar  = "linux-arm64-tar"
 	MacOSUniversal = "macos-universal"
 	WindowsX64     = "windows-x64"
+
+	// The server program, which the apps install on a user's server over SSH.
+	ServerLinuxAMD64 = "server-linux-amd64"
+	ServerLinuxARM64 = "server-linux-arm64"
+	ServerLinuxARMv7 = "server-linux-armv7"
 )
 
 // Limits on what a manifest may describe and on what is read at all.

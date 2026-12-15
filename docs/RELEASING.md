@@ -24,7 +24,8 @@ One tag makes one GitHub release with the server and every client, at one versio
      `AppVersion` is the tag.
    - `server`: race tests, then `hedioum-tunnel`, `hedioum-tunnel-arm64` and
      `hedioum-tunnel-armv7`. `install.sh` and the servers' self-update use these exact
-     names.
+     names. The manifest lists them too, as `server-linux-amd64`, `-arm64` and `-armv7`,
+     for the apps' server setup.
    - `android`: two APKs with the release signature. A debug signature fails the job.
    - `linux`: deb, rpm and tar.gz for amd64 and arm64, built on Ubuntu 22.04.
    - `macos`: the universal dmg.
@@ -46,13 +47,17 @@ not move `:latest` for it.
 
 ## After the release
 
-- `internal/client/provision.go` pins the server that the apps install on a new server
-  (`serverVersion` and a SHA-256 per architecture). The checksums exist only after the
-  server is built, so the apps of release N install the server of the release before.
-  That works because the server accepts clients one protocol version apart. After
-  publishing, copy the three lines for `hedioum-tunnel`, `-arm64` and `-armv7` from the
-  release's `SHA256SUMS` into `serverAssets`. Set `serverVersion` to the new number and
-  commit, so the next release installs this server.
+- Nothing to change for the server the apps install. An app sets up or updates a server
+  with the server program of its own release. The server downloads the release's
+  `hedioum-manifest.json` and its signature and returns both over SSH; the app never
+  contacts GitHub itself. The app checks the signature with its built-in key, checks that
+  the signed version is its own, and takes the SHA-256 of
+  `server-linux-amd64`, `-arm64` or `-armv7` from the manifest. The server then downloads
+  the program and checks its SHA-256 before it runs it. A manifest that does not verify
+  stops the setup.
+- The pin in `internal/client/provision.go` (v0.11.1 with its checksums) is only the
+  fallback for a build without the release key, or for a version with no release, such
+  as a development build. It never needs an update.
 - To mark a release critical, or to sign it again, run `sign-release.yml` by hand with
   the tag. It replaces the manifest and its signature.
 

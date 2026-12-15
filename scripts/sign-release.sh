@@ -27,6 +27,9 @@ platform() {
 	"hedioum-client-$VERSION-linux-arm64.tar.gz") echo linux-arm64-tar ;;
 	"Hedioum-$VERSION.dmg") echo macos-universal ;;
 	"hedioum-client-$VERSION-windows-x64-setup.exe") echo windows-x64 ;;
+	hedioum-tunnel) echo server-linux-amd64 ;; # installed by the apps over SSH
+	hedioum-tunnel-arm64) echo server-linux-arm64 ;;
+	hedioum-tunnel-armv7) echo server-linux-armv7 ;;
 	esac
 }
 

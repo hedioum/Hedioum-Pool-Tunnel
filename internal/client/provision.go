@@ -30,8 +30,11 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/persona"
 )
 
-// The server release this client installs. Pinned with its checksums, so neither the
-// network nor a later release changes what runs as root on the user's server.
+// The server release a build without the release key installs, and the fallback for a
+// version that was never released (server_release.go). Pinned with its checksums, so
+// neither the network nor a later release changes what runs as root on the user's
+// server. A released app installs the server of its own release instead, checked with
+// that release's signed manifest; this pin needs no change at each release.
 const (
 	serverVersion = "0.11.1"
 	serverRelease = "https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v" + serverVersion + "/"
@@ -389,6 +392,7 @@ type plan struct {
 	webDecoy     bool
 	domain       string
 	version      string // the program must report this version before the change is kept
+	bin          serverBinary
 }
 
 func (v survey) plan() (plan, error) {
@@ -457,8 +461,7 @@ var setupScript string
 
 // script fills the two halves of the server side: fetching the program, and the change
 // that a timer on the server takes back unless confirm runs in time.
-func (p plan) script(arch, ip, part string) string {
-	a := serverAssets[arch]
+func (p plan) script(ip, part string) string {
 	flags := fmt.Sprintf("--public-ip %s --token %s --persona %s --decoy-port %d", ip, p.key, p.persona, p.decoyPort)
 	if p.movesSSH {
 		flags += " --move-ssh"
@@ -469,7 +472,7 @@ func (p plan) script(arch, ip, part string) string {
 	if !p.webDecoy {
 		flags += " --http-decoy-port 0"
 	}
-	return fmt.Sprintf("URL='%s%s'\nSUM='%s'\nFLAGS='%s'\n%s\n%s\n", serverRelease, a[0], a[1], flags, setupScript, part)
+	return fmt.Sprintf("URL='%s'\nSUM='%s'\nFLAGS='%s'\n%s\n%s\n", p.bin.url, p.bin.sum, flags, setupScript, part)
 }
 
 // CheckServer logs in and reports what SetupServer would do. It changes nothing.
@@ -566,11 +569,15 @@ func SetupServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Setu
 	hide := func(out string, err error) error { return withOutput(err, out, p.key, l.Password) }
 
 	emit(SetupEvent{Step: "download"})
-	if out, err := s.run(4*time.Minute, s.sudo, p.script(v.arch, s.ip, "download")); err != nil {
+	if p.bin, err = s.serverBinaryFor(v.arch); err != nil {
+		return failed(err)
+	}
+	p.version = p.bin.version // what the new server must report before it is kept
+	if out, err := s.run(4*time.Minute, s.sudo, p.script(s.ip, "download")); err != nil {
 		return failed(hide(out, err))
 	}
 	emit(SetupEvent{Step: "configure"})
-	out, err := s.run(time.Minute, s.sudo, p.script(v.arch, s.ip, "configure"))
+	out, err := s.run(time.Minute, s.sudo, p.script(s.ip, "configure"))
 	if err == nil {
 		emit(SetupEvent{Step: "verify"})
 		var ev SetupEvent
@@ -580,7 +587,7 @@ func SetupServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Setu
 	}
 	// Undo now over the first connection. Where that one is gone the server's own timer
 	// does the same a little later.
-	undone, undoErr := s.run(30*time.Second, s.sudo, p.script(v.arch, s.ip, "revert"))
+	undone, undoErr := s.run(30*time.Second, s.sudo, p.script(s.ip, "revert"))
 	if undoErr != nil {
 		undone = "the server undoes the change by itself within 3 minutes"
 	}
@@ -638,7 +645,7 @@ func verify(ctx context.Context, l ServerLogin, p plan) (SetupEvent, error) {
 	if _, ok := open["ssh"]; p.movesSSH && !ok {
 		return SetupEvent{}, errors.New("the tunnel could not take over port 22")
 	}
-	if out, err := s.run(20*time.Second, s.sudo, p.script(v.arch, s.ip, "confirm")); err != nil {
+	if out, err := s.run(20*time.Second, s.sudo, p.script(s.ip, "confirm")); err != nil {
 		return SetupEvent{}, fmt.Errorf("%w: %.300s", err, out)
 	}
 	ev := SetupEvent{Done: true, Token: tok}

@@ -34,6 +34,10 @@ clients.
   the user can go back. The installer closes the window; the new service opens it again as
   the tray icon for whoever had it open. Only a copy installed by the installer (in
   `Program Files\Hedioum`, with its uninstall entry) updates itself; x64 only.
+- **Servers set up by the apps:** the manifest also names the server program
+  (`server-linux-amd64`, `-arm64`, `-armv7`). An app installs or updates a server with
+  the program of its own release, checked against this signed manifest (see
+  [RELEASING.md](RELEASING.md)).
 - **Android:** the service downloads and verifies the APK. The user installs it with
   Android's installer. Nothing is installed automatically.
 
