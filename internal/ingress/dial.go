@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
-	"net"
 	"sort"
 	"sync"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 )
 
 // hubYamuxConfig tunes Yamux for high-latency, high-throughput WAN links.
@@ -41,7 +41,7 @@ func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
 // DialEndpoint dials one endpoint: TCP connect, mimic handshake, Yamux client.
 // Shared by the pool dialer and the speedtest CLI.
 func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, error) {
-	conn, err := net.DialTimeout("tcp", ep.Target, 8*time.Second)
+	conn, err := netx.Dialer(8*time.Second).Dial("tcp", ep.Target)
 	if err != nil {
 		return nil, err
 	}

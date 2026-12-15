@@ -3,7 +3,6 @@ package egress
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -471,18 +470,8 @@ func handleTCPStream(stream net.Conn) {
 	}
 	defer remoteConn.Close()
 
-	// 4. Pipe traffic bidirectionally
-	errChan := make(chan error, 2)
-	go func() {
-		_, err := io.Copy(remoteConn, stream)
-		errChan <- err
-	}()
-	go func() {
-		_, err := io.Copy(stream, remoteConn)
-		errChan <- err
-	}()
-
-	<-errChan
+	// 4. Pipe traffic bidirectionally, carrying half-close to the target.
+	netx.Relay(stream, remoteConn)
 }
 
 // errBlockedTarget marks a target rejected for pointing at a non-global address

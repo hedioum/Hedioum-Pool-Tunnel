@@ -2,12 +2,12 @@ package ingress
 
 import (
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tundev"
@@ -98,7 +98,7 @@ func startLocalSocksListener(node config.ForeignNode, hubManager *pool.HubManage
 		bind = "127.0.0.1"
 	}
 	listenAddr := net.JoinHostPort(bind, fmt.Sprintf("%d", node.LocalSocksPort))
-	listener, err := net.Listen("tcp", listenAddr)
+	listener, err := netx.Listen("tcp", listenAddr)
 	if err != nil {
 		slog.Error("failed to bind SOCKS5 listener", "node", node.Alias, "addr", listenAddr, "err", err)
 		return
@@ -110,14 +110,9 @@ func startLocalSocksListener(node config.ForeignNode, hubManager *pool.HubManage
 	}
 	slog.Info("SOCKS5 ingress active", "node", node.Alias, "addr", listenAddr)
 
-	for {
-		clientConn, err := listener.Accept()
-		if err != nil {
-			continue // Silently ignore transient socket accept errors
-		}
-
-		go handleClientTraffic(clientConn, node.Alias, hubManager)
-	}
+	netx.AcceptLoop(listener, "socks "+node.Alias, func(c net.Conn) {
+		go handleClientTraffic(c, node.Alias, hubManager)
+	})
 }
 
 // handleClientTraffic processes the local SOCKS5 handshake, extracts the target metadata,
@@ -166,15 +161,7 @@ func handleTCPConnect(localConn net.Conn, targetDest, nodeAlias string, hubManag
 		return
 	}
 
-	// Full-duplex pipe between the local X-UI connection and the Yamux stream.
-	errChan := make(chan error, 2)
-	go func() {
-		_, err := io.Copy(stream, localConn)
-		errChan <- err
-	}()
-	go func() {
-		_, err := io.Copy(localConn, stream)
-		errChan <- err
-	}()
-	<-errChan
+	// Full-duplex pipe between the local X-UI connection and the Yamux stream,
+	// with half-close carried through the tunnel.
+	netx.Relay(localConn, stream)
 }
