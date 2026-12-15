@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -108,11 +107,9 @@ func (cm *CertManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certific
 		return &cm.selfSigned, nil
 	}
 	if c := cm.current(); c != nil {
-		// Same rule as before: a hello for another name gets the self-signed cert,
-		// one without SNI gets the real one.
-		if hello.ServerName == "" || strings.EqualFold(strings.TrimSuffix(hello.ServerName, "."), cm.domain) {
-			return c, nil
-		}
+		// Every name gets the real certificate, as a web server with one site does
+		// (a second, self-signed certificate for unknown names would mark it).
+		return c, nil
 	}
 	return &cm.selfSigned, nil
 }

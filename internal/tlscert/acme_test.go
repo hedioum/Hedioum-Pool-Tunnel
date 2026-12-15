@@ -176,7 +176,7 @@ func writeAutocertEntry(t *testing.T, dir, key, name string, notAfter time.Time,
 }
 
 // TestCachedCertificateServedAtStart: a valid cached certificate is served from the
-// first handshake on, without any ACME traffic; another SNI gets the self-signed one.
+// first handshake on, without any ACME traffic, for every SNI (one-site server).
 func TestCachedCertificateServedAtStart(t *testing.T) {
 	for _, useRSA := range []bool{false, true} {
 		dir := t.TempDir()
@@ -189,15 +189,11 @@ func TestCachedCertificateServedAtStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, sni := range []string{"example.com", ""} {
+		for _, sni := range []string{"example.com", "", "other.example.org"} {
 			c, _ := cm.GetCertificate(chromeLikeHello(sni))
 			if fp, _ := LeafFingerprint(c); fp == cm.selfFP {
 				t.Fatalf("rsa=%v sni=%q: the cached certificate must be served", useRSA, sni)
 			}
-		}
-		c, _ := cm.GetCertificate(chromeLikeHello("other.example.org"))
-		if fp, _ := LeafFingerprint(c); fp != cm.selfFP {
-			t.Fatalf("rsa=%v: another SNI must get the self-signed certificate", useRSA)
 		}
 		if got := cm.preferRSA(); got != useRSA {
 			t.Fatalf("preferRSA = %v with only the rsa=%v entry cached", got, useRSA)
