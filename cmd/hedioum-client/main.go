@@ -67,6 +67,7 @@ func dispatch(cmd string, args []string) error {
 	code := fs.String("code", "", "code that opens a shared server")
 	plain := fs.Bool("plain", false, "share the token itself, readable by anyone")
 	uid := fs.Int("uid", 0, "user allowed to control the service")
+	owner := fs.String("owner", "", "Windows: the SID of the user allowed to control the service")
 	mode := fs.String("mode", client.ModeSystem, "system or proxy")
 	iran := fs.Bool("bypass-iran", false, "reach Iranian addresses directly")
 	_ = fs.Parse(args)
@@ -100,7 +101,9 @@ func dispatch(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		return client.Install(exe, *uid)
+		return install(exe, *uid, *owner)
+	case "stop-for-upgrade", "take-over":
+		return systemCommand(cmd)
 	case "uninstall":
 		return client.Uninstall()
 	case "repair":
@@ -190,7 +193,7 @@ func logTo(w io.Writer) {
 }
 
 func runHelper() error {
-	if os.Geteuid() != 0 {
+	if !client.Privileged() {
 		return fmt.Errorf("the service must run as root")
 	}
 	log, err := client.OpenLog(client.LogDir)
@@ -221,16 +224,14 @@ func runHelper() error {
 		slog.Error("cannot listen", "err", err)
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	err = h.Run(ctx, ln)
+	err = serveHelper(func(ctx context.Context) error { return h.Run(ctx, ln) })
 	slog.Info("service stopped", "err", err)
 	return err
 }
 
 // runForeground is the fallback that needs neither the app nor the service.
 func runForeground(mode string, bypassIran bool) error {
-	if os.Geteuid() != 0 {
+	if !client.Privileged() {
 		return fmt.Errorf("run this with sudo")
 	}
 	if resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"}); err == nil &&
@@ -262,7 +263,7 @@ func runForeground(mode string, bypassIran bool) error {
 
 // repair works with or without the service, and for both places a journal can be.
 func repair() error {
-	if os.Geteuid() != 0 {
+	if !client.Privileged() {
 		return fmt.Errorf("run this with sudo")
 	}
 	if resp, err := client.Call(client.SocketPath, client.Request{Cmd: "repair"}); err == nil && !resp.OK {

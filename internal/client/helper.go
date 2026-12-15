@@ -158,8 +158,8 @@ func (h *Helper) serve(c net.Conn) {
 	var req Request
 	var resp Response
 	bad := json.NewDecoder(io.LimitReader(c, maxRequest)).Decode(&req)
-	if uid, err := peerUID(c); err != nil || !h.obeys(uid) {
-		slog.Warn("refused a request from another user", "uid", uid, "err", err)
+	if who, err := h.caller(c); err != nil {
+		slog.Warn("refused a request from another user", "user", who, "err", err)
 		resp.Error = "not allowed for this user"
 	} else if bad != nil {
 		resp.Error = "bad request"
@@ -672,7 +672,7 @@ func (h *Helper) fetchIranList(ctx context.Context, socksPort int) error {
 
 // Call sends one request to the helper at socket.
 func Call(socket string, req Request) (Response, error) {
-	c, err := net.DialTimeout("unix", socket, 3*time.Second)
+	c, err := dialService(socket)
 	if err != nil {
 		return Response{}, err
 	}
@@ -689,20 +689,7 @@ func Call(socket string, req Request) (Response, error) {
 }
 
 // Listen opens the helper's socket. Any user may connect; serve checks who they are.
-func Listen(socket string) (net.Listener, error) {
-	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	ln, err := net.Listen("unix", socket)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(socket, 0o666); err != nil {
-		ln.Close()
-		return nil, err
-	}
-	return ln, nil
-}
+func Listen(socket string) (net.Listener, error) { return listenService(socket) }
 
 // secrets lists what must not appear in a shared report.
 func (h *Helper) secrets() []string {

@@ -47,6 +47,7 @@ type Store struct {
 	path     string
 	aead     cipher.AEAD // seals the file; nil keeps it plain
 	OwnerUID int         `json:"owner_uid"`
+	OwnerSID string      `json:"owner_sid,omitempty"` // on Windows
 	Active   string      `json:"active"`
 	Servers  []Server    `json:"servers"`
 	Settings Settings    `json:"settings"`
