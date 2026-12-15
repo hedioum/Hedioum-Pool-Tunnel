@@ -14,6 +14,11 @@ TOOLS=$(ls -d "$SDK"/cmdline-tools/*/bin | sort -V | tail -1)
 IMAGE="system-images;android-$API;google_apis;x86_64"
 PKG=com.hedioum.app DIR=/sdcard/Android/data/com.hedioum.app/files/shots
 LOG=/tmp/emulator.log
+# One directory for the AVD, named to avdmanager and the emulator alike: the runner's
+# HOME, ANDROID_USER_HOME and ANDROID_AVD_HOME need not agree.
+STATE=${RUNNER_TEMP:-/tmp}/hedioum-avd
+rm -rf "$STATE"; mkdir -p "$STATE/avd"
+export ANDROID_USER_HOME=$STATE ANDROID_EMULATOR_HOME=$STATE ANDROID_AVD_HOME=$STATE/avd
 export PATH=$SDK/platform-tools:$SDK/emulator:$PATH
 T0=$(date +%s)
 say() { echo "[$(($(date +%s) - T0))s] $*"; }
@@ -23,8 +28,19 @@ sh_() { timeout 20 adb shell "$@" 2>/dev/null | tr -d '\r'; } # adb shell that c
 [ -w /dev/kvm ] || fail "/dev/kvm is missing or not writable: the emulator would run without acceleration"
 say "installing the emulator and $IMAGE"
 # Answers through a process substitution: under pipefail, "yes | …" fails when yes is cut off.
-"$TOOLS/sdkmanager" --install emulator platform-tools "$IMAGE" < <(yes) >/tmp/sdkmanager.log 2>&1 || { tail -c 2000 /tmp/sdkmanager.log; fail "sdkmanager"; }
-"$TOOLS/avdmanager" create avd -n shots -k "$IMAGE" -d pixel_6 --force < <(echo no) >/dev/null || fail "avdmanager"
+"$TOOLS/sdkmanager" --install emulator platform-tools "$IMAGE" < <(yes 2>/dev/null) >/tmp/sdkmanager.log 2>&1 || { tail -c 2000 /tmp/sdkmanager.log; fail "sdkmanager"; }
+"$TOOLS/avdmanager" create avd -n shots -k "$IMAGE" -d pixel_6 -p "$ANDROID_AVD_HOME/shots.avd" --force \
+	< <(echo no) >/tmp/avdmanager.log 2>&1 || { cat /tmp/avdmanager.log; fail "avdmanager create"; }
+if [ ! -f "$ANDROID_AVD_HOME/shots.ini" ]; then
+	# An avdmanager that ignores ANDROID_AVD_HOME writes the .ini under HOME; it points
+	# at the -p folder, so a copy is enough.
+	other=$(find "$HOME" -maxdepth 4 -path '*avd/shots.ini' 2>/dev/null | head -1)
+	say "avdmanager wrote ${other:-no shots.ini}; copying it to $ANDROID_AVD_HOME"
+	[ -n "$other" ] && cp "$other" "$ANDROID_AVD_HOME/" || { cat /tmp/avdmanager.log; fail "no shots.ini"; }
+fi
+grep -q "^path=$ANDROID_AVD_HOME/shots.avd" "$ANDROID_AVD_HOME/shots.ini" || { cat "$ANDROID_AVD_HOME/shots.ini"; fail "shots.ini points elsewhere"; }
+say "AVDs: $(emulator -list-avds 2>/dev/null | tr '\n' ' ')"
+emulator -list-avds 2>/dev/null | grep -qx shots || fail "the emulator does not see the AVD in $ANDROID_AVD_HOME"
 emulator -accel-check | tail -2
 
 say "starting the emulator"
