@@ -78,6 +78,9 @@ Usage:
   hedioum-tunnel setup-foreign [flags]   Write the foreign (egress) config
       --listen-port N (default 22)  --decoy-port N (default 2022)
       --egress-mode ipv4|ipv6|dual  --egress-bind-ip IP  --move-ssh  --token HEX
+      --egress-upstream 127.0.0.1:PORT  hand outgoing TCP/UDP to a SOCKS5 proxy on this
+          host (fails closed; '' = direct) [--egress-upstream-names] [--allow-remote-upstream]
+          (also on edit-foreign; see docs/EGRESS_UPSTREAM.md)
 
   hedioum-tunnel edit-foreign [flags]    Edit the foreign config in place (only the
       flags you pass change; token kept unless --token/--rotate-token)

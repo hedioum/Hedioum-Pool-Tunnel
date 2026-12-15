@@ -180,3 +180,53 @@ func TestSaveLoadAtomicWithBackup(t *testing.T) {
 		t.Fatalf(".bak lost the last good config: %s", bak)
 	}
 }
+
+func TestNormalizeEgressUpstream(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                           "",
+		"127.0.0.1:10808":            "127.0.0.1:10808",
+		" socks5://127.0.0.1:10808 ": "127.0.0.1:10808",
+		"[::1]:1080":                 "[::1]:1080",
+		"127.0.0.2:01080":            "127.0.0.2:1080",
+	} {
+		if got, err := NormalizeEgressUpstream(in, false); err != nil || got != want {
+			t.Errorf("%q -> %q, %v (want %q)", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"10808", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:99999", ":1080", "http://x:1",
+		"localhost:1080", "proxy.example.com:1080", "0.0.0.0:1080", "203.0.113.5:1080", "[2001:db8::1]:1080"} {
+		if _, err := NormalizeEgressUpstream(bad, false); err == nil {
+			t.Errorf("%q must be rejected", bad)
+		}
+	}
+	// A remote proxy only with the explicit opt-in, and still as an IP literal.
+	if got, err := NormalizeEgressUpstream("203.0.113.5:1080", true); err != nil || got != "203.0.113.5:1080" {
+		t.Errorf("remote with opt-in: %q %v", got, err)
+	}
+	if _, err := NormalizeEgressUpstream("proxy.example.com:1080", true); err == nil {
+		t.Error("a name must be rejected even with the remote opt-in")
+	}
+}
+
+// SaveConfig refuses what the daemon would refuse at start.
+func TestValidateEgressUpstream(t *testing.T) {
+	base := func() *AppConfig {
+		return &AppConfig{Role: "foreign", Mimics: []MimicListener{{Type: "ssh", Port: 22}}}
+	}
+	for _, c := range []struct {
+		mod func(*AppConfig)
+		ok  bool
+	}{
+		{func(c *AppConfig) { c.EgressUpstream = "127.0.0.1:10808" }, true},
+		{func(c *AppConfig) { c.EgressUpstream = "203.0.113.5:1080" }, false},
+		{func(c *AppConfig) { c.EgressUpstream, c.EgressUpstreamRemote = "203.0.113.5:1080", true }, true},
+		{func(c *AppConfig) { c.EgressUpstream = "socks5://127.0.0.1:10808" }, false}, // not normalized
+		{func(c *AppConfig) { c.EgressUpstreamNames = true }, false},
+	} {
+		cfg := base()
+		c.mod(cfg)
+		if err := cfg.Validate(); (err == nil) != c.ok {
+			t.Errorf("%+v: %v, want ok=%v", cfg, err, c.ok)
+		}
+	}
+}

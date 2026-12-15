@@ -120,6 +120,12 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	if cfg.EgressBindIP != "" {
 		egressBindIP = net.ParseIP(cfg.EgressBindIP)
 	}
+	if err := configureUpstream(cfg); err != nil {
+		return err
+	}
+	if egressUpstream != "" {
+		slog.Info("egress hands traffic to a SOCKS5 upstream (egress_bind_ip no longer applies)", "upstream", egressUpstream, "names", egressUpstreamNames)
+	}
 	slog.Info("egress starting", "egress_mode", egressMode, "mimics", len(cfg.Mimics), "decoy_style", cfg.DecoyStyle, "domain", cfg.Domain)
 
 	// One certificate manager for the whole daemon: a real Let's Encrypt cert (ACME)
@@ -591,12 +597,23 @@ var errBlockedTarget = errors.New("blocked non-global target")
 // TOCTOU, and it fails closed on resolution errors. Returns the IP and whether it
 // is IPv4.
 func vetted(host string) (net.IP, bool, error) {
-	// IP literal.
+	ips, err := vetHost(host)
+	if err != nil {
+		return nil, false, err
+	}
+	return pickFamily(ips, host)
+}
+
+// vetHost applies the SSRF policy to a destination: an IP literal must be a public
+// address, and a hostname is resolved once and rejected if ANY answer is non-global
+// (defends against split-horizon answers mixing public + internal). It returns the
+// vetted addresses. It fails closed on resolution errors.
+func vetHost(host string) ([]net.IP, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		if !isDialableIP(ip) {
-			return nil, false, fmt.Errorf("%w %s", errBlockedTarget, host)
+			return nil, fmt.Errorf("%w %s", errBlockedTarget, host)
 		}
-		return pickFamily([]net.IP{ip}, host)
+		return []net.IP{ip}, nil
 	}
 
 	// Hostname: resolve once; reject the whole target if ANY resolved address is
@@ -605,14 +622,14 @@ func vetted(host string) (net.IP, bool, error) {
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil {
-		return nil, false, fmt.Errorf("resolve %s: %w", host, err)
+		return nil, fmt.Errorf("resolve %s: %w", host, err)
 	}
 	for _, ip := range ips {
 		if !isDialableIP(ip) {
-			return nil, false, fmt.Errorf("%w %s (%s)", errBlockedTarget, host, ip)
+			return nil, fmt.Errorf("%w %s (%s)", errBlockedTarget, host, ip)
 		}
 	}
-	return pickFamily(ips, host)
+	return ips, nil
 }
 
 // pickFamily selects a vetted IP honoring the egress family mode. In "dual" and
@@ -658,15 +675,33 @@ func bindAddrTCP(isV4 bool) *net.TCPAddr {
 	return nil
 }
 
-// safeDialTarget vets the TCP target and dials the exact vetted IP.
+// vetTCPHost resolves and vets a TCP target host; a seam for tests that need a
+// name without DNS.
+var vetTCPHost = vetted
+
+// safeDialTarget vets the TCP target and dials the exact vetted IP, directly or
+// through the upstream proxy.
 func safeDialTarget(target string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, fmt.Errorf("invalid target %q: %w", target, err)
 	}
-	ip, isV4, err := vetted(host)
+	if _, err := parsePort(port); err != nil {
+		return nil, fmt.Errorf("target %q: %w", target, err)
+	}
+	ip, isV4, err := vetTCPHost(host)
 	if err != nil {
 		return nil, err
+	}
+	if egressUpstream != "" {
+		// The proxy gets the vetted address, so it cannot be steered to an internal
+		// one by a second resolution. Names only on explicit opt-in (then the proxy
+		// must block private ranges itself).
+		dst := ip.String()
+		if egressUpstreamNames && net.ParseIP(host) == nil {
+			dst = host
+		}
+		return socksDialTCP(egressUpstream, dst, port)
 	}
 	network := "tcp6"
 	if isV4 {
