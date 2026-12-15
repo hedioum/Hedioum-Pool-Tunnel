@@ -149,8 +149,17 @@ func handleOpenFirewall() {
 		color.Yellow("[-] open-firewall: no configuration yet (%v); nothing to do.", err)
 		return
 	}
+	if cfg.Role == "iran" {
+		prepareGatewayForwarding(cfg)
+		return
+	}
 	if cfg.Role != "foreign" {
 		return
+	}
+	// The sandboxed daemon can write only /etc/hedioum/tls (its certificate
+	// cache); create it here, where /etc/hedioum is still writable.
+	if err := os.MkdirAll(tlsCacheDir, 0700); err != nil {
+		color.Yellow("[-] Could not create %s: %v", tlsCacheDir, err)
 	}
 
 	for _, port := range firewallPorts(cfg) {
@@ -163,6 +172,23 @@ func handleOpenFirewall() {
 			color.Cyan("[i] No active host firewall detected; tcp/%d needs no rule.", port)
 		default:
 			color.Green("[✓] Ensured tcp/%d is open via %s.", port, backend)
+		}
+	}
+}
+
+// tlsCacheDir is the foreign's certificate cache (the egress' tlsCertDir).
+const tlsCacheDir = "/etc/hedioum/tls"
+
+// prepareGatewayForwarding turns IPv4 forwarding on for a hub with a gateway
+// node. The daemon cannot do it under ProtectKernelTunables; this runs in the
+// privileged pre-start step.
+func prepareGatewayForwarding(cfg *config.AppConfig) {
+	for _, n := range cfg.ForeignNodes {
+		if n.GatewayEnabled {
+			if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0644); err != nil {
+				color.Yellow("[-] Could not enable IPv4 forwarding for gateway mode: %v", err)
+			}
+			return
 		}
 	}
 }

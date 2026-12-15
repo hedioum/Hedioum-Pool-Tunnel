@@ -34,3 +34,26 @@ func TestRenderUnitCapabilities(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderUnitHardening (O4/O6): restart policy and sandbox directives.
+func TestRenderUnitHardening(t *testing.T) {
+	for _, tun := range []bool{false, true} {
+		u := renderUnit(tun)
+		for _, want := range []string{
+			"Restart=on-failure\n", "StartLimitBurst=10\n", "UMask=0077\n",
+			"ReadWritePaths=-/etc/hedioum/tls\n", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\n",
+			"SystemCallFilter=@system-service\n", "MemoryDenyWriteExecute=true\n", "RestrictNamespaces=true\n",
+			"ProtectKernelLogs=true\n", "ExecStartPre=+/usr/local/bin/hedioum-tunnel --open-firewall\n",
+		} {
+			if !strings.Contains(u, want) {
+				t.Errorf("tun=%v: unit lacks %q", tun, want)
+			}
+		}
+		if strings.Contains(u, "Restart=always") || strings.Contains(u, "ReadWritePaths=/etc/hedioum\n") {
+			t.Errorf("tun=%v: old restart policy or writable config dir left", tun)
+		}
+		if tun != strings.Contains(u, "DeviceAllow=/dev/net/tun rw\n") || tun == strings.Contains(u, "PrivateDevices=true\n") {
+			t.Errorf("tun=%v: device policy wrong:\n%s", tun, u)
+		}
+	}
+}

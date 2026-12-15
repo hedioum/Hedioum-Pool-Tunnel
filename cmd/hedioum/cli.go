@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/fatih/color"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 )
 
 // runSubcommand dispatches a non-flag first argument to a management command.
@@ -35,6 +36,14 @@ func runSubcommand(name string, args []string) {
 		cmdPairingToken(args)
 	case "install":
 		cmdInstall(args)
+	case "reconcile-unit":
+		// Internal: run by `update` with the new binary so its systemd unit
+		// (sandbox, restart policy) replaces the old one.
+		cfg, err := config.LoadConfig()
+		if err != nil {
+			fail("%v", err)
+		}
+		reconcileUnit(cfg.Role)
 	case "uninstall":
 		cmdUninstall(args)
 	case "update":
