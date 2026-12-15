@@ -87,6 +87,12 @@ func (f *ReplayFilter) evict(now time.Time) {
 	if len(f.seen) < f.maxSize {
 		return
 	}
+	f.dropOldestQuarter()
+}
+
+// dropOldestQuarter drops the quarter of the entries that expire first (at
+// least one). Caller holds mu (or owns f).
+func (f *ReplayFilter) dropOldestQuarter() {
 	exps := make([]int64, 0, len(f.seen))
 	for _, exp := range f.seen {
 		exps = append(exps, exp)

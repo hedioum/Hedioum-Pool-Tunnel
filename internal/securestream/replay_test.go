@@ -104,3 +104,60 @@ func TestReplayTTLCoversAMonth(t *testing.T) {
 		t.Fatalf("replay TTL %v is shorter than 30 days", replayTTL)
 	}
 }
+
+// writeJournal writes records (salt i, expiry exps[i]) in this order.
+func writeJournal(t *testing.T, path string, exps []int64) {
+	t.Helper()
+	var data []byte
+	rec := make([]byte, journalRecord)
+	for i, exp := range exps {
+		k := saltKey([]byte{byte(i)})
+		copy(rec, k[:])
+		binary.BigEndian.PutUint64(rec[16:], uint64(exp))
+		data = append(data, rec...)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReplayJournalOverfullKeepsNewest (R3-1): a journal with more live records
+// than the bound keeps the newest after a reopen, not the first ones in file.
+func TestReplayJournalOverfullKeepsNewest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replay")
+	base := time.Now().Add(time.Hour).Unix()
+	var exps []int64
+	for i := 0; i < 12; i++ {
+		exps = append(exps, base+int64(i)*60) // written oldest first
+	}
+	writeJournal(t, path, exps)
+	f, err := OpenReplayFilter(path, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for i := 4; i < 12; i++ {
+		if f.Accept([]byte{byte(i)}) {
+			t.Fatalf("recent salt %d forgotten after a reopen", i)
+		}
+	}
+}
+
+// TestReplayJournalCapsExpiry (R3-5): a junk record with a far-future expiry
+// still expires within the TTL.
+func TestReplayJournalCapsExpiry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replay")
+	writeJournal(t, path, []int64{time.Now().Add(10 * 365 * 24 * time.Hour).Unix()})
+	f, err := OpenReplayFilter(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, exp := range f.seen {
+		if exp > time.Now().Add(replayTTL+time.Minute).Unix() {
+			t.Fatalf("loaded expiry %v is beyond the TTL", time.Unix(exp, 0))
+		}
+	}
+}

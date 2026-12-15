@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -49,15 +50,40 @@ func (f *ReplayFilter) load(path string, now time.Time) error {
 	defer file.Close()
 	r := bufio.NewReader(file)
 	rec := make([]byte, journalRecord)
+	latest := now.Add(replayTTL).Unix()
 	for {
 		if _, err := io.ReadFull(r, rec); err != nil {
-			return nil // EOF, or a torn last record from a crash: ignore it
+			break // EOF, or a torn last record from a crash: ignore it
 		}
 		exp := int64(binary.BigEndian.Uint64(rec[16:]))
-		if exp > now.Unix() && len(f.seen) < f.maxSize {
+		if exp > latest {
+			// No record is written further ahead than the TTL; a misaligned
+			// (junk) record must still expire.
+			exp = latest
+		}
+		if exp > now.Unix() {
 			f.seen[replayKey(rec[:16])] = exp
 		}
 	}
+	// Load everything first, then keep the newest: the file is in write order,
+	// so stopping at the bound would keep the oldest and forget recent logins.
+	if len(f.seen) > f.maxSize {
+		exps := make([]int64, 0, len(f.seen))
+		for _, exp := range f.seen {
+			exps = append(exps, exp)
+		}
+		slices.Sort(exps)
+		keepFrom := exps[len(exps)-f.maxSize]
+		for k, exp := range f.seen {
+			if exp < keepFrom {
+				delete(f.seen, k)
+			}
+		}
+		for len(f.seen) > f.maxSize { // ties at keepFrom
+			f.dropOldestQuarter()
+		}
+	}
+	return nil
 }
 
 // compact rewrites the journal with the live entries only (atomic rename).
