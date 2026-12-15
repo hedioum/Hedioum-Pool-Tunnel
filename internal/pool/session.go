@@ -50,10 +50,17 @@ type YamuxSession struct {
 	mu           sync.RWMutex
 
 	// Adaptive mode (see adaptive.go).
-	loadKbps  atomic.Int64
-	askedAt   atomic.Int64
-	lastHeard atomic.Int64
-	probing   atomic.Bool
+	quietSeen  uint64    // cumulativeBytes at the last health check; guarded by the pool's mu
+	quietSince time.Time // when bytes last moved, as the health checks saw it; likewise
+	loadKbps   atomic.Int64
+	askedAt    atomic.Int64
+	lastHeard  atomic.Int64
+	probing    atomic.Bool
+
+	// Stall watch (see stall.go): a number for the logs, and the log of a pool that
+	// watches its streams.
+	id      uint32
+	watched *stallLog
 }
 
 // NewYamuxSession initializes a monitored physical connection with a randomized
@@ -71,7 +78,9 @@ func NewYamuxSession(ys *yamux.Session, baseLimit, jitter int, mimicType string,
 		baseLimitMbps: baseLimit,
 		jitterMbps:    jitter,
 		lastActivity:  time.Now(),
+		id:            pipeNumbers.Add(1),
 	}
+	s.quietSince = s.bornAt
 	s.lastHeard.Store(time.Now().UnixNano())
 	s.UpdateChaosLimit() // Initialize the first fluctuating cap and token bucket
 	return s
@@ -96,6 +105,8 @@ type monitoredStream struct {
 	parent *YamuxSession
 	ctx    context.Context    // canceled when this stream closes
 	cancel context.CancelFunc // releases any in-flight rate-limit Wait
+
+	stallState // only used when the pool watches its streams (see stall.go)
 }
 
 // Close cancels the stream context so a goroutine blocked in the rate limiter's
@@ -106,9 +117,18 @@ func (m *monitoredStream) Close() error {
 }
 
 func (m *monitoredStream) Read(b []byte) (int, error) {
+	var began int64
+	if m.parent.watched != nil {
+		began = time.Now().UnixNano()
+	}
 	n, err := m.Conn.Read(b)
+	if n > 0 || farEnded(err) {
+		if began != 0 {
+			m.answered(began, n, len(b))
+		}
+		m.parent.heard() // a close from the far side came over the pipe too
+	}
 	if n > 0 {
-		m.parent.heard()
 		m.parent.bytesTransferred.Add(uint64(n))
 		m.parent.cumulativeBytes.Add(uint64(n))
 
@@ -139,6 +159,9 @@ func (m *monitoredStream) Write(b []byte) (int, error) {
 	}
 
 	m.parent.asked()
+	if m.parent.watched != nil && len(b) > 0 {
+		m.asked()
+	}
 	n, err := m.Conn.Write(b)
 	if n > 0 {
 		m.parent.bytesTransferred.Add(uint64(n))

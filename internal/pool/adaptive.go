@@ -118,6 +118,9 @@ func (np *NodePool) probePipe(s *YamuxSession) {
 		select {
 		case err := <-answer:
 			if err == nil {
+				if took := time.Since(started); took >= stallAfter {
+					np.watch.write("pipe answered a check late", s, started.UnixNano(), int64(took))
+				}
 				s.heard()
 				return
 			}
@@ -134,7 +137,8 @@ func (np *NodePool) probePipe(s *YamuxSession) {
 	if s.IsClosed() || time.Unix(0, s.lastHeard.Load()).After(started) {
 		return
 	}
-	slog.Info("closing a pipe that stopped answering", "node", np.Alias, "pool", np.label, "mimic", s.mimicType)
+	slog.Info("closing a pipe that stopped answering", "node", np.Alias, "pool", np.label, "pipe", s.id, "mimic", s.mimicType,
+		"streams", s.ActiveStreams())
 	s.Close()
 	np.lost()
 }
@@ -180,6 +184,17 @@ func (ys *YamuxSession) silentFor(now time.Time) time.Duration {
 		return 0
 	}
 	return now.Sub(time.Unix(0, at))
+}
+
+// quietFor is how long no byte has moved on the pipe, in steps of the health check that
+// calls it (holding the pool's mu). On a phone an idle pipe is one whose streams have
+// all been silent for minutes: a video that plays from its buffer, or a page that waits
+// for the next click, is not idle, and closing its pipe breaks the app's connection.
+func (ys *YamuxSession) quietFor(now time.Time) time.Duration {
+	if b := ys.CumulativeBytes(); b != ys.quietSeen || ys.quietSince.IsZero() {
+		ys.quietSeen, ys.quietSince = b, now
+	}
+	return now.Sub(ys.quietSince)
 }
 
 func (ys *YamuxSession) setLoad(mbps float64) { ys.loadKbps.Store(int64(mbps * 1000)) }
