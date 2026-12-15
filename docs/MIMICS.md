@@ -53,8 +53,12 @@ Presents a real `SSH-2.0-...` banner mirrored **byte-for-byte** from the host's
 own `sshd` (SSH binds the banner into its key-exchange hash, so this must match
 exactly). Relocate the real `sshd` to a decoy port first (`--move-ssh` moves it
 to `--decoy-port`, default 2022); unauthorized probes are proxied there and
-complete a genuine SSH handshake. A peer that sends only its banner is handed to
-`sshd` after a few round trips, so it gets sshd's key exchange right away.
+complete a genuine SSH handshake. The hub sends its banner and its
+authentication in one flight, so a peer that sends only its banner (or an SSH
+key exchange) is handed to `sshd` at once and gets sshd's own timing. On
+OpenSSH 9.8 and later the foreign exempts loopback from sshd's
+`PerSourcePenalties` (a drop-in in `sshd_config.d`), because every forwarded
+stranger reaches sshd from 127.0.0.1.
 With `--move-ssh` the same `sshd` (same host key) also answers directly on the
 decoy port; restrict that port in your firewall if you have another way in.
 
@@ -79,6 +83,31 @@ with the `ClientHello` of the client a real user of that port runs: Chrome on we
 ports and panels, a Firefox/NSS (Thunderbird) hello without ALPN on mail ports,
 and Go's own hello on database ports. The server certificate is pinned **TOFU**
 (trust-on-first-use, warn-only — the token auth is the real gate).
+
+### Hubs of v0.11 and older (`legacy_hubs`)
+A current hub is recognized from its first bytes: on SSH its authentication
+arrives with its banner, on TLS its ClientHello carries a mark (the session ID is
+an HMAC of the ClientHello random under the token; to anyone else it is 32
+random bytes). The foreign then answers a stranger with the real service's
+timing: sshd's key exchange and the Postfix/Dovecot greeting at once.
+
+Hubs of v0.11 and older send their authentication a round trip later and do
+not mark their hello, so for them the foreign waits a little before it treats a
+silent peer as a stranger: max(4 RTT, 2 RTO) + 300 ms, between 3 and 8 s. This
+grace is controlled by `legacy_hubs` in the foreign's config
+(`edit-foreign --legacy-hubs`):
+
+- `auto` (default): kept until 7 days after the last old hub authenticated
+  (remembered in `/var/lib/hedioum/legacy-hub`; the first start of this
+  version counts). If an old hub dials after that, its first dial goes to the
+  decoy, the foreign notices the valid token on the way and logs a warning, and
+  the grace is back for 7 days, so its next dial works.
+- `on`: always wait (mixed fleets that update slowly).
+- `off`: never wait (every hub is current); old hubs then fail on ssh, smtps
+  and imaps.
+
+While the grace is on, a banner-only SSH probe gets sshd's key exchange and a
+silent client on smtps/imaps gets the greeting after the grace, not at once.
 
 ### SMTP / IMAP mimics (STARTTLS)
 These emit a plaintext mail-protocol prologue (a Postfix `220 <host> ESMTP
