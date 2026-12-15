@@ -174,10 +174,15 @@ func TestProberWebDecoyIsApache(t *testing.T) {
 	if !bytes.HasPrefix(got, []byte("HTTP/1.1 200 OK\r\n")) || !bytes.HasSuffix(got, []byte("\r\n\r\n")) {
 		t.Fatalf("HEAD must have no body: %q", got)
 	}
-	// Keep-alive: two requests on one connection, Apache's Keep-Alive header.
+	// Keep-alive: two requests on one connection. Apache announces Keep-Alive
+	// only to a client that asked for it.
 	got = tlsProbe(t, addr, []byte("GET /a HTTP/1.1\r\nHost: h\r\n\r\nGET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"), 3*time.Second)
-	if bytes.Count(got, []byte("HTTP/1.1 ")) != 2 || !bytes.Contains(got, []byte("Keep-Alive: timeout=5, max=100\r\nConnection: Keep-Alive")) {
+	if bytes.Count(got, []byte("HTTP/1.1 ")) != 2 || bytes.Contains(got, []byte("Keep-Alive")) {
 		t.Fatalf("keep-alive not served like Apache: %q", got)
+	}
+	got = tlsProbe(t, addr, []byte("GET /a HTTP/1.1\r\nHost: h\r\nConnection: keep-alive\r\n\r\nGET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"), 3*time.Second)
+	if bytes.Count(got, []byte("HTTP/1.1 ")) != 2 || !bytes.Contains(got, []byte("Keep-Alive: timeout=5, max=100\r\nConnection: Keep-Alive")) {
+		t.Fatalf("asked keep-alive not announced like Apache: %q", got)
 	}
 }
 

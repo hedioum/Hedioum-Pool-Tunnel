@@ -174,7 +174,7 @@ func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConf
 
 // decoyProfile is the per-install identity of the web and mail decoys.
 func decoyProfile(cfg *config.AppConfig) mimic.DecoyProfile {
-	return mimic.NewDecoyProfile(cfg.AuthToken).WithHost(personaHost(cfg))
+	return mimic.NewDecoyProfile(cfg.AuthToken).WithHost(cfg.Domain)
 }
 
 // personaHost is the server name the decoys announce (Apache's ServerName,

@@ -101,6 +101,14 @@ func (r *ReplayConn) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
+// CloseWrite half-closes the underlying connection when it can.
+func (r *ReplayConn) CloseWrite() error {
+	if cw, ok := r.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.New("mimic: connection cannot half-close")
+}
+
 // buildReplayConn combines the recorded buffer and the original socket into a
 // seamless stream, so the decoy receives the exact bytes the scanner sent.
 func buildReplayConn(conn net.Conn, rec *RecorderConn) net.Conn {
