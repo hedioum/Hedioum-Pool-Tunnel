@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
@@ -104,15 +105,69 @@ func startLocalSocksListener(node config.ForeignNode, hubManager *pool.HubManage
 		return
 	}
 
-	if bind != "127.0.0.1" && bind != "localhost" && bind != "::1" {
-		slog.Warn("SOCKS5 bound to a non-loopback address — ensure this network is trusted (open proxy risk)",
+	public := bind != "127.0.0.1" && bind != "localhost" && bind != "::1"
+	if public {
+		slog.Warn("SOCKS5 bound to a non-loopback address: only clients from private, loopback and link-local ranges are served",
 			"node", node.Alias, "addr", listenAddr)
 	}
 	slog.Info("SOCKS5 ingress active", "node", node.Alias, "addr", listenAddr)
 
+	limiter := netx.NewLimiter(maxSocksConns, 0)
+	var warned sync.Once
 	netx.AcceptLoop(listener, "socks "+node.Alias, func(c net.Conn) {
-		go handleClientTraffic(c, node.Alias, hubManager)
+		if public && !isLocalClient(c.RemoteAddr()) {
+			// An open SOCKS port on a public address would be an open proxy.
+			warned.Do(func() {
+				slog.Warn("refused a SOCKS5 client from a public address", "node", node.Alias, "client", c.RemoteAddr().String())
+			})
+			c.Close()
+			return
+		}
+		release, ok := limiter.Acquire("")
+		if !ok {
+			c.Close()
+			return
+		}
+		go func() {
+			defer release()
+			handleClientTraffic(c, node.Alias, hubManager)
+		}()
 	})
+}
+
+// maxSocksConns caps concurrent SOCKS connections per node: each one holds a
+// tunnel stream that can buffer up to its receive window.
+const maxSocksConns = 8192
+
+// localNets are the source ranges served on a non-loopback SOCKS bind: a LAN,
+// a container bridge, a router's veth, or the host itself.
+var localNets = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+		"127.0.0.0/8", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"} {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}()
+
+// isLocalClient reports whether a SOCKS client address is in localNets.
+func isLocalClient(a net.Addr) bool {
+	ta, ok := a.(*net.TCPAddr)
+	if !ok {
+		return true
+	}
+	ip := ta.IP
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	for _, n := range localNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // handleClientTraffic processes the local SOCKS5 handshake, extracts the target metadata,

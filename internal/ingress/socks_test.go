@@ -175,3 +175,16 @@ func TestUDPAssociateBindsControlAddress(t *testing.T) {
 		t.Fatal("non-TCP control conn must not restrict")
 	}
 }
+
+// TestIsLocalClient (S5): a non-loopback SOCKS bind serves only local ranges.
+func TestIsLocalClient(t *testing.T) {
+	for ip, want := range map[string]bool{
+		"127.0.0.1": true, "10.1.2.3": true, "172.17.0.2": true, "192.168.88.1": true, "100.64.1.1": true,
+		"169.254.1.1": true, "::1": true, "fd00::5": true, "fe80::1": true, "::ffff:192.168.1.5": true,
+		"8.8.8.8": false, "5.160.1.1": false, "2606:4700::1111": false,
+	} {
+		if got := isLocalClient(&net.TCPAddr{IP: net.ParseIP(ip)}); got != want {
+			t.Errorf("%s: %v, want %v", ip, got, want)
+		}
+	}
+}

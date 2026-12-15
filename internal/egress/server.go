@@ -421,6 +421,9 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, 
 
 // handleYamuxSession accepts individual user streams multiplexed over the single physical link.
 func handleYamuxSession(session *yamux.Session) {
+	// Bound the streams one session may hold open: each can buffer up to the
+	// receive window, so an unbounded count is unbounded memory.
+	slots := make(chan struct{}, maxStreamsPerSession)
 	for {
 		stream, err := session.AcceptStream()
 		if err != nil {
@@ -428,23 +431,49 @@ func handleYamuxSession(session *yamux.Session) {
 			session.Close()
 			return
 		}
-
-		go handleLogicalStream(stream)
+		select {
+		case slots <- struct{}{}:
+		default:
+			slog.Debug("stream cap reached on a session; refusing a stream", "cap", maxStreamsPerSession)
+			stream.Close()
+			continue
+		}
+		go func() {
+			defer func() { <-slots }()
+			handleLogicalStream(stream)
+		}()
 	}
 }
+
+// maxStreamsPerSession caps concurrent logical streams on one pipe. The hub
+// spreads streams over its pool of pipes, so this is far above normal use.
+const maxStreamsPerSession = 2048
+
+// streamHeaderTimeout bounds reading a new stream's type and target.
+const streamHeaderTimeout = 30 * time.Second
 
 // handleLogicalStream dispatches a logical stream on its leading type byte:
 // TCP CONNECT is piped to the internet; UDP ASSOCIATE is relayed as datagrams.
 func handleLogicalStream(stream net.Conn) {
 	defer stream.Close()
 
+	_ = stream.SetReadDeadline(time.Now().Add(streamHeaderTimeout))
 	streamType, err := tunproto.ReadStreamType(stream)
 	if err != nil {
 		return
 	}
+	if streamType == tunproto.StreamTCP {
+		// The target follows the type byte; the deadline still covers it.
+		targetAddr, err := tunproto.ReadTCPTarget(stream)
+		if err != nil {
+			return
+		}
+		_ = stream.SetReadDeadline(time.Time{})
+		handleTCPStream(stream, targetAddr)
+		return
+	}
+	_ = stream.SetReadDeadline(time.Time{})
 	switch streamType {
-	case tunproto.StreamTCP:
-		handleTCPStream(stream)
 	case tunproto.StreamUDP:
 		handleUDPStream(stream)
 	case tunproto.StreamSpeedtest:
@@ -455,11 +484,7 @@ func handleLogicalStream(stream net.Conn) {
 }
 
 // handleTCPStream reads the target address and pipes data to the internet.
-func handleTCPStream(stream net.Conn) {
-	targetAddr, err := tunproto.ReadTCPTarget(stream)
-	if err != nil {
-		return
-	}
+func handleTCPStream(stream net.Conn, targetAddr string) {
 
 	// SSRF-safe dial: resolve once, vet the address, and dial that exact IP
 	// (no second lookup -> no DNS rebinding). Fails closed on resolution errors.
