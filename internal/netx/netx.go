@@ -60,9 +60,8 @@ func AcceptLoop(l net.Listener, name string, handle func(net.Conn)) {
 	}
 }
 
-// Limiter caps connections that are still unauthenticated (handshake, auth, or
-// a decoy dialogue), in total and per source IP, so a scanner cannot exhaust the
-// file table or memory of the server.
+// Limiter is a hard cap on concurrent connections (the hub's SOCKS port), in
+// total and optionally per source IP, so a flood cannot exhaust the file table.
 type Limiter struct {
 	mu       sync.Mutex
 	total    int

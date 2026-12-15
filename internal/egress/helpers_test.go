@@ -4,7 +4,6 @@ import (
 	"log/slog"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
-	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tlscert"
 )
@@ -22,5 +21,5 @@ func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *
 		slog.Error("bind", "err", err)
 		return
 	}
-	serveMimicListener(cfg, ml, m, ln, addr, proxied, netx.NewLimiter(maxPreAuthTotal, maxPreAuthPerIP))
+	serveMimicListener(cfg, ml, m, ln, addr, proxied, newPreAuth())
 }
