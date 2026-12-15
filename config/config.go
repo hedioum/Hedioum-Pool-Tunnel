@@ -274,6 +274,9 @@ func parseConfig(data []byte) (*AppConfig, error) {
 // directory, synced and renamed over the old one, so a crash or a full disk
 // never leaves a truncated config. The previous config is kept as <path>.bak.
 func SaveConfig(cfg *AppConfig) error {
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("not saved: %w", err)
+	}
 	path := configPath()
 
 	data, err := json.MarshalIndent(cfg, "", "  ")

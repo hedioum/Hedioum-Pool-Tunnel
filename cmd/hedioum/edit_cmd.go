@@ -302,9 +302,12 @@ func cmdEditForeign(args []string) {
 		fail("failed to save config: %v", err)
 	}
 	color.Green("[✓] Foreign config updated (mimics: %s, domain: %q, style: %s).", strings.Join(types, ","), *domain, *decoyStyle)
-	color.Cyan("    Auth token: %s (%s)", cfg.AuthToken, tokenNote)
-	if tokenNote != "unchanged" {
-		color.Yellow("    [!] The token changed — update every Iran hub node that dials this server.")
+	if tokenNote == "unchanged" {
+		color.Cyan("    Auth token: %s (unchanged)", maskToken(cfg.AuthToken))
+	} else {
+		color.Cyan("    Auth token: %s (%s)", cfg.AuthToken, tokenNote)
+		color.Yellow("    [!] The token changed — update every Iran hub node that dials this server")
+		color.Yellow("        (print the new pairing token with: hedioum-tunnel pairing-token).")
 	}
 	if len(cfg.FrontProxy) > 0 {
 		color.Cyan("    [i] A front proxy is in use: if the SNI or a port changed, print its config again (hedioum-tunnel front-proxy).")

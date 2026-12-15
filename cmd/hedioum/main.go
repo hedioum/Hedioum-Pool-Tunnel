@@ -123,6 +123,9 @@ func main() {
 func runDaemon(cfg *config.AppConfig) {
 	logging.Init(false) // level via HEDIOUM_LOG_LEVEL (debug|info|warn|error)
 	slog.Info("hedioum daemon starting", "version", AppVersion, "role", cfg.Role)
+	if err := cfg.Validate(); err != nil {
+		slog.Warn("configuration has a conflict; fix it with edit-foreign/edit-node", "err", err)
+	}
 	switch cfg.Role {
 	case "foreign":
 		if err := egress.StartForeignDaemon(cfg); err != nil {
