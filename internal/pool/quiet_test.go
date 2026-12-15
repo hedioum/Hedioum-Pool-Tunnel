@@ -58,15 +58,72 @@ func TestAdaptiveDrainKeepsLiveSlowStream(t *testing.T) {
 	}
 }
 
-// The hub keeps its rule: idle is less than 1 Mbit/s over the last check.
-func TestHubDrainUnchanged(t *testing.T) {
+// The hub drains by the same rule (R1): a stream far below 1 Mbit/s, such as a call or
+// a chat socket, keeps its retiring pipe; silence past the grace ends it.
+func TestHubDrainKeepsLiveSlowStream(t *testing.T) {
 	np := &NodePool{Alias: "n", label: "tcp", minConnections: 0, maxConnections: 3, dialer: fakeDialer,
 		lifecycle: NewLifecyclePolicy("quiet"), shutdown: make(chan struct{})}
 	ys := drainingPipe(t, np)
-	ys.cumulativeBytes.Add(2000)
+	for range 3 {
+		ys.cumulativeBytes.Add(2000)
+		ys.bytesTransferred.Add(2000)
+		np.evaluateHealthAndScale()
+		if ys.IsClosed() {
+			t.Fatal("the hub closed a draining pipe whose stream still moves data")
+		}
+	}
+	np.mu.Lock()
+	ys.quietSince = time.Now().Add(-drainSoftGrace - time.Second)
+	np.mu.Unlock()
 	np.evaluateHealthAndScale()
 	if !ys.IsClosed() {
-		t.Fatal("the hub's drain rule changed")
+		t.Fatal("the hub kept a draining pipe that has been silent past the grace")
+	}
+}
+
+// A 50 kbit/s stream lives through its pipe's retirement on a hub: real bytes through a
+// real stream, the pipe retired by its lifecycle, and checks long past the grace.
+func TestHubRetirementKeepsLowRateStream(t *testing.T) {
+	np := &NodePool{Alias: "n", label: "tcp", minConnections: 0, maxConnections: 3, dialer: fakeDialer,
+		lifecycle: NewLifecyclePolicy("slow"), shutdown: make(chan struct{})}
+	sess, _, err := fakeDialer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ys := NewYamuxSession(sess, 60, 15, "tls", np.lifecycle)
+	t.Cleanup(func() { ys.Close() })
+	np.sessions = append(np.sessions, ys)
+	st, err := np.getStreamLeastLoaded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ys.retireAfter = time.Nanosecond // due now
+	np.evaluateHealthAndScale()
+	if !ys.IsDraining() {
+		t.Fatal("the pipe was not retired")
+	}
+	chunk := make([]byte, 50_000/8*healthCheckFreq/time.Second) // ten seconds at 50 kbit/s
+	for i := range 6 {
+		if _, err := st.Write(chunk); err != nil {
+			t.Fatalf("check %d: the stream broke: %v", i, err)
+		}
+		ys.mu.Lock()
+		ys.drainingSince = time.Now().Add(-drainSoftGrace - time.Duration(i)*healthCheckFreq)
+		ys.mu.Unlock()
+		np.evaluateHealthAndScale()
+		if ys.IsClosed() {
+			t.Fatalf("check %d: a 50 kbit/s stream was cut by the retirement", i)
+		}
+	}
+	ys.mu.Lock()
+	ys.drainingSince = time.Now().Add(-drainHardCeiling - time.Second)
+	ys.mu.Unlock()
+	if _, err := st.Write(chunk); err != nil {
+		t.Fatal(err)
+	}
+	np.evaluateHealthAndScale()
+	if !ys.IsClosed() {
+		t.Fatal("the hard ceiling no longer ends a drain")
 	}
 }
 

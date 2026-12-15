@@ -197,6 +197,10 @@ func (ys *YamuxSession) GetAndResetBytes() uint64 {
 // less than 1 still means the 1 Mbit/s floor, so "no limit" is never reached by accident.
 const Unlimited = -1
 
+// bytesPerCapMbps is one "Mbit/s" of a pipe's cap in bytes per second, as the limiter
+// counts it (2^20 bits).
+const bytesPerCapMbps = 1024 * 1024 / 8
+
 // unlimitedScaleMbps is what a pipe without a cap must carry before the pool adds one.
 const unlimitedScaleMbps = 100
 
@@ -228,7 +232,7 @@ func (ys *YamuxSession) UpdateChaosLimit() {
 	}
 
 	// Convert Mbps to Bytes per Second (Bps)
-	bytesPerSec := float64(ys.currentCapMbps) * 1024 * 1024 / 8
+	bytesPerSec := float64(ys.currentCapMbps) * bytesPerCapMbps
 
 	// Update or Initialize the Token Bucket Limiter
 	// Burst size is set to 2MB to allow normal TCP window scaling, while strictly enforcing the sustained Bps rate.

@@ -3,6 +3,7 @@ package pool
 import (
 	"log/slog"
 	"math/rand"
+	"slices"
 	"time"
 )
 
@@ -101,9 +102,7 @@ func (np *NodePool) watchAdaptive() {
 func (np *NodePool) addPipe() {
 	np.dialing.Add(1)
 	defer np.dialing.Add(-1)
-	if !np.stopped() {
-		np.dialOne()
-	}
+	np.gatedDial()
 }
 
 // probePipe closes s when it does not answer and delivered nothing meanwhile.
@@ -143,14 +142,16 @@ func (np *NodePool) probePipe(s *YamuxSession) {
 	np.lost()
 }
 
-// pickAdaptive returns the pipe a new stream suits best: the one carrying the least
-// now, avoiding any that has gone silent. Caller holds np.mu.
-func (np *NodePool) pickAdaptive() *YamuxSession {
+// pick returns the pipe a new stream suits best, skipping those in skip: the one
+// carrying the least now, avoiding any that has gone silent. Hub and adaptive pools
+// alike; the hub measures the load every health check, an adaptive pool every second.
+// Caller holds np.mu.
+func (np *NodePool) pick(skip []*YamuxSession) *YamuxSession {
 	var best *YamuxSession
 	var bestScore float64
 	now := time.Now()
 	for _, s := range np.sessions {
-		if s.IsClosed() || s.IsDraining() {
+		if s.IsClosed() || s.IsDraining() || slices.Contains(skip, s) {
 			continue
 		}
 		// An open stream may be an idle one of a browser, so traffic weighs more; the

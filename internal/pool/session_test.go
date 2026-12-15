@@ -135,11 +135,13 @@ func TestUnlimitedCap(t *testing.T) {
 
 func TestNearCap(t *testing.T) {
 	for _, c := range []struct {
-		mbps, cap int
-		want      bool
-	}{{0, 0, false}, {50, 0, false}, {80, 0, true}, {47, 60, false}, {48, 60, true}, {0, 1, true}} {
+		mbps float64
+		cap  int
+		want bool
+	}{{0, 0, false}, {50, 0, false}, {80, 0, true}, {47, 60, false}, {47.9, 60, false}, {48, 60, true},
+		{0, 1, false}, {0.7, 1, false}, {0.8, 1, true}} {
 		if got := nearCap(c.mbps, c.cap); got != c.want {
-			t.Errorf("nearCap(%d, %d) = %v, want %v", c.mbps, c.cap, got, c.want)
+			t.Errorf("nearCap(%v, %d) = %v, want %v", c.mbps, c.cap, got, c.want)
 		}
 	}
 }
