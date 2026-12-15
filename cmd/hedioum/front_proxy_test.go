@@ -392,13 +392,13 @@ func TestPrintFrontProxy(t *testing.T) {
 	stubPorts(t)
 	cfg := foreignTestCfg()
 	var out bytes.Buffer
-	if err := printFrontProxy(&out, cfg, "nginx", nil); err == nil {
+	if err := printFrontProxy(&out, cfg, "nginx", nil, nil); err == nil {
 		t.Fatal("nothing proxied: must fail")
 	}
 	cfg.FrontProxy = map[string]int{"tls": 20443}
 	cfg.Domain = "i3.example.test"
 	out.Reset()
-	if err := printFrontProxy(&out, cfg, "both", nil); err != nil {
+	if err := printFrontProxy(&out, cfg, "both", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()
@@ -408,7 +408,7 @@ func TestPrintFrontProxy(t *testing.T) {
 		}
 	}
 	cfg.Domain = "other.example.test"
-	if err := printFrontProxy(&out, cfg, "nginx", nil); err == nil {
+	if err := printFrontProxy(&out, cfg, "nginx", nil, nil); err == nil {
 		t.Fatal("an invalid config must not be printed")
 	}
 }
