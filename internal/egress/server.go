@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,27 @@ var replayJournalPath = "/var/lib/hedioum/replay"
 // legacyHubPath keeps when a hub of v0.11 or older last authenticated, so the
 // grace for such hubs ends a week later even across restarts (mimic.Compat).
 var legacyHubPath = "/var/lib/hedioum/legacy-hub"
+
+// sshdExemptDropIn is the drop-in that exempts loopback from sshd's
+// per-source penalties (sysutil.ExemptLoopbackFromSSHDPenalties). When it is
+// in place, the SSH mimic scores strangers per source itself.
+var sshdExemptDropIn = "/etc/ssh/sshd_config.d/00-hedioum-decoy.conf"
+
+var sshPenalty = mimic.NewSSHPenalty(func(key string) bool { return authedSources.Has(key) })
+
+// sshPenaltyFor returns the per-source penalty table for an SSH mimic that
+// forwards to decoy, when that decoy is the local sshd with the loopback
+// exemption in place (it then cannot penalize by source itself).
+func sshPenaltyFor(decoy string) *mimic.SSHPenalty {
+	host, _, err := net.SplitHostPort(decoy)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return nil
+	}
+	if _, err := os.Stat(sshdExemptDropIn); err != nil {
+		return nil
+	}
+	return sshPenalty
+}
 
 // MarkFreshInstall records that this foreign was set up with a new token, so no
 // hub of v0.11 or older can be using it: legacy_hubs "auto" then starts without
@@ -343,7 +365,8 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 		// Mirror the real sshd banner so a genuine SSH client routed to the decoy
 		// completes key exchange; kept fresh across boot races / sshd upgrades.
 		banner := newDecoyBannerMirror(sshDecoy)
-		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: compat}, nil
+		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: compat,
+			Penalty: sshPenaltyFor(sshDecoy)}, nil
 	}
 }
 
