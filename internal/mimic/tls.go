@@ -26,9 +26,11 @@ type TLSMimic struct {
 	Filter *securestream.ReplayFilter
 	// GetCertificate selects the server certificate for each ClientHello (required).
 	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
-	// NextProtos is the ALPN list to advertise (nil -> h2,http/1.1). When ACME is
-	// active it must include "acme-tls/1" so TLS-ALPN-01 challenges succeed on :443.
+	// NextProtos is the ALPN list every handshake may select (nil -> http/1.1).
 	NextProtos []string
+	// ExtraALPN, if set, adds protocols for one hello (acme-tls/1 while an ACME
+	// order runs, so TLS-ALPN-01 validation works without offering it otherwise).
+	ExtraALPN func(*tls.ClientHelloInfo) []string
 	DecoyAddr  string         // web backend for unauth peers; "" uses Decoy/built-in
 	Decoy      func(net.Conn) // built-in decoy writer; nil -> ServeWebDecoy (Apache)
 }
@@ -52,6 +54,19 @@ func (m *TLSMimic) Accept(conn net.Conn) (net.Conn, net.Conn, error) {
 			}
 			return c, err
 		},
+	}
+	if m.ExtraALPN != nil {
+		base := cfg
+		cfg = base.Clone()
+		cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			extra := m.ExtraALPN(hello)
+			if len(extra) == 0 {
+				return nil, nil
+			}
+			c := base.Clone()
+			c.NextProtos = append(append([]string(nil), base.NextProtos...), extra...)
+			return c, nil
+		}
 	}
 	tlsConn := tls.Server(conn, cfg)
 	if err := tlsConn.Handshake(); err != nil {

@@ -186,6 +186,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			Filter:         filter,
 			GetCertificate: certMgr.GetCertificate,
 			NextProtos:     certMgr.NextProtos(),
+			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy, // "" -> built-in persona page
 			Decoy:          decoy.WebDecoyFor(cfg.DecoyStyle),
 		}, nil
@@ -197,6 +198,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			Filter:         filter,
 			GetCertificate: certMgr.GetCertificate,
 			NextProtos:     certMgr.NextProtos(),
+			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy,
 			Decoy:          mimic.ServeDockerRegistry,
 		}, nil
@@ -208,6 +210,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			Filter:         filter,
 			GetCertificate: certMgr.GetCertificate,
 			NextProtos:     certMgr.NextProtos(),
+			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy,
 			Decoy:          mimic.ServeGrafana,
 		}, nil
@@ -219,6 +222,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			Filter:         filter,
 			GetCertificate: certMgr.GetCertificate,
 			NextProtos:     certMgr.NextProtos(),
+			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy,
 			Decoy:          mimic.ServePrometheus,
 		}, nil
@@ -233,6 +237,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			Filter:         filter,
 			GetCertificate: certMgr.GetCertificate,
 			NextProtos:     certMgr.NextProtos(),
+			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy,
 			Decoy:          cpsrvdDecoy,
 		}, nil
@@ -248,6 +253,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			Filter:         filter,
 			GetCertificate: certMgr.GetCertificate,
 			NextProtos:     certMgr.NextProtos(),
+			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy,
 			Decoy:          mimic.ServeDirectAdminPanel,
 		}, nil
@@ -260,6 +266,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 			Filter:         filter,
 			GetCertificate: certMgr.GetCertificate,
 			NextProtos:     certMgr.NextProtos(),
+			ExtraALPN:      certMgr.ALPNFor,
 			DecoyAddr:      ml.Decoy,
 			Decoy:          decoy.WebDecoyFor(cfg.DecoyStyle),
 		}}, nil

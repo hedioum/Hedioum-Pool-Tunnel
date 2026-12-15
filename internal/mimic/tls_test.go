@@ -157,3 +157,45 @@ func TestTLSMimicWebDecoy(t *testing.T) {
 		}
 	}
 }
+
+// TestTLSMimicExtraALPN: acme-tls/1 is selected only when ExtraALPN offers it for
+// that hello (an ACME order is running); otherwise it is never negotiated.
+func TestTLSMimicExtraALPN(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		srv, ln := newTLSServer(t, "alpn-secret")
+		srv.ExtraALPN = func(h *tls.ClientHelloInfo) []string {
+			if pending {
+				return []string{"acme-tls/1"}
+			}
+			return nil
+		}
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, replay, _ := srv.Accept(c)
+			if replay != nil {
+				replay.Close()
+			}
+		}()
+		// The ACME validator offers only acme-tls/1; a prober may offer both.
+		protos := []string{"acme-tls/1", "http/1.1"}
+		if pending {
+			protos = []string{"acme-tls/1"}
+		}
+		c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: protos})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.ConnectionState().NegotiatedProtocol
+		c.Close()
+		ln.Close()
+		if pending && got != "acme-tls/1" {
+			t.Fatalf("pending order: negotiated %q, want acme-tls/1", got)
+		}
+		if !pending && got != "http/1.1" {
+			t.Fatalf("no order: negotiated %q, want http/1.1", got)
+		}
+	}
+}
