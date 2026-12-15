@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -144,3 +145,28 @@ func (l *Limiter) InUse() int {
 	defer l.mu.Unlock()
 	return l.total
 }
+
+// ActivityConn records when its last read returned data. The hub uses it to
+// tell a slow pipe (bytes still arrive) from a dead one before closing it.
+type ActivityConn struct {
+	net.Conn
+	last atomic.Int64 // Unix nanoseconds of the last read with data
+}
+
+// TrackActivity wraps c; the creation time counts as the first activity.
+func TrackActivity(c net.Conn) *ActivityConn {
+	a := &ActivityConn{Conn: c}
+	a.last.Store(time.Now().UnixNano())
+	return a
+}
+
+func (a *ActivityConn) Read(p []byte) (int, error) {
+	n, err := a.Conn.Read(p)
+	if n > 0 {
+		a.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// LastRead returns when data last arrived.
+func (a *ActivityConn) LastRead() time.Time { return time.Unix(0, a.last.Load()) }

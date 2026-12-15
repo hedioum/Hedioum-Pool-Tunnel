@@ -46,21 +46,29 @@ func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
 // DialEndpoint dials one endpoint: TCP connect, mimic handshake, Yamux client.
 // Shared by the pool dialer and the speedtest CLI.
 func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, error) {
+	s, _, err := dialEndpoint(ep, token, cfg)
+	return s, err
+}
+
+// dialEndpoint is DialEndpoint that also returns the pipe's read-activity
+// tracker, for keepAlive.
+func dialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, *netx.ActivityConn, error) {
 	conn, err := netx.Dialer(8*time.Second).Dial("tcp", ep.Target)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	secureConn, err := clientMimicFor(ep, token).Dial(conn)
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("%s mimic handshake failed: %w", ep.Mimic, err)
+		return nil, nil, fmt.Errorf("%s mimic handshake failed: %w", ep.Mimic, err)
 	}
-	session, err := yamux.Client(netx.CoalesceYamux(secureConn), cfg)
+	act := netx.TrackActivity(secureConn)
+	session, err := yamux.Client(netx.CoalesceYamux(act), cfg)
 	if err != nil {
 		secureConn.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	return session, nil
+	return session, act, nil
 }
 
 // ProbeEndpoint dials one endpoint end-to-end (TCP + mimic handshake + yamux) and
@@ -221,7 +229,7 @@ func (d *endpointDialer) recordFailure(target string) {
 func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	var lastErr error
 	for _, ep := range d.attemptOrder() {
-		session, err := DialEndpoint(ep, d.node.AuthToken, d.cfg)
+		session, act, err := dialEndpoint(ep, d.node.AuthToken, d.cfg)
 		if err != nil {
 			d.recordFailure(ep.Target)
 			slog.Warn("pipe dial failed", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target, "err", err)
@@ -230,7 +238,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		}
 		d.recordSuccess(ep.Target)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
-		go keepAlive(session)
+		go keepAlive(session, act)
 		return session, ep.Mimic, nil
 	}
 	if lastErr == nil {
@@ -242,17 +250,43 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 // pingWait is the pause between two pings: 20-45 s, drawn each time.
 var pingWait = func() time.Duration { return time.Duration(mrand.IntN(26)+20) * time.Second }
 
-// keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity checks.
-func keepAlive(s *yamux.Session) {
+// pingFailuresToClose is how many pings in a row must fail, with no byte
+// arriving meanwhile, before the hub closes a pipe.
+const pingFailuresToClose = 3
+
+// keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity
+// checks, and closes a pipe that is dead (black-holed, or dropped without a FIN)
+// so the pool stops using it before the kernel gives up on it. A ping can time
+// out on a throttled but working link (yamux waits 10 s), so a pipe is closed
+// only after pingFailuresToClose failed pings in a row with no byte received
+// since the first of them: any byte from the foreign counts as liveness. A dead
+// pipe is then closed after about 1-2.5 minutes.
+func keepAlive(s *yamux.Session, act *netx.ActivityConn) {
+	failures := 0
+	var since time.Time // when the run of failed pings started
 	for {
 		if s.IsClosed() {
 			return
 		}
 		time.Sleep(pingWait())
-		if _, err := s.Ping(); err != nil {
-			// No answer within yamux's timeout: the pipe is dead (black-holed or
-			// dropped without a FIN). Close it so the pool stops using it now
-			// instead of when the kernel gives up on it.
+		start := time.Now()
+		if _, err := s.Ping(); err == nil {
+			failures = 0
+			continue
+		}
+		if act != nil && act.LastRead().After(start) {
+			failures = 0 // slow, not dead: data arrived while we waited
+			continue
+		}
+		if failures == 0 {
+			since = start
+		}
+		failures++
+		if act != nil && act.LastRead().After(since) {
+			failures = 1 // data arrived during the run: start counting again
+			since = start
+		}
+		if failures >= pingFailuresToClose {
 			_ = s.Close()
 			return
 		}
