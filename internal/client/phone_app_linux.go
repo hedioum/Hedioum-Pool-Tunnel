@@ -52,19 +52,9 @@ func NewPhoneApp(dir string, key []byte, phone *Phone) (*PhoneApp, error) {
 	}
 	h.spawn = func(ctx context.Context, cfg EngineConfig, emit func(Event)) error {
 		cfg.System = phone
-		probe, ping := make(chan struct{}, 1), make(chan struct{}, 1)
-		cfg.Probe, cfg.Ping = probe, ping
+		tell := engineMessages(&cfg)
 		h.mu.Lock()
-		h.tell = func(msg string) {
-			to := probe
-			if msg == "ping" {
-				to = ping
-			}
-			select {
-			case to <- struct{}{}:
-			default:
-			}
-		}
+		h.tell = tell
 		h.mu.Unlock()
 		e := newEngine(cfg, emit)
 		live.Store(e)

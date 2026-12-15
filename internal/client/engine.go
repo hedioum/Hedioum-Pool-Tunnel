@@ -124,21 +124,23 @@ type EngineConfig struct {
 
 	Probe <-chan struct{} `json:"-"` // each receive starts a test of all ports
 	Ping  <-chan struct{} `json:"-"` // each receive measures the round trips
+	Speed <-chan bool     `json:"-"` // true starts a speed test, false ends it
 }
 
 // Event is the engine's report to whoever runs it.
 type Event struct {
-	State  string `json:"state"`
-	Code   string `json:"code,omitempty"`
-	Error  string `json:"error,omitempty"`
-	ExitIP string `json:"exit_ip,omitempty"`
-	Server string `json:"server,omitempty"` // address the pipes go to; for the helper only
-	Tun    string `json:"tun,omitempty"`    // likewise
-	Place  *Place `json:"place,omitempty"`
-	Ping   *Ping  `json:"ping,omitempty"` // as last asked for
-	Pipes  int    `json:"pipes"`
-	Rx     uint64 `json:"rx"`
-	Tx     uint64 `json:"tx"`
+	State  string     `json:"state"`
+	Code   string     `json:"code,omitempty"`
+	Error  string     `json:"error,omitempty"`
+	ExitIP string     `json:"exit_ip,omitempty"`
+	Server string     `json:"server,omitempty"` // address the pipes go to; for the helper only
+	Tun    string     `json:"tun,omitempty"`    // likewise
+	Place  *Place     `json:"place,omitempty"`
+	Ping   *Ping      `json:"ping,omitempty"`  // as last asked for
+	Speed  *SpeedTest `json:"speed,omitempty"` // the last speed test, or the running one
+	Pipes  int        `json:"pipes"`
+	Rx     uint64     `json:"rx"`
+	Tx     uint64     `json:"tx"`
 	// Packets the applications received and sent; system mode only.
 	RxPackets uint64               `json:"rx_packets,omitempty"`
 	TxPackets uint64               `json:"tx_packets,omitempty"`
@@ -173,6 +175,7 @@ type engine struct {
 	measuring atomic.Bool
 	ping      atomic.Pointer[Ping]
 	pingGen   atomic.Int32 // counts reconnects
+	speed     speedTester
 }
 
 // placeOf is an exit address and, once known, where it is.
@@ -302,6 +305,7 @@ func (e *engine) set(ev Event) {
 		ev.Place = p.place
 	}
 	ev.Ping = e.ping.Load()
+	ev.Speed = e.speed.result.Load()
 	ev.Rx, ev.Tx = e.physical.Traffic()
 	e.last = ev
 	e.emit(ev)
@@ -418,6 +422,7 @@ func (e *engine) supervise(ctx context.Context) error {
 	defer health.Stop()
 	clock := wakeClock{time.Now().Round(0)}
 	alive := time.Now()
+	defer e.speed.cancel()
 	for {
 		check := false
 		select {
@@ -428,6 +433,12 @@ func (e *engine) supervise(ctx context.Context) error {
 			go e.hub.Probe()
 		case <-e.cfg.Ping:
 			e.measure(ctx)
+		case start := <-e.cfg.Speed:
+			if !start {
+				e.speed.cancel()
+			} else if e.last.State == StateConnected && e.hub.Stats().ActiveConns > 0 {
+				e.speed.start(ctx, hubSpeed{e.hub})
+			}
 		case <-routes:
 			check = true
 		case <-health.C:
@@ -512,6 +523,7 @@ func (e *engine) reconnect(ctx context.Context) error {
 			e.hub.Reset()
 			e.pingGen.Add(1)
 			e.ping.Store(nil)
+			e.speed.forget() // its figures were for the old network
 			e.set(Event{State: StateReconnecting, ExitIP: exit})
 			var ip string
 			if ip, err = e.waitForExit(ctx, connectTimeout); err == nil {

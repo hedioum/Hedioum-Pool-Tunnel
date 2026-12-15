@@ -35,6 +35,9 @@ const usage = `Hedioum desktop client
   hedioum-client up | down               connect or disconnect
   hedioum-client probe                   test every port of the server while connected
   hedioum-client ping                    measure the round trips; "status" shows them a moment later
+  hedioum-client speedtest               measure the speed to the server and through the tunnel;
+                                         with --json it only starts the test, and "status" shows it
+  hedioum-client speedtest-stop          end a running speed test
   hedioum-client use ID | remove ID      choose or delete a saved server
   hedioum-client settings [JSON]         show or change the settings
   hedioum-client diag                    print a report to send for support
@@ -119,8 +122,13 @@ func dispatch(cmd string, args []string) error {
 		}
 		fmt.Print(resp.Text, resp.Error)
 		return nil
-	case "status", "up", "down", "probe", "ping":
+	case "status", "up", "down", "probe", "ping", "speedtest-stop":
 		return call(client.Request{Cmd: cmd}, *asJSON)
+	case "speedtest":
+		if *asJSON {
+			return call(client.Request{Cmd: cmd}, true)
+		}
+		return speedtest()
 	case "use", "remove":
 		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)
 	case "server-check", "server-setup":
@@ -382,6 +390,9 @@ func call(req client.Request, asJSON bool) error {
 		if p := st.Ping; p != nil {
 			fmt.Printf("ping:    %d ms to the server, %d ms to a web site\n", p.Server, p.Real)
 		}
+		if sp := st.Speed; sp != nil && !sp.Running {
+			printSpeed(sp)
+		}
 		for _, s := range st.Servers {
 			mark := " "
 			if s.ID == st.Active {
@@ -391,4 +402,88 @@ func call(req client.Request, asJSON bool) error {
 		}
 	}
 	return nil
+}
+
+// speedtest runs a speed test and shows it as it goes; Ctrl-C ends it.
+func speedtest() error {
+	resp, err := client.Call(client.SocketPath, client.Request{Cmd: "speedtest"})
+	if err != nil {
+		return notRunning(err)
+	}
+	if !resp.OK {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	started := time.Now().Unix()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	fmt.Println("Testing; this takes about half a minute. Ctrl-C ends it.")
+	for seen := false; ; {
+		select {
+		case <-stop:
+			_, _ = client.Call(client.SocketPath, client.Request{Cmd: "speedtest-stop"})
+			fmt.Println()
+			return nil
+		case <-tick.C:
+		}
+		resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"})
+		if err != nil {
+			return notRunning(err)
+		}
+		if resp.Status == nil || resp.Status.State != client.StateConnected {
+			return fmt.Errorf("the connection ended")
+		}
+		sp := resp.Status.Speed
+		if sp == nil {
+			if seen {
+				return fmt.Errorf("the connection changed; the test stopped")
+			}
+			continue
+		}
+		seen = true
+		if sp.Running {
+			fmt.Printf("\r%-60s", speedPhase(sp))
+			continue
+		}
+		if sp.Done >= started {
+			fmt.Printf("\r%-60s\r", "")
+			printSpeed(sp)
+			return nil
+		}
+	}
+}
+
+func speedPhase(sp *client.SpeedTest) string {
+	name, v := sp.Phase, 0.0
+	switch sp.Phase {
+	case client.PhaseLineDown:
+		name, v = "line to the server, download", sp.LineDown
+	case client.PhaseLineUp:
+		name, v = "line to the server, upload", sp.LineUp
+	case client.PhaseTunnelDown:
+		name, v = "through the tunnel, download", sp.TunnelDown
+	case client.PhaseTunnelUp:
+		name, v = "through the tunnel, upload", sp.TunnelUp
+	}
+	return fmt.Sprintf("%s: %.1f Mbit/s", name, v)
+}
+
+func printSpeed(sp *client.SpeedTest) {
+	mbit := func(v float64) string {
+		if v <= 0 {
+			return "-"
+		}
+		return fmt.Sprintf("%.1f", v)
+	}
+	fmt.Printf("speed:   line to the server  %s down, %s up Mbit/s (one connection, no limits)\n", mbit(sp.LineDown), mbit(sp.LineUp))
+	fmt.Printf("         through the tunnel  %s down, %s up Mbit/s (what applications get now)\n", mbit(sp.TunnelDown), mbit(sp.TunnelUp))
+	switch sp.Code {
+	case client.SpeedCanceled:
+		fmt.Println("         (stopped before the end)")
+	case "":
+	default:
+		fmt.Printf("         problem: %s\n", sp.Error)
+	}
 }

@@ -235,7 +235,7 @@ func (h *Helper) handle(req Request) Response {
 	case "repair":
 		h.down()
 		err = errors.Join(h.conf.Repair(), h.lock.Open())
-	case "probe", "ping":
+	case "probe", "ping", "speedtest", "speedtest-stop":
 		h.mu.Lock()
 		if h.tell == nil {
 			err = errors.New("not connected")
@@ -576,6 +576,34 @@ func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Eve
 	return last
 }
 
+// engineMessages gives cfg the channels a running engine listens on and returns what
+// passes a message of the helper to them: "probe", "ping", "speedtest" or
+// "speedtest-stop". A message that finds its channel full is dropped; the user asks
+// again.
+func engineMessages(cfg *EngineConfig) func(string) {
+	probe, ping, speed := make(chan struct{}, 1), make(chan struct{}, 1), make(chan bool, 4)
+	cfg.Probe, cfg.Ping, cfg.Speed = probe, ping, speed
+	return func(msg string) {
+		switch msg {
+		case "probe":
+			select {
+			case probe <- struct{}{}:
+			default:
+			}
+		case "ping":
+			select {
+			case ping <- struct{}{}:
+			default:
+			}
+		case "speedtest", "speedtest-stop":
+			select {
+			case speed <- msg == "speedtest":
+			default:
+			}
+		}
+	}
+}
+
 // EngineMain is the engine process: configuration and lifetime on in, events on out.
 func EngineMain(in io.Reader, out io.Writer) error {
 	dec := json.NewDecoder(in)
@@ -585,19 +613,11 @@ func EngineMain(in io.Reader, out io.Writer) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	probe, ping := make(chan struct{}, 1), make(chan struct{}, 1)
-	cfg.Probe, cfg.Ping = probe, ping
+	tell := engineMessages(&cfg)
 	go func() {
-		// Ends when the helper closes its end or dies. The messages are "probe" and "ping".
+		// Ends when the helper closes its end or dies.
 		for msg := ""; dec.Decode(&msg) == nil; {
-			to := probe
-			if msg == "ping" {
-				to = ping
-			}
-			select {
-			case to <- struct{}{}:
-			default:
-			}
+			tell(msg)
 		}
 		cancel()
 	}()
