@@ -54,6 +54,7 @@ func (m *SSHMimic) ProxyDecoy(replay net.Conn) {
 
 	_ = ConsumeDecoyServerBanner(decoyConn)
 
+	start := time.Now()
 	var sent atomic.Int64
 	errCh := make(chan error, 2)
 	go func() { n, err := io.Copy(decoyConn, replay); sent.Store(n); errCh <- err }()
@@ -62,7 +63,7 @@ func (m *SSHMimic) ProxyDecoy(replay net.Conn) {
 	replay.Close()
 	decoyConn.Close()
 	<-errCh
-	m.Penalty.Record(replay.RemoteAddr(), sent.Load())
+	m.Penalty.Record(replay.RemoteAddr(), sent.Load(), time.Since(start))
 }
 
 func (m *SSHMimic) Name() string { return "ssh" }

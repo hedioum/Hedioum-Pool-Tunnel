@@ -18,9 +18,16 @@ import (
 // gets what sshd sends it ("Not allowed at this time", then a close) before
 // any banner. Sources that authenticated as a hub recently are never penalized.
 //
-// Whether a connection tried to log in is judged by size: a login attempt
-// follows a full key exchange (KEXINIT and the key share, over 3 KB from
-// OpenSSH); a banner grab or a scanner's KEXINIT stays below that.
+// The mimic cannot see inside sshd's encryption, so it judges a connection by
+// size and length: under 3 KB from the client (a banner grab, a scanner's
+// KEXINIT) scores as "no login attempt"; more than that (a full key exchange,
+// then authentication) as a failed login when the connection ended within a
+// minute, as a guesser's does after its tries; a longer one is most likely an
+// admin's session and scores nothing. Limits: a guesser whose key exchange is
+// smaller than OpenSSH's (about 3 KB with ML-KEM) scores 1 s per connection, not
+// 5 s; a burst of short successful logins (an scp loop) scores like guesses.
+// Sources on loopback (a local forwarder without the PROXY protocol, where every
+// peer shares one address) are never scored.
 type SSHPenalty struct {
 	Trusted func(key string) bool // nil: none
 
@@ -40,7 +47,8 @@ const (
 	sshPenaltyAuthFail = 5 * time.Second
 	sshPenaltyMin      = 15 * time.Second
 	sshPenaltyMax      = 600 * time.Second
-	sshAuthAttemptSize = 3000 // client bytes after which a login was tried
+	sshAuthAttemptSize = 3000             // client bytes after which a login was tried
+	sshAdminSession    = 60 * time.Second // a longer session is not scored
 	sshPenaltySources  = 65536
 )
 
@@ -52,10 +60,15 @@ func NewSSHPenalty(trusted func(key string) bool) *SSHPenalty {
 	return &SSHPenalty{Trusted: trusted, src: map[string]*sshPenaltySrc{}, now: time.Now}
 }
 
+// penaltyKey returns the source key for addr, or "" for a source that is not
+// scored (loopback: a local forwarder shares it with every peer).
 func penaltyKey(addr net.Addr) string {
 	host, _, err := net.SplitHostPort(addr.String())
 	if err != nil {
 		host = addr.String()
+	}
+	if ip := net.ParseIP(host); ip == nil || ip.IsLoopback() {
+		return ""
 	}
 	return netx.SourceKey(host)
 }
@@ -66,7 +79,7 @@ func (p *SSHPenalty) Refused(addr net.Addr) bool {
 		return false
 	}
 	key := penaltyKey(addr)
-	if p.Trusted != nil && p.Trusted(key) {
+	if key == "" || (p.Trusted != nil && p.Trusted(key)) {
 		return false
 	}
 	p.mu.Lock()
@@ -76,17 +89,20 @@ func (p *SSHPenalty) Refused(addr net.Addr) bool {
 }
 
 // Record scores a connection from addr that sshd served, by the bytes the
-// client sent to sshd.
-func (p *SSHPenalty) Record(addr net.Addr, clientBytes int64) {
+// client sent to sshd and how long the connection lasted.
+func (p *SSHPenalty) Record(addr net.Addr, clientBytes int64, lasted time.Duration) {
 	if p == nil || addr == nil {
 		return
 	}
 	key := penaltyKey(addr)
-	if p.Trusted != nil && p.Trusted(key) {
+	if key == "" || (p.Trusted != nil && p.Trusted(key)) {
 		return
 	}
 	add := sshPenaltyNoAuth
 	if clientBytes > sshAuthAttemptSize {
+		if lasted >= sshAdminSession {
+			return // most likely a real login
+		}
 		add = sshPenaltyAuthFail
 	}
 	p.mu.Lock()
