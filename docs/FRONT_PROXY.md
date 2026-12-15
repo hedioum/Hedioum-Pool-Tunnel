@@ -159,11 +159,29 @@ hedioum-tunnel front-proxy --source-ips 203.0.113.10 --kind haproxy --backend 12
 
 nginx gets a `map $remote_addr` whose default is the SNI map (which then no longer names
 the tunnel); HAProxy gets `use_backend ... if { src ... }` instead of the SNI rule. Only
-exact addresses are accepted. The source address is the TCP peer the proxy sees, so it
-only works when the hub reaches the proxy directly (not through a CDN), and a changed hub
-address must be updated in the proxy. Let's Encrypt checks for a shared name reach the
-real service, not Hedioum. Menu: **Advanced Settings** > "Share an SNI with a real
-service: proxy config routed by the hub's IP".
+exact addresses are accepted (IPv4 or IPv6, no ranges). Name the real service with
+`--backend`: without it, clients that are not on the list still reach Hedioum and routing
+by source changes nothing. `--source-ips` needs at least one listener behind the front
+proxy; the command stops with an error otherwise. Menu: **Advanced Settings** > "Share an
+SNI with a real service: proxy config routed by the hub's IP" (it asks for the same values
+and prints the same configuration).
+
+Know the trade-offs before you use it (the command prints them as warnings too):
+
+- **Everything from a listed address goes to the tunnel.** The proxy cannot tell the hub's
+  tunnel pipes from anything else the hub host sends to that port, so a browser, a
+  monitor or a panel client on the hub that uses the real service through these ports
+  breaks.
+- **One name, two TLS servers.** The same IP, port and SNI answer with Hedioum's TLS to the
+  hub and the real service's TLS to everyone else. Someone who can connect from the hub's
+  address, or compare what both sides see, can notice the difference. Let's Encrypt's
+  TLS-ALPN-01 check arrives from Let's Encrypt's addresses, so it reaches the real
+  service: if Hedioum has its own certificate for that name, keep port 80 (HTTP-01) on
+  Hedioum's HTTP decoy or forward `/.well-known/acme-challenge/` to it.
+- **A changed hub address fails silently.** If the hub's outgoing address changes (a new
+  IP, NAT, a second uplink), its pipes reach the real service and fail. Update the list
+  and reload the proxy. It only works when the hub reaches the proxy directly, not through
+  a CDN or a relay.
 
 ### Firewall
 
