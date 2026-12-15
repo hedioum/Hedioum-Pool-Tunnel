@@ -23,7 +23,7 @@ class TunnelTile : TileService() {
         val tile = qsTile ?: return
         tile.state = if (TunnelService.on) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= 29) {
-            tile.subtitle = if (TunnelService.on) getString(TunnelService.stateText()) else null
+            tile.subtitle = if (TunnelService.on) Lang.wrap(this).getString(TunnelService.stateText()) else null
         }
         tile.updateTile()
     }

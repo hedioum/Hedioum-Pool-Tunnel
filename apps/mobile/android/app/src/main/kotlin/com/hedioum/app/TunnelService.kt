@@ -41,7 +41,7 @@ class TunnelService : VpnService() {
         super.onCreate()
         current = this
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
+            NotificationChannel(CHANNEL, Lang.wrap(this).getString(R.string.channel), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
         )
         if (!started) {
             started = true
@@ -198,21 +198,21 @@ class TunnelService : VpnService() {
         stopSelf()
     }
 
-    private fun notification(): Notification = Notification.Builder(this, CHANNEL)
+    private fun notification(): Notification = Lang.wrap(this).let { text -> Notification.Builder(this, CHANNEL)
         .setSmallIcon(R.drawable.ic_tunnel)
         .setContentTitle(state.serverName() ?: getString(R.string.app_name))
-        .setContentText(getString(stateText()))
+        .setContentText(text.getString(stateText()))
         .setContentIntent(openApp())
         .setOngoing(true)
         .setCategory(Notification.CATEGORY_SERVICE)
         .setVisibility(Notification.VISIBILITY_SECRET)
         .addAction(
             Notification.Action.Builder(
-                null, getString(R.string.disconnect),
+                null, text.getString(R.string.disconnect),
                 PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
             ).build()
         )
-        .build()
+        .build() }
 
     private fun openApp(): PendingIntent =
         PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)

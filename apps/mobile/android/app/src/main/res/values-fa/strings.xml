@@ -4,5 +4,5 @@
     <string name="connected">وصل است</string>
     <string name="connecting">در حال اتصال…</string>
     <string name="reconnecting">در حال اتصال دوباره…</string>
-    <string name="disconnect">قطع اتصال</string>
+    <string name="disconnect">قطع کردن</string>
 </resources>

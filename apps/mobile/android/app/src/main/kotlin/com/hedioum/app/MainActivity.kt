@@ -101,6 +101,7 @@ class MainActivity : FlutterActivity() {
             }
             "language" -> {
                 getSharedPreferences("app", MODE_PRIVATE).edit().putString("language", call.arguments as String).apply()
+                Lang.save(this, call.arguments as String)
                 result.success(null)
             }
             "copy" -> {
@@ -174,6 +175,7 @@ class MainActivity : FlutterActivity() {
 
     private fun system(): Map<String, Any?> {
         val prefs = getSharedPreferences("app", MODE_PRIVATE)
+        prefs.getString("language", null)?.let { Lang.save(this, it) } // chosen before the file existed
         var always = false
         var lockdown = false
         val ask = Parcel.obtain()
