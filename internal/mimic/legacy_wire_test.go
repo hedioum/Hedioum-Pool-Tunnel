@@ -581,6 +581,10 @@ func TestOldHubRestoresExpiredGrace(t *testing.T) {
 				// The dial itself may pass on bytes it misreads; the tunnel must not work.
 				_, _ = a.Write([]byte("x"))
 			}
+			// The old hub closes with the rest of the greeting unread, which
+			// sends a reset. Over a real path the foreign has read the auth a
+			// round trip before that; on loopback, wait a moment to keep that order.
+			time.Sleep(300 * time.Millisecond)
 			c.Close()
 			ln.Close()
 			if <-firstAuthed {
