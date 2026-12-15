@@ -53,7 +53,44 @@ jobs:
           path: out/hedioum-client-*
       - uses: actions/upload-artifact@v5
         if: always()
+        with: {name: 'window-${{ matrix.arch }}', path: shots, retention-days: 1} # joined into screenshots-linux-…
+
+  # Every screen from made-up data, for the documentation (apps/mobile/lib/shots.dart),
+  # with the real window's pictures from the packages job: a job of its own, so the
+  # system tests do not wait for it.
+  screenshots:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, os: ubuntu-22.04}
+          - {arch: arm64, os: ubuntu-22.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with: {name: 'hedioum-linux-${{ matrix.arch }}', path: out}
+      - uses: actions/download-artifact@v6
         with: {name: 'window-${{ matrix.arch }}', path: shots}
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy xvfb dbus libgtk-3-0 libegl1 libgles2 libgl1-mesa-dri fonts-noto-color-emoji
+          mkdir /tmp/p && tar -C /tmp/p --strip-components=1 -xzf out/*.tar.gz
+      - name: Every screen
+        timeout-minutes: 25
+        run: |
+          LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 dbus-run-session -- xvfb-run -a -s '-screen 0 900x900x24' \
+            /tmp/p/usr/lib/hedioum-app/hedioum --shots shots --shots-name linux-ubuntu-22.04-${{ matrix.arch }}
+          n=$(grep -c . shots/linux-ubuntu-22.04-${{ matrix.arch }}-index.txt)
+          echo "$n pictures"; [ "$n" -ge 200 ]
+      - name: Name the pictures
+        if: always()
+        run: ./scripts/shots-name.sh shots linux-ubuntu-22.04-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: {name: 'screenshots-linux-ubuntu-22.04-${{ matrix.arch }}', path: shots, retention-days: 30}
 
   system:
     needs: packages
@@ -75,6 +112,12 @@ jobs:
         with: {name: 'hedioum-linux-${{ matrix.arch }}', path: packages}
       - run: CGO_ENABLED=0 go build -o /tmp/hedioum-tunnel ./cmd/hedioum
       - run: ./scripts/linux-e2e.sh ${{ matrix.image }} packages /tmp/hedioum-tunnel shots
+      - name: Name the pictures
+        if: always()
+        run: |
+          os=$(echo '${{ matrix.image }}' | tr ':/' '--' | sed 's/-latest$//')-${{ matrix.arch }}
+          echo "SHOTS_OS=$os" >>"$GITHUB_ENV"
+          ./scripts/shots-name.sh shots "linux-$os"
       - uses: actions/upload-artifact@v5
         if: always()
-        with: {name: 'shots-${{ matrix.arch }}-${{ strategy.job-index }}', path: shots}
+        with: {name: 'screenshots-linux-${{ env.SHOTS_OS }}', path: shots, retention-days: 30}

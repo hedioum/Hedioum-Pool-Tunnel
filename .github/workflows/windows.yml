@@ -137,7 +137,17 @@ jobs:
         with: {name: hedioum-windows-x64-setup, path: setup}
       - uses: actions/download-artifact@v6
         with: {name: test-server, path: server}
+      - uses: actions/download-artifact@v6
+        with: {name: hedioum-window-x64, path: window}
+      - name: Screenshots
+        timeout-minutes: 25
+        run: ./scripts/windows-shots.ps1 window (Get-Item setup/*-setup.exe).FullName shots ${{ matrix.os }}
       - run: ./scripts/windows-e2e.ps1 (Get-Item setup/*-setup.exe).FullName server/hedioum-tunnel.exe shots
+        if: ${{ !cancelled() }}
+      - name: Name the pictures
+        if: always()
+        shell: bash
+        run: ./scripts/shots-name.sh shots ${{ matrix.os }}
       - uses: actions/upload-artifact@v5
         if: always()
-        with: {name: 'shots-${{ matrix.os }}', path: shots}
+        with: {name: 'screenshots-${{ matrix.os }}', path: shots, retention-days: 30}

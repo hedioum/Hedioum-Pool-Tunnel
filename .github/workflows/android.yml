@@ -9,7 +9,7 @@ on:
   push:
     branches: ['feature/android-client']
   pull_request:
-    paths: ['apps/mobile/**', 'cmd/hedioum-android/**', 'internal/**', 'go.mod', '.github/workflows/android.yml']
+    paths: ['apps/mobile/**', 'cmd/hedioum-android/**', 'internal/**', 'go.mod', 'scripts/android-shots.sh', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
@@ -81,3 +81,39 @@ jobs:
           path: |
             out/*.apk
             out/*.apk.sha256
+
+  # Every screen from made-up data on an emulator, for the documentation. A build of its
+  # own for the emulator's x86_64, with the throwaway debug signature: never released.
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - name: Flutter
+        run: |
+          git clone -q --depth 1 -b 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - name: Build for the emulator
+        working-directory: apps/mobile
+        run: |
+          flutter pub get --enforce-lockfile
+          ./build-go.sh x86_64
+          flutter build apk --release --target-platform android-x64
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Every screen
+        timeout-minutes: 40
+        run: ./scripts/android-shots.sh apps/mobile/build/app/outputs/flutter-apk/app-release.apk shots ${{ matrix.api }}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: {name: 'screenshots-android-api${{ matrix.api }}', path: shots, retention-days: 30}

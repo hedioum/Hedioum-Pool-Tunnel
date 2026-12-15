@@ -69,9 +69,12 @@ jobs:
         timeout-minutes: 4
         run: ./scripts/macos-setup-flow.sh shots
       - name: App screenshots
-        if: hashFiles('out/*.dmg') != ''
-        timeout-minutes: 4
-        run: ./scripts/macos-screenshots.sh /Applications/Hedioum.app shots
+        if: ${{ !cancelled() && hashFiles('out/*.dmg') != '' }}
+        timeout-minutes: 15
+        run: ./scripts/macos-screenshots.sh /Applications/Hedioum.app shots ${{ matrix.os }}
+      - name: Name the pictures
+        if: always()
+        run: ./scripts/shots-name.sh shots ${{ matrix.os }}
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -84,3 +87,4 @@ jobs:
         with:
           name: screenshots-${{ matrix.os }}
           path: shots
+          retention-days: 30
