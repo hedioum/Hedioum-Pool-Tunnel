@@ -236,9 +236,9 @@ func (h *Helper) handle(req Request) Response {
 		h.mu.Lock()
 		old := h.store.Settings
 		h.mu.Unlock()
-		// Auto-connect alone does not concern a running connection.
+		// Auto-connect and updates do not concern a running connection.
 		cmp := n
-		cmp.AutoConnect = old.AutoConnect
+		cmp.AutoConnect, cmp.UpdateCheck, cmp.UpdateAuto = old.AutoConnect, old.UpdateCheck, old.UpdateAuto
 		restart := fmt.Sprint(cmp) != fmt.Sprint(old)
 		err = h.change(restart, func(s *Store) error { s.Settings = n; return nil })
 	case "repair":

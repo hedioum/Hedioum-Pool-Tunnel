@@ -31,6 +31,13 @@ const (
 	ModeProxy  = "proxy"  // a local SOCKS5 port, set as the system proxy
 )
 
+// How often Settings.UpdateCheck looks for a release.
+const (
+	UpdateDaily  = "daily"
+	UpdateWeekly = "weekly"
+	UpdateNever  = "never"
+)
+
 // Connection states.
 const (
 	StateDisconnected = "disconnected"
@@ -86,6 +93,11 @@ type Settings struct {
 	// On a phone: "only" these applications use the tunnel, or all "except" them.
 	AppsMode string   `json:"apps_mode,omitempty"`
 	Apps     []string `json:"apps,omitempty"`
+
+	// How often to look for a new release: "" (daily), "daily", "weekly" or "never".
+	UpdateCheck string `json:"update_check"`
+	// Install a verified release by itself while the tunnel is idle; never on a phone.
+	UpdateAuto bool `json:"update_auto"`
 }
 
 // DefaultSettings are used until the user changes something.
@@ -112,6 +124,11 @@ func (s *Settings) Validate() error {
 	}
 	if s.AppsMode != "" && s.AppsMode != "only" && s.AppsMode != "except" || len(s.Apps) > 1000 {
 		return errors.New("bad list of applications")
+	}
+	switch s.UpdateCheck {
+	case "", UpdateDaily, UpdateWeekly, UpdateNever:
+	default:
+		return fmt.Errorf("unknown update interval %q", s.UpdateCheck)
 	}
 	_, err := NewRules(false, nil, s.Direct)
 	return err
