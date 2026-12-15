@@ -40,10 +40,12 @@ func TestReplayJournalCompacts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "replay")
 	var data []byte
 	rec := make([]byte, journalRecord)
-	copy(rec, saltKey([]byte("old")))
+	k := saltKey([]byte("old"))
+	copy(rec, k[:])
 	binary.BigEndian.PutUint64(rec[16:], uint64(time.Now().Add(-time.Hour).Unix()))
 	data = append(data, rec...)
-	copy(rec, saltKey([]byte("live")))
+	k = saltKey([]byte("live"))
+	copy(rec, k[:])
 	binary.BigEndian.PutUint64(rec[16:], uint64(time.Now().Add(time.Hour).Unix()))
 	data = append(data, rec...)
 	data = append(data, 1, 2, 3) // torn
@@ -71,5 +73,34 @@ func TestReplayJournalUnwritable(t *testing.T) {
 	}
 	if !f.Accept([]byte("x")) || f.Accept([]byte("x")) {
 		t.Fatal("memory-only filter broken")
+	}
+}
+
+// TestReplayFilterForgetsOldestWhenFull: a full filter drops its oldest entries,
+// never the newest, and does not forget everything at once.
+func TestReplayFilterForgetsOldestWhenFull(t *testing.T) {
+	f := NewReplayFilter(8)
+	var salts [][]byte
+	for i := 0; i < 8; i++ {
+		s := bytes.Repeat([]byte{byte(i)}, 32)
+		salts = append(salts, s)
+		f.Accept(s)
+		f.mu.Lock()
+		f.seen[saltKey(s)] -= int64(8 - i) // older salts expire first
+		f.mu.Unlock()
+	}
+	f.Accept(bytes.Repeat([]byte{99}, 32)) // full: evicts the oldest quarter
+	if f.Accept(salts[7]) || f.Accept(salts[6]) {
+		t.Fatal("a recent salt was forgotten")
+	}
+	if !f.Accept(salts[0]) {
+		t.Fatal("the oldest salt was kept in a full filter")
+	}
+}
+
+// TestReplayTTLCoversAMonth: a recorded login is refused for 30 days.
+func TestReplayTTLCoversAMonth(t *testing.T) {
+	if replayTTL < 30*24*time.Hour {
+		t.Fatalf("replay TTL %v is shorter than 30 days", replayTTL)
 	}
 }

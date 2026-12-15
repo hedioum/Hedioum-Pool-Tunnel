@@ -53,9 +53,9 @@ func (f *ReplayFilter) load(path string, now time.Time) error {
 		if _, err := io.ReadFull(r, rec); err != nil {
 			return nil // EOF, or a torn last record from a crash: ignore it
 		}
-		exp := time.Unix(int64(binary.BigEndian.Uint64(rec[16:])), 0)
-		if exp.After(now) && len(f.seen) < f.maxSize {
-			f.seen[string(rec[:16])] = exp
+		exp := int64(binary.BigEndian.Uint64(rec[16:]))
+		if exp > now.Unix() && len(f.seen) < f.maxSize {
+			f.seen[replayKey(rec[:16])] = exp
 		}
 	}
 }
@@ -73,11 +73,11 @@ func (f *ReplayFilter) compact(path string, now time.Time) error {
 	w := bufio.NewWriter(tmp)
 	rec := make([]byte, journalRecord)
 	for k, exp := range f.seen {
-		if !exp.After(now) {
+		if exp <= now.Unix() {
 			continue
 		}
-		copy(rec, k)
-		binary.BigEndian.PutUint64(rec[16:], uint64(exp.Unix()))
+		copy(rec, k[:])
+		binary.BigEndian.PutUint64(rec[16:], uint64(exp))
 		if _, err := w.Write(rec); err != nil {
 			tmp.Close()
 			return err
@@ -102,13 +102,13 @@ func (f *ReplayFilter) compact(path string, now time.Time) error {
 }
 
 // appendJournal records one accepted salt. Caller holds f.mu.
-func (f *ReplayFilter) appendJournal(key string, exp time.Time) {
+func (f *ReplayFilter) appendJournal(key replayKey, exp int64) {
 	if f.journal == nil {
 		return
 	}
 	var rec [journalRecord]byte
-	copy(rec[:], key)
-	binary.BigEndian.PutUint64(rec[16:], uint64(exp.Unix()))
+	copy(rec[:], key[:])
+	binary.BigEndian.PutUint64(rec[16:], uint64(exp))
 	if _, err := f.journal.Write(rec[:]); err != nil {
 		return
 	}
@@ -139,7 +139,7 @@ func (f *ReplayFilter) Close() error {
 
 // saltKey is the map and journal key of a salt: the first 16 bytes of its
 // SHA-256 (fixed size; salts are high-entropy, so collisions do not matter).
-func saltKey(salt []byte) string {
+func saltKey(salt []byte) replayKey {
 	h := sha256.Sum256(salt)
-	return string(h[:16])
+	return replayKey(h[:16])
 }
