@@ -227,7 +227,7 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 		},
 		{
 			Name:   "minconnections",
-			Prompt: &survey.Input{Message: "Min Physical Connections (Warm-up pool baseline):", Default: "10"},
+			Prompt: &survey.Input{Message: "Min Physical Connections (Warm-up pool baseline):", Default: "6"},
 		},
 		{
 			Name:   "maxconnections",
@@ -296,7 +296,7 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 	// Safely parse all integer inputs, falling back to defaults if empty or invalid (0)
 	node.TargetPort = clampPort(answers.TargetPort, 22)
 	node.LocalSocksPort = clampPort(answers.LocalSocksPort, clampPort(suggestedSocksPort, socksPortBase))
-	node.MinConnections = safeAtoi(answers.MinConnections, 10)
+	node.MinConnections = safeAtoi(answers.MinConnections, 6)
 	node.MaxConnections = safeAtoi(answers.MaxConnections, 20)
 	node.BandwidthLimitMbps = safeAtoi(answers.BandwidthLimit, 8)
 	node.BandwidthJitterMbps = safeAtoi(answers.BandwidthJitter, 2)

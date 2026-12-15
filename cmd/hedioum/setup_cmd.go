@@ -61,9 +61,9 @@ func expandMimics(spec string) ([]string, error) {
 func speedProfile(name string) (min, max, bw, jitter int) {
 	switch name {
 	case "high-speed":
-		return 15, 40, 60, 15 // ~ up to ~40*60 Mbps aggregate
+		return 10, 40, 60, 15 // ~ up to ~40*60 Mbps aggregate; the pool grows under load
 	default: // "balanced" / ""
-		return 10, 20, 8, 2
+		return 6, 20, 8, 2
 	}
 }
 

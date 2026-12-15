@@ -47,7 +47,7 @@ systemctl start hedioum.service
 ./hedioum-tunnel install
 hedioum-tunnel setup-iran \
   --alias DE-01 --target <FOREIGN_IP>:22 --socks-port 40001 --token <hex> \
-  --min 10 --max 20 --bw 8 --jitter 2
+  --min 6 --max 20 --bw 8 --jitter 2
 systemctl start hedioum.service
 hedioum-tunnel add-node --alias NL-02 --target <IP>:22 --socks-port 40002 --token <hex>
 hedioum-tunnel remove-node --alias NL-02
