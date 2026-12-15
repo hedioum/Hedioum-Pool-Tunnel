@@ -86,7 +86,9 @@ func NewDecoyProfile(seed string) DecoyProfile {
 	return DecoyProfile{
 		apacheServer: ver,
 		lastModified: lm.UTC().Format(http.TimeFormat), // "... GMT" (not "UTC")
-		etagSuffix:   fmt.Sprintf("%x", binary.BigEndian.Uint64(h[8:16])),
+		// Apache's default ETag is "<size>-<mtime in microseconds>" in hex: the
+		// same moment as Last-Modified, plus the sub-second part it drops.
+		etagSuffix: fmt.Sprintf("%x", lm.UnixMicro()+int64(binary.BigEndian.Uint32(h[8:12])%1000000)),
 	}
 }
 

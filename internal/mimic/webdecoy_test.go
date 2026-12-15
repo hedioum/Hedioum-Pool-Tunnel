@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -147,5 +148,22 @@ func TestHTTPPortHandler(t *testing.T) {
 	// gzip for a gzip client, with Apache's -gzip ETag suffix.
 	if got := req(site, "GET / HTTP/1.1\r\nHost: h\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n"); !strings.Contains(got, "Content-Encoding: gzip") || !strings.Contains(got, `-gzip"`) {
 		t.Fatalf("gzip: %q", got[:200])
+	}
+}
+
+// TestETagIsApacheMTime: the ETag's second half is the Last-Modified moment in
+// microseconds (hex), as Apache's default FileETag MTime Size produces.
+func TestETagIsApacheMTime(t *testing.T) {
+	p := NewDecoyProfile("some-token")
+	lm, err := http.ParseTime(p.lastModified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	us, err := strconv.ParseInt(p.etagSuffix, 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := us - lm.UnixMicro(); d < 0 || d >= 1000000 {
+		t.Fatalf("etag mtime %d is not within the Last-Modified second %d", us, lm.UnixMicro())
 	}
 }
