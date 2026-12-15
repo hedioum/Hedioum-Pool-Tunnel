@@ -57,7 +57,7 @@ You no longer need a separate SOCKS or VPN app. Every app does the same things:
 - Persian and English throughout, right-to-left first. Light and dark. The apps follow
   your reduced-motion and text-size settings.
 
-### Server: core security audit
+### Server: core security audit (#54)
 
 - **Probe resistance.** Every listener answers a stranger in its own protocol and never
   with an error of its own:
@@ -99,13 +99,14 @@ You no longer need a separate SOCKS or VPN app. Every app does the same things:
   HAProxy front proxy on 127.0.0.1, with the PROXY protocol, and share 443 with a panel
   or other services. `hedioum-tunnel front-proxy` prints the matching configuration. See
   [docs/FRONT_PROXY.md](https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/FRONT_PROXY.md).
-- **Routing by source IP** (#50): with `front-proxy --by-source --source-ips …` the
-  tunnel can share an SNI with a real service. Listed addresses reach the tunnel; every
-  other address reaches the real service with its own certificate.
-- **SOCKS5 egress upstream** (#52): `edit-foreign --egress-upstream host:port` sends the
-  foreign's outgoing TCP and UDP through a local SOCKS5 proxy, for example a 3x-ui inbound
-  that routes through WARP. It fails closed: when the proxy is down nothing leaves
-  directly.
+- **Routing by source IP** (#50): `front-proxy --source-ips HUB_IP` lets the tunnel
+  share an SNI with a real service. Listed addresses reach the tunnel; every other address
+  reaches the real service with its own certificate.
+- **SOCKS5 egress upstream** (#55): `edit-foreign --egress-upstream 127.0.0.1:PORT` sends
+  the foreign's outgoing TCP and UDP through a SOCKS5 proxy on the same host, for example
+  a 3x-ui inbound that routes through WARP. It fails closed: when the proxy is down
+  nothing leaves directly. The SSRF checks stay in front of the proxy. See
+  [docs/EGRESS_UPSTREAM.md](https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/EGRESS_UPSTREAM.md).
 
 ### Connection pool
 
