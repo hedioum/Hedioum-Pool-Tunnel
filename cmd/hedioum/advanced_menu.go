@@ -32,10 +32,11 @@ func runForeignAdvancedMenu(cfg *config.AppConfig) {
 		optProxy := fmt.Sprintf("Front proxy (nginx / HAProxy shares a port such as 443)   [%s]", onOff(foreignProxyOn(cfg)))
 		optSource := "Share an SNI with a real service: proxy config routed by the hub's IP"
 		optToken := "Pairing token for the hub"
+		optUp := fmt.Sprintf("Outgoing traffic: direct, or hand it to a SOCKS5 proxy on this host   [%s]", upstreamLabel(cfg))
 		var choice string
 		if err := survey.AskOne(&survey.Select{
 			Message: "Advanced settings (everything here is off unless you turn it on):",
-			Options: []string{optProxy, optSource, optToken, "Back"},
+			Options: []string{optProxy, optSource, optToken, optUp, "Back"},
 		}, &choice); err != nil || choice == "Back" {
 			return
 		}
@@ -46,6 +47,8 @@ func runForeignAdvancedMenu(cfg *config.AppConfig) {
 			showForeignConfigBySource(cfg)
 		case optToken:
 			cmdPairingToken(nil)
+		case optUp:
+			runEgressUpstreamMenu(cfg)
 		}
 	}
 }

@@ -61,6 +61,17 @@ func (cfg *AppConfig) Validate() error {
 				return fmt.Errorf("decoy sshd port %d is also used by %s", cfg.DecoyPort, other)
 			}
 		}
+		if cfg.EgressUpstream != "" {
+			norm, err := NormalizeEgressUpstream(cfg.EgressUpstream, cfg.EgressUpstreamRemote)
+			if err != nil {
+				return fmt.Errorf("egress_upstream: %w", err)
+			}
+			if norm != cfg.EgressUpstream {
+				return fmt.Errorf("egress_upstream %q must be written as %s", cfg.EgressUpstream, norm)
+			}
+		} else if cfg.EgressUpstreamNames || cfg.EgressUpstreamRemote {
+			return fmt.Errorf("egress_upstream_names and egress_upstream_allow_remote need egress_upstream")
+		}
 	case "iran":
 		aliases := map[string]bool{}
 		socks := map[string]string{}

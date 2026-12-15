@@ -96,6 +96,7 @@ func cmdSetupForeign(args []string) {
 	decoyStyle := fs.String("decoy-style", "apache", "camouflage persona: apache|directadmin")
 	egressMode := fs.String("egress-mode", "ipv4", "egress family: ipv4|ipv6|dual")
 	bindIP := fs.String("egress-bind-ip", "", "optional egress source IP")
+	upstream := addUpstreamFlags(fs, &config.AppConfig{})
 	moveSSH := fs.Bool("move-ssh", false, "relocate OpenSSH to --decoy-port")
 	httpDecoyPort := fs.Int("http-decoy-port", 80, "plaintext web decoy port (0 to disable)")
 	token := fs.String("token", "", "auth token (generated if empty)")
@@ -260,6 +261,9 @@ func cmdSetupForeign(args []string) {
 		AuthToken:         tok,
 		Persona:           chosenPersona,
 		Mimics:            mimicList,
+	}
+	if err := upstream.apply(cfg); err != nil {
+		fail("--egress-upstream: %v", err)
 	}
 	if err := config.SaveConfig(cfg); err != nil {
 		fail("failed to save config: %v", err)
