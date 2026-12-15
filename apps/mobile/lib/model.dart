@@ -214,7 +214,7 @@ class SocketLink implements Link {
   @override
   Stream<Map<String, dynamic>> ask(Map<String, dynamic> request) async* {
     // The service on a desktop leaves the steps around it to the command line tool.
-    if (Desktop.on && const {'add', 'share', 'server-check', 'server-setup', 'server-update', 'diag'}.contains(request['cmd'])) {
+    if (Desktop.on && Desktop.viaTool(request['cmd'])) {
       yield* Desktop.ask(request);
       return;
     }

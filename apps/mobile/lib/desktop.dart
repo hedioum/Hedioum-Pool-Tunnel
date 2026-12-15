@@ -7,41 +7,80 @@ import 'package:flutter/services.dart';
 
 import 'model.dart';
 
-/// The window on a Linux desktop. The service runs as root; everything else this window
-/// needs is done by the command line tool with the user's own rights.
+/// The window on a Linux or Windows desktop. The service runs as root or as the local
+/// system; everything else this window needs is done by the command line tool with the
+/// user's own rights.
 class Desktop {
-  static bool get on => defaultTargetPlatform == TargetPlatform.linux;
-  static const _channel = MethodChannel('hedioum'); // see linux/runner/my_application.cc
+  static bool get on => linux || windows;
+  static bool get linux => defaultTargetPlatform == TargetPlatform.linux;
+  static bool get windows => defaultTargetPlatform == TargetPlatform.windows;
+  // See linux/runner/my_application.cc and windows/runner/flutter_window.cpp.
+  static const _channel = MethodChannel('hedioum');
   static const _program = '/usr/bin/hedioum-client';
   static const socket = '/run/hedioum-client.sock';
   static const _maxFile = 64 * 1024;
 
-  /// Runs the tool. What it needs goes through stdin, never through the arguments, which
-  /// every user of the computer can read.
-  static Future<(Process, Stream<List<int>>)> _start(String command, List<int> input) async {
+  /// Whether a request goes through the tool rather than the service's socket. Dart cannot
+  /// open the Windows service's named pipe, so there every request does.
+  static bool viaTool(String? cmd) => windows || const {'add', 'share', 'server-check', 'server-setup', 'server-update', 'diag'}.contains(cmd);
+
+  /// Runs the tool: its output lines and its exit code. What it needs goes through stdin,
+  /// never through the arguments, which every user of the computer can read.
+  static Future<(Stream<String>, Future<int>)> _start(String command, List<int> input) async {
+    if (windows) return _startHidden(command, input);
     final p = await Process.start(_program, [command]);
     unawaited(p.stderr.drain<void>());
     p.stdin.add(input);
     unawaited(p.stdin.close().catchError((_) {}));
-    return (p, p.stdout);
+    return (p.stdout.transform(utf8.decoder).transform(const LineSplitter()), p.exitCode);
+  }
+
+  static int _runs = 0;
+  static final _lines = <int, StreamController<String>>{};
+
+  /// On Windows the window starts the tool itself, next to its own program and without a
+  /// console window, which Dart would flash up at every request.
+  static (Stream<String>, Future<int>) _startHidden(String command, List<int> input) {
+    if (_runs == 0) {
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'line') _lines[call.arguments['id']]?.add(call.arguments['line'] as String);
+      });
+    }
+    final id = ++_runs;
+    final lines = StreamController<String>();
+    _lines[id] = lines;
+    final exit = _channel
+        .invokeMethod<int>('run', {'id': id, 'command': command, 'input': Uint8List.fromList(input)})
+        .then((code) => code ?? -1)
+        .whenComplete(() => _lines.remove(id)?.close());
+    return (lines.stream, exit);
   }
 
   static Stream<Map<String, dynamic>> ask(Map<String, dynamic> request) async* {
-    final (_, out) = await _start('ask', utf8.encode(jsonEncode(request)));
-    await for (final line in out.transform(utf8.decoder).transform(const LineSplitter())) {
+    final (lines, _) = await _start('ask', utf8.encode(jsonEncode(request)));
+    await for (final line in lines) {
       yield jsonDecode(line);
     }
   }
 
   static Future<String> _run(String command, List<int> input) async {
-    final (p, out) = await _start(command, input);
-    final text = await out.transform(utf8.decoder).join();
-    if (await p.exitCode != 0) throw PlatformException(code: command);
+    final (lines, exit) = await _start(command, input);
+    final text = (await lines.toList()).join('\n');
+    if (await exit != 0) throw PlatformException(code: command);
     return text;
   }
 
   /// Makes this user the owner of a running service. The system asks for the password.
   static Future<bool> takeOver() async {
+    if (windows) {
+      try {
+        final (lines, exit) = await _start('take-over', const []);
+        unawaited(lines.drain<void>());
+        return await exit == 0;
+      } on PlatformException {
+        return false;
+      }
+    }
     try {
       final id = (await Process.run('id', ['-u'])).stdout.toString().trim();
       return (await Process.run('pkexec', [_program, 'install', '--uid', id])).exitCode == 0;
@@ -52,11 +91,13 @@ class Desktop {
 
   static String get _dir {
     final env = Platform.environment;
+    if (windows) return '${env['APPDATA']}\\Hedioum';
     return '${env['XDG_CONFIG_HOME'] ?? '${env['HOME']}/.config'}/hedioum';
   }
 
-  static File get _settings => File('$_dir/language');
-  static File get prefs => File('$_dir/ui.json');
+  static String get _sep => windows ? '\\' : '/';
+  static File get _settings => File('$_dir${_sep}language');
+  static File get prefs => File('$_dir${_sep}ui.json');
 
   static Future<Object?> call(String name, Object? arguments) async {
     switch (name) {
