@@ -175,11 +175,15 @@ func handleOpenFirewall() {
 	}
 
 	if usesLocalSSHDecoy(cfg) {
-		switch changed, err := sysutil.ExemptLoopbackFromSSHDPenalties(); {
+		changed, warning, err := sysutil.ExemptLoopbackFromSSHDPenalties()
+		switch {
 		case err != nil:
 			color.Yellow("[-] sshd: %v", err)
 		case changed:
 			color.Green("[✓] sshd no longer penalizes the connections the SSH mimic forwards from loopback.")
+		}
+		if warning != "" {
+			color.Yellow("[!] %s", warning)
 		}
 	}
 

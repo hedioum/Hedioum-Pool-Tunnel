@@ -270,6 +270,11 @@ func cmdSetupForeign(args []string) {
 			color.Yellow("[!] Could not record the fresh setup (%v); old-hub grace stays on for a week.", err)
 		}
 	}
+	if usesLocalSSHDecoy(cfg) {
+		if w := sysutil.SSHDPasswordWarning(); w != "" {
+			color.Yellow("[!] %s", w)
+		}
+	}
 	if chosenPersona != "" {
 		color.Green("[✓] Persona: %s (SSH backbone + %d coherent mimics).", chosenPersona, len(types)-1)
 	}

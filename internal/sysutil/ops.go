@@ -288,6 +288,20 @@ func rollback(oldUnit []byte) {
 	color.Yellow("[-] System has been successfully rolled back to the previous version.")
 }
 
+// sshdListensOn reports whether sshd's effective config listens on port.
+func sshdListensOn(port int) bool {
+	dump, err := exec.Command(sshdBinary(), "-T").Output()
+	if err != nil {
+		return true // unknown: assume yes
+	}
+	for _, p := range sshdPorts(string(dump)) {
+		if p == port {
+			return true
+		}
+	}
+	return false
+}
+
 // Uninstall safely purges all Hedioum components from the server
 func Uninstall() {
 	color.Yellow("[*] Stopping and disabling Hedioum service...")
@@ -303,12 +317,22 @@ func Uninstall() {
 	os.Remove(binaryPath)
 	os.Remove(backupPath)
 
-	if isUFWActive() {
+	color.Yellow("[*] Removing hedioum's sshd drop-ins...")
+	ports, err := RemoveSSHDDropIns()
+	switch {
+	case err != nil:
+		color.Red("[!] %v", err)
+	case ports != nil:
+		color.Green("[✓] sshd drop-ins removed; sshd now listens on %v.", ports)
+	}
+	if isUFWActive() && !sshdListensOn(2022) { // never remove the way in
 		color.Yellow("[*] Removing UFW firewall rule for port 2022...")
 		exec.Command("ufw", "delete", "allow", "2022/tcp").Run()
 	}
 
 	color.Green("[✓] Hedioum has been completely removed from this system.")
-	color.HiRed("IMPORTANT: Remember to manually change your SSH port back to 22 in '/etc/ssh/sshd_config' if you moved it during installation!")
+	if ports == nil {
+		color.HiRed("IMPORTANT: if you moved SSH during installation, change its port back in '/etc/ssh/sshd_config' yourself.")
+	}
 	os.Exit(0)
 }
