@@ -94,10 +94,11 @@ func TestDecoyProfileDeterministicAndUnique(t *testing.T) {
 		t.Fatalf("profiles not diverse enough across tokens: only %d distinct of 8", len(seen))
 	}
 
-	// Realism: the Server string is a genuine Apache-on-Ubuntu version; the
-	// Last-Modified is a valid HTTP-date ending in GMT.
+	// Realism: the Server string is the host's Apache (or, off a known
+	// distribution, a genuine Apache-on-Ubuntu version); the Last-Modified is a
+	// valid HTTP-date ending in GMT.
 	p := NewDecoyProfile("realism")
-	ok := false
+	ok := p.apacheServer == hostInfo().apacheServer()
 	for _, v := range apacheVersions {
 		if p.apacheServer == v {
 			ok = true

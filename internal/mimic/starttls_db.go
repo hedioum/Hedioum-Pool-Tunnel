@@ -239,7 +239,11 @@ var mysqlVersions = []string{
 // (a server that has been up for a while has handed out some ids already).
 func mysqlProfile(seed string) (string, uint32) {
 	h := sha256.Sum256([]byte("hedioum-mysql\x00" + seed))
-	return mysqlVersions[int(h[0])%len(mysqlVersions)], 8 + uint32(binary.BigEndian.Uint16(h[1:3]))%5000
+	ver := hostInfo().mysql
+	if ver == "" { // not a known distribution: a stock Ubuntu version
+		ver = mysqlVersions[int(h[0])%len(mysqlVersions)]
+	}
+	return ver, 8 + uint32(binary.BigEndian.Uint16(h[1:3]))%5000
 }
 
 // mysqlPacket frames a payload with the 3-byte length and sequence id.

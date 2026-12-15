@@ -58,7 +58,9 @@ func verbArg(line string) (string, string) {
 }
 
 // smtpGreeting is the Postfix banner of the persona.
-func smtpGreeting(host string) string { return "220 " + host + " ESMTP Postfix (Ubuntu)" }
+func smtpGreeting(host string) string {
+	return "220 " + host + " ESMTP Postfix" + hostInfo().postfixTag()
+}
 
 // runSMTP plays Postfix on conn. inTLS is true on smtps and after STARTTLS. It
 // returns true only when the peer issued STARTTLS (before TLS) and was told to
@@ -219,7 +221,7 @@ func imapGreeting(inTLS bool) string {
 	if inTLS {
 		caps = imapCapsTLS
 	}
-	return "* OK [CAPABILITY " + caps + "] Dovecot (Ubuntu) ready."
+	return "* OK [CAPABILITY " + caps + "] Dovecot" + hostInfo().dovecotTag() + " ready."
 }
 
 // runIMAP plays Dovecot's pre-login state on conn. It returns true only when the
