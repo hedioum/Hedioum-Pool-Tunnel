@@ -46,3 +46,27 @@ func TestLooksLikeKexInit(t *testing.T) {
 		}
 	}
 }
+
+// TestReopenIsSaved: a grace re-opened by an old hub survives a restart.
+func TestReopenIsSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy-hub")
+	if err := MarkNoLegacyHubs(path); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCompat("auto", path)
+	if c.Grace() {
+		t.Fatal("a fresh setup (marker written) starts with the grace")
+	}
+	c.Reopen()
+	if !NewCompat("auto", path).Grace() {
+		t.Fatal("the re-opened grace was lost on restart")
+	}
+}
+
+// TestUpdateStartsWithGrace: an update (state file missing) keeps the grace, as
+// its hubs may still be old.
+func TestUpdateStartsWithGrace(t *testing.T) {
+	if !NewCompat("auto", filepath.Join(t.TempDir(), "legacy-hub")).Grace() {
+		t.Fatal("an updated install starts without the grace")
+	}
+}

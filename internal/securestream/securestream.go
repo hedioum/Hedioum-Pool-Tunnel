@@ -376,6 +376,9 @@ func fillRandom(b []byte) {
 	}
 }
 
+// SaltSize is the length of the client salt that starts a client's auth.
+const SaltSize = saltSize
+
 // IsClientAuth reports whether b starts with a valid client salt and auth frame
 // for token (the first bytes ClientHandshake writes). It checks the frame
 // offline and does not touch any replay filter.

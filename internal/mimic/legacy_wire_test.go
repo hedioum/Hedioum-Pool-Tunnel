@@ -18,6 +18,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -605,5 +606,98 @@ func TestOldHubRestoresExpiredGrace(t *testing.T) {
 				func(c net.Conn) (net.Conn, error) { return serve(c) },
 				func(c net.Conn) (net.Conn, error) { return legacyDial(proto, c, token) })
 		})
+	}
+}
+
+// recordingConn keeps every byte written through it.
+type recordingConn struct {
+	net.Conn
+	mu  sync.Mutex
+	out []byte
+}
+
+func (r *recordingConn) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	r.out = append(r.out, p...)
+	r.mu.Unlock()
+	return r.Conn.Write(p)
+}
+
+// TestResentOldLoginKeepsGraceClosed: a recorded login of an old hub, resent
+// after the grace ended (banner, pause, rest, as an old hub sends it), must not
+// re-open the grace: its salt was accepted before, so the replay filter refuses it.
+func TestResentOldLoginKeepsGraceClosed(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	sshd, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sshd.Close()
+	go func() {
+		for {
+			c, err := sshd.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = c.Write([]byte(defaultSSHBanner))
+				_, _ = io.Copy(io.Discard, c)
+			}()
+		}
+	}()
+	compat := NewCompat("auto", "")
+	srv := newServerWithCompat("ssh", token, nil, compat).(*SSHMimic)
+	srv.DecoyAddr = sshd.Addr().String()
+	serve := func(c net.Conn) (net.Conn, error) {
+		a, replay, err := srv.Accept(c)
+		if err != nil && replay != nil {
+			go srv.ProxyDecoy(replay)
+		}
+		return a, err
+	}
+
+	// 1. The old hub logs in while the grace is on; an observer records it.
+	var rec *recordingConn
+	echoPair(t, serve, func(c net.Conn) (net.Conn, error) {
+		rec = &recordingConn{Conn: c}
+		return legacyDial("ssh", rec, token)
+	})
+	rec.mu.Lock()
+	recorded := append([]byte(nil), rec.out...)
+	rec.mu.Unlock()
+	nl := bytes.IndexByte(recorded, '\n')
+	if nl < 0 || len(recorded) < nl+1+securestream.SaltSize {
+		t.Fatalf("recorded login too short: %d bytes", len(recorded))
+	}
+
+	// 2. A month later the grace is gone; the observer resends the login.
+	compat.mu.Lock()
+	compat.lastLegacy = time.Now().Add(-30 * 24 * time.Hour)
+	compat.mu.Unlock()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			_, _ = serve(c)
+		}
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := readBannerConn(c); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Write(recorded[:nl+1])
+	time.Sleep(200 * time.Millisecond)
+	_, _ = c.Write(recorded[nl+1:])
+	time.Sleep(500 * time.Millisecond)
+	if compat.Grace() {
+		t.Fatal("a resent old-hub login re-opened the grace")
 	}
 }

@@ -133,7 +133,8 @@ func (m *TLSMimic) accept(conn net.Conn, onSilent func(net.Conn)) (net.Conn, net
 		// Only hubs of v0.11 or older (no mark) may need a moment first (Compat).
 		if !m.Compat.Grace() {
 			replay := tapLegacy(buildReplayConn(tlsConn, rec), m.Compat, false, func(b []byte) bool {
-				return isTLSClientAuth(b, m.Token, servedFP)
+				return isTLSClientAuth(b, m.Token, servedFP) &&
+					(m.Filter == nil || m.Filter.Accept(b[len(tlsAuthMagic):len(tlsAuthMagic)+tlsNonceLen]))
 			})
 			return nil, replay, securestream.ErrAuth // decoy greets now
 		}

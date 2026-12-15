@@ -361,7 +361,10 @@ func performServerHandshake(conn net.Conn, expectedToken string, filter *secures
 		if !compat.Grace() {
 			// sshd sends its KEXINIT right after the banner exchange; hand over now.
 			replay := tapLegacy(buildReplayConn(conn, rec), compat, true, func(b []byte) bool {
-				return securestream.IsClientAuth(expectedToken, b)
+				// A valid login whose salt was never accepted: a resent
+				// (recorded) login must not re-open the grace.
+				return securestream.IsClientAuth(expectedToken, b) &&
+					(filter == nil || filter.Accept(b[:securestream.SaltSize]))
 			})
 			return nil, replay, errSilentAfterBanner
 		}

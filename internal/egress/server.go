@@ -48,6 +48,11 @@ var replayJournalPath = "/var/lib/hedioum/replay"
 // grace for such hubs ends a week later even across restarts (mimic.Compat).
 var legacyHubPath = "/var/lib/hedioum/legacy-hub"
 
+// MarkFreshInstall records that this foreign was set up with a new token, so no
+// hub of v0.11 or older can be using it: legacy_hubs "auto" then starts without
+// the grace for old hubs.
+func MarkFreshInstall() error { return mimic.MarkNoLegacyHubs(legacyHubPath) }
+
 // compat is the process's legacy-hub state, shared by all listeners.
 var compat *mimic.Compat
 

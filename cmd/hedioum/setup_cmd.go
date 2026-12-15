@@ -11,6 +11,7 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/egress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/persona"
@@ -262,6 +263,12 @@ func cmdSetupForeign(args []string) {
 	}
 	if err := config.SaveConfig(cfg); err != nil {
 		fail("failed to save config: %v", err)
+	}
+	if *token == "" {
+		// A new token: no hub of v0.11 or older can be using this server.
+		if err := egress.MarkFreshInstall(); err != nil {
+			color.Yellow("[!] Could not record the fresh setup (%v); old-hub grace stays on for a week.", err)
+		}
 	}
 	if chosenPersona != "" {
 		color.Green("[✓] Persona: %s (SSH backbone + %d coherent mimics).", chosenPersona, len(types)-1)
