@@ -1,8 +1,10 @@
 package mimic
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -87,5 +89,66 @@ func TestMySQLGreetingShape(t *testing.T) {
 	capLow := binary.LittleEndian.Uint16(g[capLowOff : capLowOff+2])
 	if uint32(capLow)&mysqlClientSSL == 0 {
 		t.Fatalf("greeting must advertise CLIENT_SSL, caps lower = %#x", capLow)
+	}
+}
+
+// TestDBMatchesLiveServers pins PostgreSQL 14 and MySQL 8.0 (Ubuntu 22.04)
+// answers to odd first packets.
+func TestDBMatchesLiveServers(t *testing.T) {
+	pg := func(in []byte) []byte {
+		a, b := net.Pipe()
+		go func() { _ = serverPostgresPrologue(a); a.Close() }()
+		go func() { _, _ = b.Write(in) }()
+		_ = b.SetReadDeadline(time.Now().Add(2 * time.Second))
+		out, _ := io.ReadAll(b)
+		b.Close()
+		return out
+	}
+	startup := func(proto uint32) []byte {
+		st := []byte("user\x00postgres\x00database\x00postgres\x00\x00")
+		m := binary.BigEndian.AppendUint32(nil, uint32(len(st)+8))
+		m = binary.BigEndian.AppendUint32(m, proto)
+		return append(m, st...)
+	}
+	if got := pg(startup(2 << 16)); string(got) != "EFATAL:  unsupported frontend protocol 2.0: server supports 3.0 to 3.0\n\x00" {
+		t.Fatalf("2.0: %q", got)
+	}
+	if got := pg(startup(9<<16 | 9)); !bytes.Contains(got, []byte("Munsupported frontend protocol 9.9: server supports 3.0 to 3.0\x00Fpostmaster.c\x00L2165\x00")) {
+		t.Fatalf("9.9: %q", got)
+	}
+	got := pg(startup(3<<16 | 9999))
+	if !bytes.HasPrefix(got, []byte("v\x00\x00\x00\x0c\x00\x03\x00\x00\x00\x00\x00\x00E")) || !bytes.Contains(got, []byte("no pg_hba.conf entry")) || !bytes.Contains(got, []byte("Fauth.c\x00L553\x00")) {
+		t.Fatalf("3.9999: %q", got)
+	}
+	if got := pg([]byte{0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x30}); !bytes.HasPrefix(got, []byte("G")) {
+		t.Fatalf("GSSENC: %q", got)
+	}
+
+	my := func(in []byte, wait time.Duration) []byte {
+		a, b := net.Pipe()
+		go func() { _ = serverMySQLPrologue(a, "seed", 1); a.Close() }()
+		_ = b.SetReadDeadline(time.Now().Add(wait))
+		var hdr [4]byte
+		if _, err := io.ReadFull(b, hdr[:]); err != nil { // greeting
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(b, make([]byte, int(hdr[0])|int(hdr[1])<<8)); err != nil {
+			t.Fatal(err)
+		}
+		if in != nil {
+			go func() { _, _ = b.Write(in) }()
+		}
+		out, _ := io.ReadAll(b)
+		b.Close()
+		return out
+	}
+	if got := my([]byte("\x47\x45\x54\x20/ HTTP/1.0\r\n\r\n"), 3*time.Second); !bytes.Contains(got, []byte("\xff\x84\x04#08S01Got packets out of order")) {
+		t.Fatalf("garbage: %q", got)
+	}
+	if testing.Short() {
+		return
+	}
+	if got := my(nil, 15*time.Second); !bytes.Contains(got, []byte("\xff\x87\x04#08S01Got timeout reading communication packets")) {
+		t.Fatalf("silent: %q", got)
 	}
 }

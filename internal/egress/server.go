@@ -327,7 +327,9 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 		// mimic. smtp/imap look like a mail server negotiating STARTTLS; postgres/
 		// mysql look like a database negotiating SSL, then TLS. Non-clients are
 		// answered in that protocol before and after TLS.
-		return &mimic.StartTLSMimic{Proto: ml.Type, Host: host, Seed: cfg.AuthToken, TLS: tlsMimic(nil)}, nil
+		t := tlsMimic(nil)
+		t.AuthTimeout = mimic.StartTLSSilence(ml.Type)
+		return &mimic.StartTLSMimic{Proto: ml.Type, Host: host, Seed: cfg.AuthToken, TLS: t}, nil
 	default: // "ssh"
 		sshDecoy := ml.Decoy
 		if sshDecoy == "" {
