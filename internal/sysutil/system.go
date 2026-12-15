@@ -210,7 +210,7 @@ func sshdPorts(dump string) []int {
 	var ports []int
 	for _, l := range strings.Split(dump, "\n") {
 		f := strings.Fields(l)
-		if len(f) == 2 && f[0] == "port" {
+		if len(f) == 2 && strings.EqualFold(f[0], "port") { // "Port" on OpenSSH 10
 			if p, err := strconv.Atoi(f[1]); err == nil {
 				ports = append(ports, p)
 			}

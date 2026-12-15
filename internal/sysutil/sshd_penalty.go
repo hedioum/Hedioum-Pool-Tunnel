@@ -29,7 +29,7 @@ func sshdNeedsLoopbackExempt(dump string) bool {
 		if len(f) < 2 {
 			continue
 		}
-		switch f[0] {
+		switch strings.ToLower(f[0]) { // OpenSSH 10 prints "PerSourcePenalties"
 		case "persourcepenalties":
 			hasPenalties = f[1] != "no"
 		case "persourcepenaltyexemptlist":

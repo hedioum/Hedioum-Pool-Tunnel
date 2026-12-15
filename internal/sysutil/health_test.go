@@ -80,4 +80,8 @@ func TestSSHDPorts(t *testing.T) {
 	if got := sshdPorts("port 2022\nlistenaddress 0.0.0.0:2022\nport 22\n"); !reflect.DeepEqual(got, []int{2022, 22}) {
 		t.Fatalf("%v", got)
 	}
+	// OpenSSH 10 (Ubuntu 26.10) prints "Port 22".
+	if got := sshdPorts("Port 2022\nListenAddress 0.0.0.0:2022\n"); !reflect.DeepEqual(got, []int{2022}) {
+		t.Fatalf("OpenSSH 10 dump: %v", got)
+	}
 }
