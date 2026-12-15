@@ -1,6 +1,7 @@
 package netx
 
 import (
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -55,5 +56,52 @@ func TestAcceptLoopBacksOff(t *testing.T) {
 	AcceptLoop(&errListener{}, "test", func(net.Conn) {})
 	if d := time.Since(start); d < 500*time.Millisecond {
 		t.Fatalf("8 accept errors took only %v: no backoff", d)
+	}
+}
+
+func TestKeepAliveConfigJittered(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for i := 0; i < 50; i++ {
+		c := KeepAliveConfig()
+		if !c.Enable || c.Idle < 60*time.Second || c.Idle >= 120*time.Second ||
+			c.Interval < 20*time.Second || c.Interval >= 30*time.Second || c.Count != 4 {
+			t.Fatalf("out of policy: %+v", c)
+		}
+		seen[c.Idle] = true
+	}
+	if len(seen) < 10 {
+		t.Fatalf("idle not jittered: %d distinct values", len(seen))
+	}
+}
+
+func TestIdleTimeoutClosesSilentPeer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			_, _ = c.Write([]byte("x"))
+			time.Sleep(2 * time.Second)
+			c.Close()
+		}
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ic := IdleTimeout(c, 200*time.Millisecond)
+	buf := make([]byte, 1)
+	if _, err := ic.Read(buf); err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	start := time.Now()
+	_, err = ic.Read(buf)
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() || time.Since(start) > time.Second {
+		t.Fatalf("silent peer not timed out: %v after %v", err, time.Since(start))
 	}
 }

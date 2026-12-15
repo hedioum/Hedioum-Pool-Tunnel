@@ -401,7 +401,7 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, 
 	yamuxCfg.MaxStreamWindowSize = 4 * 1024 * 1024
 	yamuxCfg.StreamCloseTimeout = 3 * time.Minute
 
-	session, err := yamux.Server(netx.CoalesceYamux(secureConn), yamuxCfg)
+	session, err := yamux.Server(netx.CoalesceYamux(netx.IdleTimeout(secureConn, pipeIdleTimeout)), yamuxCfg)
 	if err != nil {
 		secureConn.Close()
 		return
@@ -438,6 +438,11 @@ func handleYamuxSession(session *yamux.Session) {
 		}()
 	}
 }
+
+// pipeIdleTimeout closes a hub pipe that received nothing for this long: every
+// hub (v0.11 included) pings each pipe every 20-45 s, so silence this long means
+// the hub or the path is gone and its streams can be freed.
+const pipeIdleTimeout = 150 * time.Second
 
 // maxStreamsPerSession caps concurrent logical streams on one pipe. The hub
 // spreads streams over its pool of pipes, so this is far above normal use.
