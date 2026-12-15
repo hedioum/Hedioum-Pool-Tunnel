@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -104,7 +105,9 @@ func (p DecoyProfile) WithHost(host string) DecoyProfile {
 
 // defaultDecoyProfile backs the package-level ServeWebDecoy fallback (used only when
 // no seeded profile is wired, e.g. the TLS mimic's built-in default and in tests).
-var defaultDecoyProfile = NewDecoyProfile("")
+// Made on first use: building it reads the host's software versions (apt-cache), which
+// a program that never serves a decoy, such as the client apps, must not do at start.
+var defaultDecoyProfile = sync.OnceValue(func() DecoyProfile { return NewDecoyProfile("") })
 
 // site returns the Apache virtual host of a persona style.
 func (p DecoyProfile) site(style string) *apacheSite {
@@ -156,4 +159,4 @@ func (p DecoyProfile) HTTPPortHandler(style, redirect string, acme http.Handler)
 
 // ServeWebDecoy is the package-level Apache fallback (default profile), used by the
 // TLS mimic when no seeded decoy is configured.
-func ServeWebDecoy(conn net.Conn) { defaultDecoyProfile.ServeApache(conn) }
+func ServeWebDecoy(conn net.Conn) { defaultDecoyProfile().ServeApache(conn) }
