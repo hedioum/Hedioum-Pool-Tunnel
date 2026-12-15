@@ -286,38 +286,11 @@ class _ConnectionState extends State<_Connection> {
   Widget build(BuildContext context) {
     final left = _left(context);
     final right = _right(context);
-    return LayoutBuilder(
-      builder: (context, box) {
-        if (box.maxWidth >= Sizes.wide) {
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: Sizes.maxWide),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(Sp.xxl, Sp.l, Sp.xxl, Sp.xxl),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: Sizes.leftColumn,
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: left),
-                    ),
-                    const SizedBox(width: Sizes.gutter),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: right),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: Sizes.maxNarrow),
-            child: ListView(padding: const EdgeInsets.fromLTRB(Sp.page, Sp.m, Sp.page, Sp.xxl), children: [...left, ...right]),
-          ),
-        );
-      },
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Sizes.maxNarrow),
+        child: ListView(padding: const EdgeInsets.fromLTRB(Sp.page, Sp.m, Sp.page, Sp.xxl), children: [...left, ...right]),
+      ),
     );
   }
 

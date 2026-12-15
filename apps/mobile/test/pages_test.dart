@@ -10,7 +10,9 @@ import 'package:hedioum/pages/home.dart';
 import 'package:hedioum/pages/server.dart';
 import 'package:hedioum/pages/settings.dart';
 import 'package:hedioum/pages/share.dart';
+import 'package:hedioum/power.dart';
 import 'package:hedioum/text.dart';
+import 'package:hedioum/tokens.dart';
 
 /// Answers like the service and remembers what it was asked.
 class FakeLink implements Link {
@@ -77,6 +79,45 @@ void main() {
     );
   });
 
+  // A wide desktop window keeps every page, its app bar included, in one centred column,
+  // so the settings gear stays next to the content in both directions.
+  for (final lang in ['en', 'fa']) {
+    testWidgets('a wide window centres the page and its bar, $lang', (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const left = (1200 - Sizes.appColumn) / 2, right = left + Sizes.appColumn;
+      void inColumn(Finder f) {
+        expect(f, findsWidgets);
+        final r = tester.getRect(f.first);
+        expect(r.left, greaterThanOrEqualTo(left - 0.5), reason: '$f starts at ${r.left}');
+        expect(r.right, lessThanOrEqualTo(right + 0.5), reason: '$f ends at ${r.right}');
+      }
+
+      for (final state in ['disconnected', 'connected']) {
+        final m = Model(link: FakeLink({}), status: Status(status(state)), language: lang);
+        await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: HomePage(m)));
+        await tester.pump(const Duration(milliseconds: 100));
+        final gear = find.byIcon(Icons.settings_outlined);
+        inColumn(gear);
+        inColumn(find.byType(PowerButton));
+        inColumn(find.byType(AppBar));
+        expect(tester.getCenter(find.byType(PowerButton)).dx, closeTo(600, 1));
+        // The gear sits at the column's end: right in English, left in Persian.
+        final g = tester.getCenter(gear);
+        expect(lang == 'fa' ? g.dx < 600 : g.dx > 600, isTrue, reason: 'gear at ${g.dx}');
+        expect((lang == 'fa' ? g.dx - left : right - g.dx), lessThan(64), reason: 'gear at ${g.dx}');
+      }
+      final m = Model(link: FakeLink({}), status: Status(status('connected')), language: lang);
+      for (final page in [SettingsPage(m), ProtectionPage(m), AddPage(m), ServerPage(m)]) {
+        await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: page));
+        await tester.pump(const Duration(milliseconds: 100));
+        inColumn(find.byType(AppBar));
+        inColumn(find.byType(Scaffold));
+      }
+    });
+  }
+
   // An overflow fails a test by itself, so showing every page in a small window with
   // large text is the check.
   for (final lang in ['en', 'fa']) {
@@ -84,7 +125,7 @@ void main() {
       (const Size(320, 560), 1.3),
       (const Size(320, 560), 2.0),
       (const Size(800, 360), 1.5),
-      (const Size(1000, 700), 1.0), // the two columns of a desktop window
+      (const Size(1000, 700), 1.0), // a wide desktop window: one centred column
     ]) {
       testWidgets('every page fits, $lang, ${size.width.toInt()}x${size.height.toInt()}, text x$scale', (tester) async {
         tester.view.physicalSize = size;
