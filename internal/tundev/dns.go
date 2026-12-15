@@ -87,6 +87,7 @@ func (f *dnsForwarder) serveUDP() {
 // serveTCP answers length-prefixed TCP DNS queries.
 func (f *dnsForwarder) serveTCP() {
 	netx.AcceptLoop(f.tcp, "dns", func(conn net.Conn) {
+		netx.SetKeepAlive(conn)
 		go func(c net.Conn) {
 			defer c.Close()
 			_ = c.SetDeadline(time.Now().Add(10 * time.Second))

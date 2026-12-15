@@ -97,7 +97,7 @@ func (r *sniRouter) handle(conn net.Conn, m mimic.ServerMimic, label string, rel
 			}
 		}
 	}
-	handleIncomingConnection(&prefixConn{Conn: conn, r: io.MultiReader(bytes.NewReader(prefix), conn)}, m, label, release)
+	handleIncomingConnection(&prefixConn{Conn: conn, r: io.MultiReader(bytes.NewReader(prefix), conn)}, conn, m, label, release)
 }
 
 // peekClientHello reads the ClientHello with the standard library's own parser and

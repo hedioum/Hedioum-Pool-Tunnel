@@ -156,7 +156,7 @@ func certName(cfg *config.AppConfig) string {
 // configured) or the persona's default site.
 func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConfig, pre *netx.PreAuth) {
 	addr := fmt.Sprintf(":%d", port)
-	ln, err := netx.Listen("tcp", addr)
+	ln, err := netx.ListenPublic("tcp", addr)
 	if err != nil {
 		// Something already owns :80 (a real web server) — that is fine, leave it be.
 		slog.Warn("HTTP :80 not served", "addr", addr, "err", err)
@@ -217,12 +217,12 @@ func bindMimicListener(cfg *config.AppConfig, ml config.MimicListener) (net.List
 	if proxied {
 		listenAddr = net.JoinHostPort(cfg.FrontProxyBind(), strconv.Itoa(local))
 	}
-	listener, err := netx.Listen("tcp", listenAddr)
+	listener, err := netx.ListenPublic("tcp", listenAddr)
 	// A local port behind the proxy can be held for a moment by an outgoing loopback
 	// connection that took it as its source port: retry briefly before giving up.
 	for i := 0; err != nil && proxied && i < proxiedBindRetries; i++ {
 		time.Sleep(proxiedBindBackoff)
-		listener, err = netx.Listen("tcp", listenAddr)
+		listener, err = netx.ListenPublic("tcp", listenAddr)
 	}
 	return listener, listenAddr, proxied, err
 }
@@ -257,12 +257,12 @@ func serveMimicListener(cfg *config.AppConfig, ml config.MimicListener, m mimic.
 					conn.Close()
 					return
 				}
-				handleIncomingConnection(c, m, ml.Type, release)
+				handleIncomingConnection(c, conn, m, ml.Type, release)
 			}(conn)
 		case router != nil:
 			go router.handle(conn, m, ml.Type, release)
 		default:
-			go handleIncomingConnection(conn, m, ml.Type, release)
+			go handleIncomingConnection(conn, conn, m, ml.Type, release)
 		}
 	})
 }
@@ -402,7 +402,9 @@ func (m *decoyBannerMirror) refreshLoop(addr string) {
 // which share the same underlying mimic and Name(). release frees the pre-auth
 // slot; it is called once the peer authenticates, is handed to the real sshd,
 // or the decoy dialogue ends.
-func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, release func()) {
+// raw is the accepted TCP connection under conn (which may carry a PROXY
+// header or a peeked prefix).
+func handleIncomingConnection(conn, raw net.Conn, m mimic.ServerMimic, label string, release func()) {
 	defer release()
 	clientIP, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
 
@@ -425,6 +427,7 @@ func handleIncomingConnection(conn net.Conn, m mimic.ServerMimic, label string, 
 	}
 	release()
 	authedSources.Add(netx.SourceKey(clientIP))
+	netx.SetKeepAlive(raw) // a hub's pipe: the tunnel's keep-alive from now on
 
 	// 2. Elevate the authenticated, decrypted connection to a Yamux server.
 	yamuxCfg := yamux.DefaultConfig()
