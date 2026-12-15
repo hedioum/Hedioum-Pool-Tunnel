@@ -192,10 +192,17 @@ func rewriteSSHDPort(content string, port int) (string, bool) {
 	if include.MatchString(out) {
 		return out, true
 	}
+	line := fmt.Sprintf("Port %d\n", port)
+	// Port is a global keyword: it must come before the first Match block, or
+	// sshd -t refuses the file.
+	match := regexp.MustCompile(`(?mi)^[ \t]*Match[ \t]`)
+	if loc := match.FindStringIndex(out); loc != nil {
+		return out[:loc[0]] + line + out[loc[0]:], false
+	}
 	if !strings.HasSuffix(out, "\n") {
 		out += "\n"
 	}
-	return out + fmt.Sprintf("Port %d\n", port), false
+	return out + line, false
 }
 
 // sshdPorts parses the "port N" lines of `sshd -T`.

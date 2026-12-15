@@ -70,6 +70,10 @@ func TestRewriteSSHDPort(t *testing.T) {
 	if dropIn || out != "#Port 22\nUsePAM yes\nPort 2022\n" {
 		t.Fatalf("no include: %q %v", out, dropIn)
 	}
+	out, _ = rewriteSSHDPort("Port 22\nMatch User sftp\n  ForceCommand internal-sftp\n", 2022)
+	if out != "#Port 22 # disabled by hedioum-tunnel\nPort 2022\nMatch User sftp\n  ForceCommand internal-sftp\n" {
+		t.Fatalf("Port must go before the first Match block: %q", out)
+	}
 }
 
 func TestSSHDPorts(t *testing.T) {
