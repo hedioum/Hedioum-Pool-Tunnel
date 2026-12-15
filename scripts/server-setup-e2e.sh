@@ -96,6 +96,23 @@ check "the key is in no log" sh -c "[ -n '$KEY' ] && ! grep -F '$KEY' '$W/journa
 check "an existing server gives the same token" [ "$(root | $C server-check | field token)" = "$TOKEN" ]
 check "the old-style key finds the same ports" env HEDIOUM_LIVE_TOKEN="$TOKEN" /tmp/client.test -test.run TestUpgradeTokenLive -test.v
 
+echo "== the server's program is updated =="
+PINNED=$(sed -n 's/^\tserverVersion = "\(.*\)"/\1/p' internal/client/provision.go)
+check "the check names the installed version" [ "$(root | $C server-check | field installed)" = "$PINNED" ]
+check "an up-to-date server is left alone" [ "$(root | $C server-update | field installed)" = "$PINNED" ]
+# The same program, claiming to be an old one.
+on "mv /usr/local/bin/hedioum-tunnel /usr/local/bin/hedioum-tunnel.real && cat >/usr/local/bin/hedioum-tunnel <<'S' && chmod 755 /usr/local/bin/hedioum-tunnel && systemctl restart hedioum && sleep 3
+#!/bin/sh
+[ \"\$1\" = version ] && { echo 'hedioum-tunnel v0.0.1 (an old one)'; exit 0; }
+exec /usr/local/bin/hedioum-tunnel.real \"\$@\"
+S"
+check "an older program is noticed" [ "$(root | $C server-check | field outdated)" = True ]
+root | $C server-update >"$W/upd"; sed 's/"token":"[^"]*"/"token":"…"/' "$W/upd"
+check "it is replaced by the pinned one" [ "$(field installed <"$W/upd")" = "$PINNED" ]
+check "the server runs it, for good" on "/usr/local/bin/hedioum-tunnel version | grep -q 'v$PINNED' && systemctl is-active hedioum && ! ls -d /run/hedioum-undo 2>/dev/null"
+on "rm -f /usr/local/bin/hedioum-tunnel.real"
+check "SSH still works after the update" ssh_in 22
+
 echo "== another domain for the running server =="
 DOM=vpn2.example.com; root | $C server-check | field sets_domain >"$W/sets"
 check "the check announces the change" grep -q True "$W/sets"

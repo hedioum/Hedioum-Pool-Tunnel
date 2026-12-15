@@ -32,6 +32,9 @@ const usage = `Hedioum desktop client
                                          the login is JSON on stdin: host, port, user, password,
                                          use_key, key_file, host_key, domain
   hedioum-client server-setup            turn that server into a foreign node, print its token
+  hedioum-client server-update           replace Hedioum on a server set up earlier by the version
+                                         this client installs ("installed" and "outdated" of
+                                         server-check); it goes back by itself if that fails
   hedioum-client up | down               connect or disconnect
   hedioum-client probe                   test every port of the server while connected
   hedioum-client ping                    measure the round trips; "status" shows them a moment later
@@ -135,8 +138,8 @@ func dispatch(cmd string, args []string) error {
 		return speedtest()
 	case "use", "remove":
 		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)
-	case "server-check", "server-setup":
-		return setupServer(cmd == "server-setup")
+	case "server-check", "server-setup", "server-update":
+		return setupServer(cmd)
 	case "add":
 		tok, err := readToken()
 		if err != nil {
@@ -293,7 +296,7 @@ func repair() error {
 }
 
 // setupServer prints one JSON line per step and a last one with the outcome.
-func setupServer(change bool) error {
+func setupServer(cmd string) error {
 	l, err := client.ReadServerLogin(os.Stdin)
 	if err != nil {
 		return err
@@ -301,9 +304,13 @@ func setupServer(change bool) error {
 	out := json.NewEncoder(os.Stdout)
 	ctx := context.Background()
 	var ev client.SetupEvent
-	if change {
-		ev = client.SetupServer(ctx, l, func(step client.SetupEvent) { _ = out.Encode(step) })
-	} else {
+	step := func(step client.SetupEvent) { _ = out.Encode(step) }
+	switch cmd {
+	case "server-setup":
+		ev = client.SetupServer(ctx, l, step)
+	case "server-update":
+		ev = client.UpdateServer(ctx, l, step)
+	default:
 		ev = client.CheckServer(ctx, l)
 	}
 	if err := out.Encode(ev); err != nil {

@@ -32,7 +32,10 @@ import (
 
 // The server release this client installs. Pinned with its checksums, so neither the
 // network nor a later release changes what runs as root on the user's server.
-const serverRelease = "https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.11.1/"
+const (
+	serverVersion = "0.11.1"
+	serverRelease = "https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v" + serverVersion + "/"
+)
 
 var serverAssets = map[string][2]string{ // uname -m: file, sha256
 	"x86_64":  {"hedioum-tunnel", "993d30635732aac28d2c5ddbb15b3c111e5fb8c9b0bf51bbaf4579438a0f04c0"},
@@ -82,6 +85,8 @@ type SetupEvent struct {
 	SetsDomain  bool     `json:"sets_domain,omitempty"` // setup would give this existing server the domain
 	Cert        string   `json:"cert,omitempty"`        // ready or pending, with a domain
 	Closed      []string `json:"closed,omitempty"`      // ports that did not answer from here
+	Installed   string   `json:"installed,omitempty"`   // the Hedioum version on a set-up server
+	Outdated    bool     `json:"outdated,omitempty"`    // older than the one this app installs
 	Code        string   `json:"code,omitempty"`
 	Error       string   `json:"error,omitempty"`
 }
@@ -265,7 +270,8 @@ type survey struct {
 	sshPort      int  // where sshd itself listens; behind a forward not the port we dialed
 	busy         map[int]bool
 	config       []byte
-	pending      bool // an earlier setup is not confirmed and about to be undone
+	pending      bool   // an earlier setup is not confirmed and about to be undone
+	installed    string // version of the installed program, without "v"; "" if unknown
 }
 
 const surveyScript = `
@@ -278,6 +284,7 @@ command -v ss >/dev/null && echo "ss yes"
 ss -H -ltn 2>/dev/null | awk '{print "listen", $4}'
 [ -e /run/hedioum-undo ] && echo "pending yes"
 [ -e /etc/hedioum/hedioum.json ] && echo "config $(base64 </etc/hedioum/hedioum.json | tr -d '\n')"
+[ -x /usr/local/bin/hedioum-tunnel ] && echo "installed $(timeout 10 /usr/local/bin/hedioum-tunnel version </dev/null 2>/dev/null | head -n 1)"
 true
 `
 
@@ -299,6 +306,8 @@ func parseSurvey(out string) (survey, error) {
 			v.fetch = true
 		case "pending":
 			v.pending = true
+		case "installed":
+			v.installed = installedVersion(val)
 		case "ss":
 			ss = true
 		case "listen":
@@ -379,6 +388,7 @@ type plan struct {
 	movesSSH     bool
 	webDecoy     bool
 	domain       string
+	version      string // the program must report this version before the change is kept
 }
 
 func (v survey) plan() (plan, error) {
@@ -485,6 +495,7 @@ func CheckServer(ctx context.Context, l ServerLogin) SetupEvent {
 	}
 	ev := SetupEvent{Done: true, System: v.system}
 	if v.config != nil {
+		ev.Installed, ev.Outdated = v.installed, v.outdated()
 		if ev.Token, err = v.existingToken(s.ip); err != nil {
 			return failed(err)
 		}
@@ -604,6 +615,9 @@ func verify(ctx context.Context, l ServerLogin, p plan) (SetupEvent, error) {
 	}
 	if l.Domain != "" && v.domain() != l.Domain {
 		return SetupEvent{}, errors.New("the server did not take the domain")
+	}
+	if p.version != "" && v.installed != p.version {
+		return SetupEvent{}, fmt.Errorf("the server reports version %q after the update", v.installed)
 	}
 	tok, err := v.existingToken(s.ip)
 	if err != nil {

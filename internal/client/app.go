@@ -33,6 +33,8 @@ func (req AppRequest) setUp(out *json.Encoder) bool {
 		_ = out.Encode(CheckServer(context.Background(), *req.Login))
 	case req.Cmd == "server-setup" && req.Login != nil:
 		_ = out.Encode(SetupServer(context.Background(), *req.Login, func(step SetupEvent) { _ = out.Encode(step) }))
+	case req.Cmd == "server-update" && req.Login != nil:
+		_ = out.Encode(UpdateServer(context.Background(), *req.Login, func(step SetupEvent) { _ = out.Encode(step) }))
 	default:
 		return false
 	}
