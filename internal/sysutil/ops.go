@@ -113,8 +113,11 @@ func fetchLatestRelease() (*GitHubRelease, error) {
 }
 
 func targetAsset() string {
-	if runtime.GOARCH == "arm64" {
+	switch runtime.GOARCH {
+	case "arm64":
 		return "hedioum-tunnel-arm64"
+	case "arm": // built with GOARM=7, as the releases are
+		return "hedioum-tunnel-armv7"
 	}
 	return "hedioum-tunnel"
 }

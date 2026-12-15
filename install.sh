@@ -16,6 +16,7 @@ fi
 
 case "$(uname -m)" in
   aarch64 | arm64) ASSET="hedioum-tunnel-arm64" ;;
+  armv7l | armv8l) ASSET="hedioum-tunnel-armv7" ;;
   *) ASSET="hedioum-tunnel" ;;
 esac
 echo "[*] Architecture asset: $ASSET"
