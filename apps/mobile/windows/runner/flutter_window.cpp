@@ -22,6 +22,7 @@ namespace {
 constexpr UINT kLine = WM_APP + 1;  // wparam: run id, lparam: std::string*
 constexpr UINT kDone = WM_APP + 2;  // wparam: run id, lparam: exit code
 constexpr UINT kTray = WM_APP + 3;  // the tray icon's events
+constexpr UINT kQuit = WM_APP + 4;  // ends the window, after the reply to "quit"
 constexpr UINT kTrayId = 1;
 constexpr UINT_PTR kHiddenTimer = 1;  // started hidden: show the window if no icon came
 enum : UINT { kMenuToggle = 1, kMenuOpen, kMenuQuit };
@@ -225,6 +226,11 @@ void FlutterWindow::HandleCall(
   if (name == "tray" && args && std::holds_alternative<flutter::EncodableMap>(*args)) {
     result->Success(flutter::EncodableValue(
         TrayCall(std::get<flutter::EncodableMap>(*args))));
+    return;
+  }
+  if (name == "quit") {
+    result->Success();
+    PostMessage(GetHandle(), kQuit, 0, 0);
     return;
   }
   if (name == "autostart") {
@@ -510,8 +516,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return 0;
       }
       break;
+    case kQuit:
+      RemoveTray();
+      DestroyWindow(hwnd);
+      return 0;
     case WM_ENDSESSION:
-      if (wparam) RemoveTray();  // signing out, or an installer closes the window
+      // Signing out, or an installer closing the window: leave no icon behind.
+      if (wparam) {
+        RemoveTray();
+        DestroyWindow(hwnd);
+        return 0;
+      }
       break;
     case WM_TIMER:
       if (wparam == kHiddenTimer) {

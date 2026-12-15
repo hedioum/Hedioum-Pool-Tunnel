@@ -89,16 +89,19 @@ func windowsInstall(ctx context.Context, file, dir string) error {
 		return err
 	}
 	rememberWindows(dir)
+	closeWindows(10 * time.Second)
 	logFile := filepath.Join(dir, "setup.log")
 	// Fixed arguments, quoted for the command line; no shell.
 	args := []string{file, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/SP-", "/LOG=" + logFile}
 	proc, err := startDetached(args, tmp)
 	if err != nil {
+		reopenWindows(filepath.Dir(dir))
 		return fmt.Errorf("the installer could not start: %w", err)
 	}
-	defer windows.CloseHandle(proc)
+	// The handle belongs to this goroutine, which may outlive the call.
 	done := make(chan uint32, 1)
 	go func() {
+		defer windows.CloseHandle(proc)
 		_, _ = windows.WaitForSingleObject(proc, windows.INFINITE)
 		var code uint32
 		_ = windows.GetExitCodeProcess(proc, &code)
@@ -111,6 +114,8 @@ func windowsInstall(ctx context.Context, file, dir string) error {
 		if code == 0 {
 			return nil // installed; this service is replaced any moment
 		}
+		// The service runs on, so nothing else opens the windows it closed.
+		reopenWindows(filepath.Dir(dir))
 		why := setupExit[code]
 		if why == "" {
 			why = fmt.Sprintf("setup ended with code %d", code)
@@ -175,7 +180,7 @@ func envBlock(tmp string) []uint16 {
 	return append(b, 0)
 }
 
-// The setup closes the window of everybody signed in, since it replaces its files.
+// The window of everybody signed in must close, since the setup replaces its files.
 // windowsFile notes in which sessions it was open, so the next service opens it there
 // again, as the tray icon only.
 const windowsFile = "windows.json"
@@ -187,34 +192,50 @@ type openWindows struct {
 
 func windowProgram() string { return filepath.Join(ProgramDir, "Hedioum.exe") }
 
-// rememberWindows notes the sessions in which the installed window runs.
-func rememberWindows(dir string) {
-	var w openWindows
-	w.At = time.Now().Unix()
+// ourWindow is a running copy of the installed window.
+type ourWindow struct{ pid, session uint32 }
+
+// ourWindows lists the running copies of the installed window, by their program's path.
+func ourWindows() []ourWindow {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return
+		return nil
 	}
 	defer windows.CloseHandle(snap)
+	var out []ourWindow
 	var e windows.ProcessEntry32
 	e.Size = uint32(unsafe.Sizeof(e))
-	seen := map[uint32]bool{}
 	for err := windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
-		if !strings.EqualFold(windows.UTF16ToString(e.ExeFile[:]), "Hedioum.exe") {
+		if !strings.EqualFold(windows.UTF16ToString(e.ExeFile[:]), "Hedioum.exe") || !isWindowProgram(e.ProcessID) {
 			continue
 		}
-		p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, e.ProcessID)
-		if err != nil {
-			continue
-		}
-		var buf [windows.MAX_LONG_PATH]uint16
-		size := uint32(len(buf))
-		ours := windows.QueryFullProcessImageName(p, 0, &buf[0], &size) == nil && strings.EqualFold(windows.UTF16ToString(buf[:size]), windowProgram())
-		windows.CloseHandle(p)
 		var session uint32
-		if ours && windows.ProcessIdToSessionId(e.ProcessID, &session) == nil && session != 0 && !seen[session] {
-			seen[session] = true
-			w.Sessions = append(w.Sessions, session)
+		if windows.ProcessIdToSessionId(e.ProcessID, &session) == nil && session != 0 {
+			out = append(out, ourWindow{e.ProcessID, session})
+		}
+	}
+	return out
+}
+
+func isWindowProgram(pid uint32) bool {
+	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(p)
+	var buf [windows.MAX_LONG_PATH]uint16
+	size := uint32(len(buf))
+	return windows.QueryFullProcessImageName(p, 0, &buf[0], &size) == nil && strings.EqualFold(windows.UTF16ToString(buf[:size]), windowProgram())
+}
+
+// rememberWindows notes the sessions in which the installed window runs.
+func rememberWindows(dir string) {
+	w := openWindows{At: time.Now().Unix()}
+	seen := map[uint32]bool{}
+	for _, o := range ourWindows() {
+		if !seen[o.session] {
+			seen[o.session] = true
+			w.Sessions = append(w.Sessions, o.session)
 		}
 	}
 	if len(w.Sessions) == 0 {
@@ -223,6 +244,31 @@ func rememberWindows(dir string) {
 	}
 	if b, err := json.Marshal(w); err == nil {
 		_ = writeFileAtomic(filepath.Join(dir, windowsFile), b, 0o600)
+	}
+}
+
+// closeWindows gives the windows time to close by themselves (each closes once it sees
+// the status "installing") and ends the rest: a running window holds its files, which
+// the installer must replace.
+func closeWindows(grace time.Duration) {
+	for end := time.Now().Add(grace); time.Now().Before(end); time.Sleep(500 * time.Millisecond) {
+		if len(ourWindows()) == 0 {
+			return
+		}
+	}
+	for _, o := range ourWindows() {
+		p, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, o.pid)
+		if err != nil {
+			continue
+		}
+		var buf [windows.MAX_LONG_PATH]uint16
+		size := uint32(len(buf))
+		// The same program still: a process id may have been reused meanwhile.
+		if windows.QueryFullProcessImageName(p, 0, &buf[0], &size) == nil && strings.EqualFold(windows.UTF16ToString(buf[:size]), windowProgram()) {
+			_ = windows.TerminateProcess(p, 0)
+			_, _ = windows.WaitForSingleObject(p, 5000)
+		}
+		windows.CloseHandle(p)
 	}
 }
 

@@ -12,6 +12,7 @@ class Tray {
   final Model _model;
   static const _channel = MethodChannel('hedioum');
   String? _sent;
+  bool _quitting = false;
 
   static void attach(Model model) {
     final tray = Tray._(model);
@@ -27,6 +28,19 @@ class Tray {
   /// Tells the tray only what changed: every call asks the session bus about the tray.
   Future<void> _update() async {
     final m = _model, t = T(m.lang);
+    // On Windows the installer replaces the window's own files: the window steps aside, and
+    // the new service opens it again as the tray icon.
+    if (Desktop.windows && m.status.update?.state == 'installing' && !_quitting) {
+      _quitting = true;
+      try {
+        await _channel.invokeMethod<void>('quit');
+      } on PlatformException {
+        _quitting = false;
+      } on MissingPluginException {
+        _quitting = false;
+      }
+      return;
+    }
     final on = m.status.state == 'connected';
     final args = {
       'on': on,
