@@ -297,4 +297,11 @@ func TestUnreadStreamKeepsPipeAlive(t *testing.T) {
 	if d := ys.silentFor(time.Now().Add(10 * time.Second)); d != 0 {
 		t.Fatalf("an alive pipe counts as silent for %v", d)
 	}
+	// Then the pipe dies: a new question must start a clock that runs.
+	ss.Close()
+	time.Sleep(5 * time.Millisecond)
+	ys.asked()
+	if d := ys.silentFor(time.Now().Add(10 * time.Second)); d < 9*time.Second {
+		t.Fatalf("a pipe that stopped answering counts as silent for only %v", d)
+	}
 }

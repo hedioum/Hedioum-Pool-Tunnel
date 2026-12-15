@@ -182,7 +182,11 @@ func (ys *YamuxSession) heard() {
 // reads slowly, or not at all while its buffer is full, says nothing about the pipe.
 func (ys *YamuxSession) silentFor(now time.Time) time.Duration {
 	at := ys.askedAt.Load()
-	if at == 0 || ys.heardAt() > at {
+	if at == 0 {
+		return 0
+	}
+	if ys.heardAt() > at {
+		ys.askedAt.CompareAndSwap(at, 0) // answered: the next question starts a fresh clock
 		return 0
 	}
 	return now.Sub(time.Unix(0, at))
