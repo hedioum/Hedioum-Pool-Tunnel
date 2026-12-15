@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 )
 
@@ -26,16 +27,21 @@ func hubYamuxConfig() *yamux.Config {
 }
 
 // clientMimicFor builds the client camouflage for an endpoint's mimic type.
+// Every implicit-TLS persona shares the plain TLS mimic on its own port (the
+// disguise is server-side: the decoy shown to unauthorized probes); the
+// ClientHello is the one a real client of that port sends.
 func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
-	switch ep.Mimic {
-	case "tls", "smtps", "imaps", "directadmin", "https-alt", "docker", "grafana", "prometheus",
-		"cpanel", "whm", "webmail":
-		// Implicit TLS: every panel/registry persona shares the plain TLS mimic on its
-		// own port (the disguise is server-side: the decoy shown to unauthorized probes).
-		return &mimic.TLSClient{Token: token, ServerName: ep.ServerName}
-	case "smtp", "imap", "postgres", "mysql":
-		return &mimic.StartTLSClient{Proto: ep.Mimic, TLS: &mimic.TLSClient{Token: token, ServerName: ep.ServerName}}
-	default: // "ssh"
+	t, ok := mimic.LookupType(ep.Mimic)
+	if !ok {
+		return &mimic.SSHClient{Token: token} // unknown type: the legacy default
+	}
+	tlsClient := &mimic.TLSClient{Token: token, ServerName: ep.ServerName, Profile: t.Hello}
+	switch t.Family {
+	case mimic.FamilyTLS:
+		return tlsClient
+	case mimic.FamilySTARTTLS:
+		return &mimic.StartTLSClient{Proto: ep.Mimic, TLS: tlsClient}
+	default:
 		return &mimic.SSHClient{Token: token}
 	}
 }
@@ -72,7 +78,9 @@ func dialWire(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*
 		conn.Close()
 		return nil, nil, fmt.Errorf("%s %w: %w", ep.Mimic, errHandshake, err)
 	}
-	wire := pool.NewWireConn(secureConn)
+	// The coalescer joins each yamux header with its body on the way out; the WireConn
+	// notes when the server last sent anything. One watches writes, the other reads.
+	wire := pool.NewWireConn(netx.CoalesceYamux(secureConn))
 	session, err := yamux.Client(wire, cfg)
 	if err != nil {
 		secureConn.Close()
@@ -125,18 +133,11 @@ const (
 	epCooldownMax   = 10 * time.Minute
 )
 
-// dialPriority orders fallback attempts by how likely a port is to be reachable from
-// a censored network: 443/8443 first, ssh last (it is the most commonly blocked).
-var dialPriority = map[string]int{
-	"tls": 0, "https-alt": 1,
-	"smtps": 2, "imaps": 2, "directadmin": 2, "cpanel": 2, "whm": 2, "webmail": 2,
-	"grafana": 2, "prometheus": 2, "docker": 2,
-	"smtp": 3, "imap": 3, "postgres": 4, "mysql": 4, "ssh": 5,
-}
-
+// dialRank orders fallback attempts by how likely a port is to be reachable from
+// a censored network (see mimic.TypeInfo.DialRank).
 func dialRank(m string) int {
-	if r, ok := dialPriority[m]; ok {
-		return r
+	if t, ok := mimic.LookupType(m); ok {
+		return t.DialRank
 	}
 	return 3
 }

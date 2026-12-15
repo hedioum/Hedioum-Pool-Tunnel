@@ -9,19 +9,14 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/persona"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 )
 
 // conventionalPorts is the default port per mimic type when a config does not
 // already pin one.
-func conventionalPorts() map[string]int {
-	return map[string]int{
-		"ssh": 22, "tls": 443, "smtp": 587, "imap": 143, "smtps": 465, "imaps": 993,
-		"directadmin": 2222, "https-alt": 8443, "docker": 5000, "grafana": 3000, "prometheus": 9090,
-		"cpanel": 2083, "whm": 2087, "webmail": 2096, "postgres": 5432, "mysql": 3306,
-	}
-}
+func conventionalPorts() map[string]int { return mimic.DefaultPorts() }
 
 // currentForeignPorts returns the port per mimic type, using the foreign config's
 // existing listeners where present and the conventional default otherwise.
@@ -302,9 +297,12 @@ func cmdEditForeign(args []string) {
 		fail("failed to save config: %v", err)
 	}
 	color.Green("[✓] Foreign config updated (mimics: %s, domain: %q, style: %s).", strings.Join(types, ","), *domain, *decoyStyle)
-	color.Cyan("    Auth token: %s (%s)", cfg.AuthToken, tokenNote)
-	if tokenNote != "unchanged" {
-		color.Yellow("    [!] The token changed — update every Iran hub node that dials this server.")
+	if tokenNote == "unchanged" {
+		color.Cyan("    Auth token: %s (unchanged)", maskToken(cfg.AuthToken))
+	} else {
+		color.Cyan("    Auth token: %s (%s)", cfg.AuthToken, tokenNote)
+		color.Yellow("    [!] The token changed — update every Iran hub node that dials this server")
+		color.Yellow("        (print the new pairing token with: hedioum-tunnel pairing-token).")
 	}
 	if len(cfg.FrontProxy) > 0 {
 		color.Cyan("    [i] A front proxy is in use: if the SNI or a port changed, print its config again (hedioum-tunnel front-proxy).")

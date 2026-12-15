@@ -25,9 +25,10 @@ const (
 // datagrams when the tunnel is congested, so a slow link never stalls the read
 // loop or grows memory unboundedly.
 func handleUDPAssociate(ctrlConn net.Conn, nodeAlias string, hubManager *pool.HubManager) {
-	// 1. Relay UDP socket on loopback (same host as Xray; same model in a future
-	// client package).
-	relay, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	// 1. Relay UDP socket on the address the client reached us on: loopback for
+	// a colocated Xray, the LAN/veth address for a router or container client.
+	bindIP := relayBindIP(ctrlConn)
+	relay, err := net.ListenUDP("udp", &net.UDPAddr{IP: bindIP, Port: 0})
 	if err != nil {
 		_ = sendSocksReply(ctrlConn, repGeneralFailure, net.IPv4zero, 0)
 		return
@@ -35,7 +36,7 @@ func handleUDPAssociate(ctrlConn net.Conn, nodeAlias string, hubManager *pool.Hu
 	defer relay.Close()
 
 	localPort := uint16(relay.LocalAddr().(*net.UDPAddr).Port)
-	if err := sendSocksReply(ctrlConn, repSuccess, net.IPv4(127, 0, 0, 1), localPort); err != nil {
+	if err := sendSocksReply(ctrlConn, repSuccess, bindIP, localPort); err != nil {
 		return
 	}
 	_ = ctrlConn.SetDeadline(time.Time{}) // control conn now stays open for the association's lifetime
@@ -54,11 +55,33 @@ func handleUDPAssociate(ctrlConn net.Conn, nodeAlias string, hubManager *pool.Hu
 	relayUDP(ctrlConn, relay, stream)
 }
 
+// relayBindIP is the local address of the SOCKS control connection (the one
+// the client can reach), or loopback when it is not an IP address.
+func relayBindIP(ctrlConn net.Conn) net.IP {
+	if a, ok := ctrlConn.LocalAddr().(*net.TCPAddr); ok && a.IP != nil && !a.IP.IsUnspecified() {
+		if ip4 := a.IP.To4(); ip4 != nil {
+			return ip4
+		}
+		return a.IP
+	}
+	return net.IPv4(127, 0, 0, 1)
+}
+
+// controlPeerIP is the client's address on the control connection; only that
+// host may use the association (RFC 1928 section 7). nil when unknown.
+func controlPeerIP(ctrlConn net.Conn) net.IP {
+	if a, ok := ctrlConn.RemoteAddr().(*net.TCPAddr); ok {
+		return a.IP
+	}
+	return nil
+}
+
 // relayUDP pumps datagrams between the local relay UDP socket and the UDP tunnel
 // stream, tearing down when the control conn or the stream closes. Extracted for
 // testability (the tunnel stream can be any net.Conn).
 func relayUDP(ctrlConn net.Conn, relay *net.UDPConn, stream net.Conn) {
 	var clientAddr atomic.Pointer[net.UDPAddr] // learned from the first datagram
+	peer := controlPeerIP(ctrlConn)
 	done := make(chan struct{})
 	var once sync.Once
 	closeAll := func() { once.Do(func() { close(done) }) }
@@ -92,6 +115,9 @@ func relayUDP(ctrlConn net.Conn, relay *net.UDPConn, stream net.Conn) {
 			n, src, err := relay.ReadFromUDP(buf)
 			if err != nil {
 				return
+			}
+			if peer != nil && !peer.Equal(src.IP) {
+				continue // not the host that opened the association
 			}
 			clientAddr.Store(src)
 			addr, off, err := tunproto.ParseSocksUDPHeader(buf[:n])

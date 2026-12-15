@@ -74,20 +74,22 @@ func (r *sniRouter) backendFor(sni string) string {
 	return r.routes["*"]
 }
 
-// handle routes one accepted connection.
-func (r *sniRouter) handle(conn net.Conn, m mimic.ServerMimic, label string) {
+// handle routes one accepted connection. release frees the pre-auth slot.
+func (r *sniRouter) handle(conn net.Conn, m mimic.ServerMimic, label string, release func()) {
 	sni, ok, prefix, err := peekClientHello(conn, helloPeekTimeout)
 	var ne net.Error
 	if !ok && errors.As(err, &ne) && ne.Timeout() {
-		// Same as the mimic after its 15 s handshake deadline: the decoy gets the raw
-		// connection with the deadline already expired.
-		m.ProxyDecoy(conn)
+		// Same as the mimic after its 15 s handshake deadline: a TLS server closes a
+		// client that never finished its hello.
+		release()
+		conn.Close()
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
 	if ok {
 		if be := r.backendFor(sni); be != "" {
 			if backend, err := net.DialTimeout("tcp", be, passthroughDialTTL); err == nil {
+				release() // the backend applies its own limits
 				splice(conn, backend, prefix)
 				return
 			} else {
@@ -95,7 +97,7 @@ func (r *sniRouter) handle(conn net.Conn, m mimic.ServerMimic, label string) {
 			}
 		}
 	}
-	handleIncomingConnection(&prefixConn{Conn: conn, r: io.MultiReader(bytes.NewReader(prefix), conn)}, m, label)
+	handleIncomingConnection(&prefixConn{Conn: conn, r: io.MultiReader(bytes.NewReader(prefix), conn)}, m, label, release)
 }
 
 // peekClientHello reads the ClientHello with the standard library's own parser and

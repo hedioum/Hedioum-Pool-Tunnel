@@ -76,3 +76,13 @@ func TestParseLevel(t *testing.T) {
 		t.Error("bogus level should not parse")
 	}
 }
+
+// TestValuesQuoted (S7): a value cannot forge attributes or a new log line.
+func TestValuesQuoted(t *testing.T) {
+	var buf bytes.Buffer
+	slog.New(NewHandler(&buf, slog.LevelInfo)).Info("blocked", "target", "evil.example\n<3>ERROR forged x=1", "ok", "plain")
+	got := buf.String()
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, `target="evil.example\n<3>ERROR forged x=1"`) || !strings.Contains(got, " ok=plain") {
+		t.Fatalf("got %q", got)
+	}
+}

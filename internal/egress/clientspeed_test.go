@@ -36,7 +36,7 @@ func TestClientSpeedTest(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go handleIncomingConnection(c, m, "tls")
+			go handleIncomingConnection(c, m, "tls", func() {})
 		}
 	}()
 

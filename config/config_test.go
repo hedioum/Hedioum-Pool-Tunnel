@@ -1,6 +1,12 @@
 package config
 
-import "testing"
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestLegacyIranConfigSynthesizesEndpoint(t *testing.T) {
 	const j = `{"role":"iran","foreign_nodes":[{"alias":"a","target_ip":"1.2.3.4","target_port":22,"local_socks_port":40001,"auth_token":"x"}]}`
@@ -112,5 +118,54 @@ func TestHTTPDecoyDefaults(t *testing.T) {
 	cfg, _ = parseConfig([]byte(`{"role":"foreign","auth_token":"x","http_decoy_port":-1}`))
 	if cfg.HTTPDecoyPort != -1 {
 		t.Fatalf("disabled http_decoy_port = %d, want -1", cfg.HTTPDecoyPort)
+	}
+}
+
+// TestSaveLoadAtomicWithBackup (O2): saves are atomic and keep the previous
+// file; a missing file is ErrNoConfig; a corrupt file is a different error and
+// is left untouched.
+func TestSaveLoadAtomicWithBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hedioum.json")
+	old := configPath
+	configPath = func() string { return path }
+	defer func() { configPath = old }()
+
+	if _, err := LoadConfig(); !errors.Is(err, ErrNoConfig) {
+		t.Fatalf("missing file: %v, want ErrNoConfig", err)
+	}
+	a := &AppConfig{Role: "iran", AuthToken: "aaaa"}
+	if err := SaveConfig(a); err != nil {
+		t.Fatal(err)
+	}
+	b := &AppConfig{Role: "iran", AuthToken: "bbbb"}
+	if err := SaveConfig(b); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadConfig()
+	if err != nil || got.AuthToken != "bbbb" {
+		t.Fatalf("load: %+v %v", got, err)
+	}
+	bak, _ := os.ReadFile(path + ".bak")
+	if !strings.Contains(string(bak), `"aaaa"`) {
+		t.Fatalf("backup does not hold the previous config: %s", bak)
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0600 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 2 {
+		t.Fatalf("temp files left behind: %v", ents)
+	}
+
+	// A corrupt file is reported, not treated as absent.
+	_ = os.WriteFile(path, []byte("{not json"), 0600)
+	if _, err := LoadConfig(); err == nil || errors.Is(err, ErrNoConfig) {
+		t.Fatalf("corrupt file: %v", err)
+	}
+	if err := RestoreBackup(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadConfig(); err != nil || got.AuthToken != "aaaa" {
+		t.Fatalf("after restore: %+v %v", got, err)
 	}
 }

@@ -75,7 +75,7 @@ func TestStartTLSPrologueOnly(t *testing.T) {
 	defer s.Close()
 
 	done := make(chan error, 1)
-	go func() { done <- serverStartTLSPrologue(s, "smtp") }()
+	go func() { done <- (&StartTLSMimic{Proto: "smtp", Host: "mail.example"}).serverPrologue(s) }()
 
 	// Drive the client half of the SMTP STARTTLS exchange.
 	if err := clientDrainSMTP(c); err != nil {
@@ -95,7 +95,7 @@ func TestIMAPPrologueCapabilityFirst(t *testing.T) {
 	defer s.Close()
 
 	done := make(chan error, 1)
-	go func() { done <- serverStartTLSPrologue(s, "imap") }()
+	go func() { done <- (&StartTLSMimic{Proto: "imap", Host: "mail.example"}).serverPrologue(s) }()
 
 	if _, err := stReadLine(c); err != nil { // * OK greeting
 		t.Fatalf("greeting: %v", err)

@@ -172,18 +172,33 @@ func getConfigPath() string {
 	return fileName
 }
 
-// LoadConfig reads the configuration state from the persistent storage layer
-func LoadConfig() (*AppConfig, error) {
-	configPath := getConfigPath()
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		return nil, errors.New("configuration file does not exist")
-	}
+// configPath is the config file location; a variable so tests can redirect it.
+var configPath = getConfigPath
 
-	data, err := os.ReadFile(configPath)
+// ErrNoConfig means no configuration file exists yet (a fresh install). Any
+// other LoadConfig error means a file exists but cannot be used, and callers
+// must not overwrite it with a new configuration.
+var ErrNoConfig = errors.New("configuration file does not exist")
+
+// Path returns the configuration file path.
+func Path() string { return configPath() }
+
+// LoadConfig reads the configuration state from the persistent storage layer.
+// It returns ErrNoConfig when the file does not exist.
+func LoadConfig() (*AppConfig, error) {
+	path := configPath()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNoConfig
+	}
 	if err != nil {
 		return nil, err
 	}
-	return parseConfig(data)
+	cfg, err := parseConfig(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not a valid configuration (the previous version is kept as %s.bak): %w", path, path, err)
+	}
+	return cfg, nil
 }
 
 // parseConfig unmarshals config JSON and applies backward-compatible defaults.
@@ -254,8 +269,15 @@ func parseConfig(data []byte) (*AppConfig, error) {
 }
 
 // SaveConfig persists the current application configuration state atomically to disk
+//
+// The write is atomic: the new file is written to a temp file in the same
+// directory, synced and renamed over the old one, so a crash or a full disk
+// never leaves a truncated config. The previous config is kept as <path>.bak.
 func SaveConfig(cfg *AppConfig) error {
-	configPath := getConfigPath()
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("not saved: %w", err)
+	}
+	path := configPath()
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -263,12 +285,61 @@ func SaveConfig(cfg *AppConfig) error {
 	}
 
 	// Ensure the parent directory exists if using localized paths
-	dir := filepath.Dir(configPath)
+	dir := filepath.Dir(path)
 	if dir != "." {
 		_ = os.MkdirAll(dir, 0755)
 	}
 
-	return os.WriteFile(configPath, data, 0600)
+	if old, err := os.ReadFile(path); err == nil && len(old) > 0 {
+		if err := writeAtomic(path+".bak", old, 0600); err != nil {
+			return fmt.Errorf("back up %s: %w", path, err)
+		}
+	}
+	return writeAtomic(path, data, 0600)
+}
+
+// RestoreBackup puts <path>.bak back in place of the config (used when a new
+// config fails to start).
+func RestoreBackup() error {
+	path := configPath()
+	old, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, old, 0600)
+}
+
+// writeAtomic writes data to path through a synced temp file and a rename.
+func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// Persist the rename itself.
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
 }
 
 // UpdateForeignNode rewrites an existing node configuration or appends it if missing

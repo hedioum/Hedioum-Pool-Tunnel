@@ -9,6 +9,7 @@ import (
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tlscert"
 )
@@ -40,7 +41,17 @@ func startTLSListener(t *testing.T, proxied bool, bind string, proxyProtocol boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	go startMimicListener(cfg, config.MimicListener{Type: "tls", Port: public}, securestream.NewReplayFilter(0), certMgr)
+	ml := config.MimicListener{Type: "tls", Port: public}
+	m, err := buildServerMimic(cfg, ml, securestream.NewReplayFilter(0), certMgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, addr, isProxied, err := bindMimicListener(cfg, ml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go serveMimicListener(cfg, ml, m, ln, addr, isProxied, netx.NewLimiter(maxPreAuthTotal, maxPreAuthPerIP))
 	waitListening(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	return port
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
@@ -17,7 +18,36 @@ import (
 const (
 	defaultSSHBanner = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10\r\n"
 	handshakeTimeout = 8 * time.Second
+
+	// After the client banner, the tunnel client's salt follows about one round
+	// trip later (it waits for our banner first). A peer that sends nothing for
+	// several round trips is a banner-only probe: it is handed to the real sshd,
+	// which sends its KEXINIT at once. The wait is derived from the kernel's RTT
+	// estimate of the connection and kept within these bounds.
+	firstPacketWaitMin     = 500 * time.Millisecond
+	firstPacketWaitMax     = 3 * time.Second
+	firstPacketWaitDefault = 2 * time.Second
 )
+
+// errSilentAfterBanner marks a peer that sent its banner and then nothing.
+var errSilentAfterBanner = errors.New("ssh: no data after the client banner")
+
+// firstPacketWait is how long the server waits for the first byte after the
+// client banner before treating the peer as a banner-only probe.
+func firstPacketWait(conn net.Conn) time.Duration {
+	rtt, ok := tcpRTT(conn)
+	if !ok {
+		return firstPacketWaitDefault
+	}
+	w := 4*rtt + 300*time.Millisecond
+	if w < firstPacketWaitMin {
+		w = firstPacketWaitMin
+	}
+	if w > firstPacketWaitMax {
+		w = firstPacketWaitMax
+	}
+	return w
+}
 
 // --- Connection Wrappers for Zero-Data-Loss Proxying ---
 
@@ -66,9 +96,14 @@ func buildReplayConn(conn net.Conn, rec *RecorderConn) net.Conn {
 
 // --- Banner Management ---
 
-// GetDynamicSSHBanner extracts the local SSH version to remain indistinguishable
-// from a real host; falls back to a sane default.
-func GetDynamicSSHBanner() string {
+// GetDynamicSSHBanner returns the local OpenSSH client's version banner, read
+// once per process (it used to fork `ssh -V` on every dial); falls back to a
+// sane default.
+func GetDynamicSSHBanner() string { return sshBannerOnce() }
+
+var sshBannerOnce = sync.OnceValue(readSSHBanner)
+
+func readSSHBanner() string {
 	cmd := exec.Command("ssh", "-V")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -189,6 +224,7 @@ func PerformServerHandshake(conn net.Conn, expectedToken string, filter *secures
 	if serverBanner == "" {
 		serverBanner = GetDynamicSSHBanner()
 	}
+	wait := firstPacketWait(conn)
 
 	// Record everything read from the client (for decoy replay on failure), and
 	// read through a single bufio.Reader shared with the secure handshake.
@@ -205,6 +241,16 @@ func PerformServerHandshake(conn net.Conn, expectedToken string, filter *secures
 	}
 	if !strings.HasPrefix(clientBanner, "SSH-2.0") {
 		return nil, buildReplayConn(conn, rec), errors.New("invalid protocol banner signature")
+	}
+	if br.Buffered() == 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		_, err := br.Peek(1)
+		_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+		if err != nil {
+			// A real SSH client waits for the server's KEXINIT; let sshd send it now.
+			// The recorder holds only the banner, which the decoy replays to sshd.
+			return nil, buildReplayConn(conn, rec), errSilentAfterBanner
+		}
 	}
 
 	// 2. Authenticate over the encrypted transport (writes to conn, reads via br).

@@ -77,12 +77,30 @@ func TestSpeedProfile(t *testing.T) {
 }
 
 func TestValidToken(t *testing.T) {
-	if err := validToken("acb329f4a1e30d0b"); err != nil {
+	if err := validToken("acb329f4a1e30d0bacb329f4a1e30d0b"); err != nil {
 		t.Errorf("valid hex token rejected: %v", err)
 	}
-	for _, s := range []string{"", "short", "zzzz1234", "not-hex!"} {
+	for _, s := range []string{"", "short", "zzzz1234", "not-hex!", "acb329f4a1e30d0b", "acb329f4a1e30d0bacb329f4a1e30d0z"} {
 		if err := validToken(s); err == nil {
 			t.Errorf("validToken(%q) should error", s)
 		}
+	}
+}
+
+func TestValidPairingOrToken(t *testing.T) {
+	if validPairingOrToken("acb329f4a1e30d0bacb329f4a1e30d0b") != nil {
+		t.Fatal("32-hex legacy token rejected")
+	}
+	if validPairingOrToken("acb329f4") == nil || validPairingOrToken("") == nil {
+		t.Fatal("short token accepted")
+	}
+}
+
+func TestMaskToken(t *testing.T) {
+	if got := maskToken("0123456789abcdef0123456789abcdef"); got != "0123************************cdef" {
+		t.Fatalf("%q", got)
+	}
+	if got := maskToken("abc"); got != "***" {
+		t.Fatalf("%q", got)
 	}
 }

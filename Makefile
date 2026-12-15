@@ -21,19 +21,19 @@ all: build-linux build-linux-arm64
 build-linux: deps fmt
 	@echo "Building highly optimized Linux AMD64 static binary..."
 	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) $(MAIN_PATH)
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) $(MAIN_PATH)
 	@echo "[✓] AMD64 Build complete! Static binary is ready at: $(BUILD_DIR)/$(BINARY_NAME)"
 
 build-linux-arm64: deps fmt
 	@echo "Building highly optimized Linux ARM64 static binary..."
 	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-arm64 $(MAIN_PATH)
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-arm64 $(MAIN_PATH)
 	@echo "[✓] ARM64 Build complete! Static binary is ready at: $(BUILD_DIR)/$(BINARY_NAME)-arm64"
 
 build-linux-armv7: deps fmt
 	@echo "Building Linux ARMv7 static binary (older ARM MikroTik / SBCs)..."
 	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-armv7 $(MAIN_PATH)
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-armv7 $(MAIN_PATH)
 	@echo "[✓] ARMv7 Build complete! Static binary is ready at: $(BUILD_DIR)/$(BINARY_NAME)-armv7"
 
 # Build a single-arch container image for the host architecture.

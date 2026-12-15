@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 )
@@ -35,7 +36,7 @@ func dialPhysical(addr string, timeout time.Duration) (net.Conn, error) {
 	if d := physicalDialer.Load(); d != nil {
 		return (*d)(addr, timeout)
 	}
-	return net.DialTimeout("tcp", addr, timeout)
+	return netx.Dialer(timeout).Dial("tcp", addr) // with the OS keep-alive
 }
 
 // LocalHub is a single-node hub embedded in another program (the desktop client):

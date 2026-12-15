@@ -177,7 +177,9 @@ INFO pipe established node=FR mimic=tls target=<foreign-ip>:443
 
 - **SOCKS5:** point clients at **`172.20.0.2:40001`** (the address you set with
   `--socks-bind`). Any SOCKS5-aware app, or an Xray/sing-box outbound, can use it. DNS is
-  resolved remotely (no leak).
+  resolved remotely (no leak). SOCKS5 UDP works too: the UDP relay binds the same address
+  the client connected to. A non-loopback SOCKS bind serves clients from private, CGNAT
+  and link-local ranges only (never the open internet).
 - **Whole-LAN routing:** turn on **gateway mode** and mark+route the LAN to the container — no extra proxy needed. See section 9.
 - **TUN + DNS (optional):** the container also exposes `hedioum0` (10.200.0.1/24) and a
   `:53` forwarder **inside** the container. These are most useful when a transparent-proxy

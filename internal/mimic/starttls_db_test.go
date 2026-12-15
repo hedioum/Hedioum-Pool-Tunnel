@@ -15,7 +15,7 @@ func runProloguePair(proto string) (serverErr, clientErr error) {
 	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 	_ = s.SetDeadline(time.Now().Add(3 * time.Second))
 	done := make(chan error, 1)
-	go func() { done <- serverStartTLSPrologue(s, proto) }()
+	go func() { done <- (&StartTLSMimic{Proto: proto, Host: "mail.example"}).serverPrologue(s) }()
 	clientErr = clientStartTLSPrologue(c, proto)
 	serverErr = <-done
 	c.Close()
@@ -48,7 +48,7 @@ func TestPostgresProbeRejected(t *testing.T) {
 	go func() {
 		_, _ = c.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
 	}()
-	err := serverStartTLSPrologue(s, "postgres")
+	err := (&StartTLSMimic{Proto: "postgres", Host: "mail.example"}).serverPrologue(s)
 	c.Close()
 	s.Close()
 	if !errors.Is(err, errNoStartTLS) {
@@ -59,7 +59,8 @@ func TestPostgresProbeRejected(t *testing.T) {
 // TestMySQLGreetingShape: the greeting is a well-formed v10 packet — correct length
 // header, protocol 10, version string, and CLIENT_SSL advertised.
 func TestMySQLGreetingShape(t *testing.T) {
-	g := buildMySQLGreeting()
+	g := buildMySQLGreeting("seed", 1)
+	wantVersion, _ := mysqlProfile("seed")
 	if len(g) < 4 {
 		t.Fatal("greeting too short")
 	}
@@ -78,8 +79,8 @@ func TestMySQLGreetingShape(t *testing.T) {
 	for end < len(g) && g[end] != 0x00 {
 		end++
 	}
-	if string(g[5:end]) != mysqlServerVersion {
-		t.Fatalf("version = %q, want %q", g[5:end], mysqlServerVersion)
+	if string(g[5:end]) != wantVersion {
+		t.Fatalf("version = %q, want %q", g[5:end], wantVersion)
 	}
 	// capability lower is 2 bytes after: version NUL + 4 tid + 8 salt + 1 filler
 	capLowOff := end + 1 + 4 + 8 + 1

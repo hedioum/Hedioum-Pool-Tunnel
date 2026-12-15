@@ -134,3 +134,57 @@ func TestRelayUDP(t *testing.T) {
 	// Closing the control conn should tear the association down.
 	ctrlA.Close()
 }
+
+// TestUDPAssociateBindsControlAddress (N2): the relay binds and advertises the
+// address the client used to reach the SOCKS port, and only the control peer's
+// host may send through it.
+func TestUDPAssociateBindsControlAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		if got := relayBindIP(c); !got.Equal(net.IPv4(127, 0, 0, 1)) {
+			t.Errorf("bind IP = %v", got)
+		}
+		if got := controlPeerIP(c); !got.Equal(net.IPv4(127, 0, 0, 1)) {
+			t.Errorf("peer IP = %v", got)
+		}
+		c.Close()
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	c.Close()
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	if got := relayBindIP(a); !got.Equal(net.IPv4(127, 0, 0, 1)) {
+		t.Fatalf("non-TCP control conn: bind IP = %v, want loopback", got)
+	}
+	if controlPeerIP(a) != nil {
+		t.Fatal("non-TCP control conn must not restrict")
+	}
+}
+
+// TestIsLocalClient (S5): a non-loopback SOCKS bind serves only local ranges.
+func TestIsLocalClient(t *testing.T) {
+	for ip, want := range map[string]bool{
+		"127.0.0.1": true, "10.1.2.3": true, "172.17.0.2": true, "192.168.88.1": true, "100.64.1.1": true,
+		"169.254.1.1": true, "::1": true, "fd00::5": true, "fe80::1": true, "::ffff:192.168.1.5": true,
+		"8.8.8.8": false, "5.160.1.1": false, "2606:4700::1111": false,
+	} {
+		if got := isLocalClient(&net.TCPAddr{IP: net.ParseIP(ip)}); got != want {
+			t.Errorf("%s: %v, want %v", ip, got, want)
+		}
+	}
+}

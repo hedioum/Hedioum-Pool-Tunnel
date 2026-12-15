@@ -1,6 +1,8 @@
 package sysutil
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/fatih/color"
@@ -68,6 +71,9 @@ func SelfUpdate(currentVersion string) {
 	if err := downloadWithRetry(url, stagePath, downloadAttempts); err != nil {
 		color.Red("[x] Download failed: %v", err)
 		manualHint()
+		return
+	}
+	if !verifyReleaseChecksum(release, asset, stagePath) {
 		return
 	}
 	installStaged(release.TagName)
@@ -164,17 +170,80 @@ func installStaged(label string) {
 	}
 	os.Chmod(binaryPath, 0755)
 
+	// Let the new binary write its own systemd unit (hardening and restart
+	// policy change between versions). Older binaries do not know the command;
+	// that is fine.
+	_ = exec.Command(binaryPath, "reconcile-unit").Run()
+
 	color.Cyan("[*] Restarting daemon...")
 	exec.Command("systemctl", "restart", "hedioum.service").Run()
-	time.Sleep(2 * time.Second)
-	if err := exec.Command("systemctl", "is-active", "--quiet", "hedioum.service").Run(); err != nil {
-		color.HiRed("[!] New version failed to start; rolling back!")
+	if !waitHealthy(healthTimeout) {
+		color.HiRed("[!] New version failed to start or serves no listener; rolling back!")
 		rollback()
 		return
 	}
 
 	os.Remove(backupPath)
 	color.Green("\n[✓] Update successful (%s).", label)
+}
+
+// verifyReleaseChecksum checks the downloaded asset against the release's
+// SHA256SUMS file when the release publishes one. It returns false (and the
+// update stops) on a mismatch or when SHA256SUMS exists but cannot be fetched.
+// Releases without SHA256SUMS are installed with a warning.
+func verifyReleaseChecksum(release *GitHubRelease, asset, path string) bool {
+	sumsURL := assetURL(release, "SHA256SUMS")
+	if sumsURL == "" {
+		color.Yellow("[-] Release %s publishes no SHA256SUMS; the binary is not checksum-verified.", release.TagName)
+		return true
+	}
+	sumsPath := path + ".sums"
+	defer os.Remove(sumsPath)
+	if err := downloadWithRetry(sumsURL, sumsPath, downloadAttempts); err != nil {
+		color.Red("[x] Could not download SHA256SUMS: %v", err)
+		return false
+	}
+	sums, err := os.ReadFile(sumsPath)
+	if err != nil {
+		color.Red("[x] Could not read SHA256SUMS: %v", err)
+		return false
+	}
+	want, ok := checksumFor(sums, asset)
+	if !ok {
+		color.Red("[x] SHA256SUMS has no entry for %s.", asset)
+		return false
+	}
+	got, err := fileSHA256(path)
+	if err != nil || got != want {
+		color.Red("[x] Checksum mismatch for %s (got %s, want %s); not installing.", asset, got, want)
+		return false
+	}
+	color.Green("[✓] SHA-256 verified.")
+	return true
+}
+
+// checksumFor finds name in a sha256sum-format file ("<hex>  <name>").
+func checksumFor(sums []byte, name string) (string, bool) {
+	for _, line := range strings.Split(string(sums), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name && len(f[0]) == 64 {
+			return strings.ToLower(f[0]), true
+		}
+	}
+	return "", false
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // copyFile copies src to dst (used for the manual --file path; handles src on a
