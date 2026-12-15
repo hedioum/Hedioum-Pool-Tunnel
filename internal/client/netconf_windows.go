@@ -200,12 +200,21 @@ func (c *winNet) EnableTunnel(string) error {
 	if err := luid.SetIPAddressesForFamily(windows.AF_INET, []netip.Prefix{tunPrefix}); err != nil {
 		return fmt.Errorf("address: %w", err)
 	}
-	var routes []*winipcfg.RouteData
+	// Only our routes: the ones Windows made for the address stay. A new adapter may still
+	// be settling, so a route it does not take yet is tried again.
 	for _, r := range tunRoutes {
-		routes = append(routes, &winipcfg.RouteData{Destination: netip.MustParsePrefix(r), NextHop: netip.IPv4Unspecified()})
-	}
-	if err := luid.SetRoutesForFamily(windows.AF_INET, routes); err != nil {
-		return fmt.Errorf("tunnel routes: %w", err)
+		var err error
+		for range 30 {
+			err = luid.AddRoute(netip.MustParsePrefix(r), netip.IPv4Unspecified(), 0)
+			if err == nil || errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+				err = nil
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err != nil {
+			return fmt.Errorf("tunnel route %s: %w", r, err)
+		}
 	}
 	if err := luid.SetDNS(windows.AF_INET, []netip.Addr{tunPeer}, nil); err != nil {
 		return fmt.Errorf("DNS: %w", err)

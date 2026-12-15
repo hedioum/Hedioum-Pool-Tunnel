@@ -146,3 +146,5 @@ func runElevated(exe, args string) (uint32, error) {
 	err = windows.GetExitCodeProcess(info.process, &code)
 	return code, err
 }
+
+const installHint = "hedioum-client install, as administrator"
