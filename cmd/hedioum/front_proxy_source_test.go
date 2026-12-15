@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"regexp"
 	"strings"
 	"testing"
@@ -54,5 +55,73 @@ func TestParseSourceIPs(t *testing.T) {
 		if _, err := parseSourceIPs(bad); err == nil {
 			t.Errorf("%q must be rejected", bad)
 		}
+	}
+}
+
+// The command line and the menu share runFrontProxy: it refuses source routing with no
+// proxied listener, prints the three trade-offs, warns when no real service is named and
+// does not claim that Let's Encrypt reaches Hedioum when the SNI is shared.
+func TestRunFrontProxyBySource(t *testing.T) {
+	stubPorts(t)
+	cfg := foreignTestCfg()
+	var out bytes.Buffer
+	err := runFrontProxy(&out, cfg, frontProxyRequest{Kind: "nginx", SourceIPs: "203.0.113.10"})
+	if err == nil || !strings.Contains(err.Error(), "--source-ips needs a listener behind the front proxy") {
+		t.Fatalf("no proxied listener: want a clear error, got %v", err)
+	}
+	for _, bad := range []frontProxyRequest{
+		{Kind: "nginx", SourceIPs: " , "},
+		{Kind: "nginx", SourceIPs: "10.0.0.0/8"},
+		{Kind: "caddy", SourceIPs: "203.0.113.10"},
+	} {
+		if err := runFrontProxy(&out, cfg, bad); err == nil {
+			t.Errorf("%+v must be rejected", bad)
+		}
+	}
+
+	cfg.FrontProxy = map[string]int{"tls": 20443}
+	cfg.Domain = "i3.example.test"
+	out.Reset()
+	if err := runFrontProxy(&out, cfg, frontProxyRequest{Kind: "nginx", SourceIPs: "203.0.113.10"}); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	for _, want := range []string{
+		"# WARNING: routed by source address: EVERY connection",
+		"# WARNING: routed by source address: the same IP, port and SNI now answer with two different TLS servers",
+		"# WARNING: routed by source address: if the hub's outgoing address changes",
+		"# WARNING: no --backend given",
+		"# WARNING: Let's Encrypt (i3.example.test): the TLS-ALPN-01 check comes from Let's Encrypt's addresses",
+		"map $remote_addr $hedioum_src_443",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("output lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "so the proxy routes it to Hedioum") || strings.Contains(s, "the hub must send the SNI") {
+		t.Errorf("shared-SNI output must not repeat the SNI-routing notes:\n%s", s)
+	}
+	// Every warning stays a comment, so the printed text can be pasted as is.
+	for _, line := range strings.Split(s, "\n") {
+		if strings.Contains(line, "WARNING") && !strings.HasPrefix(line, "# ") {
+			t.Errorf("warning is not a comment: %q", line)
+		}
+	}
+
+	out.Reset()
+	if err := runFrontProxy(&out, cfg, frontProxyRequest{Kind: "haproxy", SourceIPs: "203.0.113.10", Backend: "127.0.0.1:10001"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); strings.Contains(s, "no --backend given") || !strings.Contains(s, "server s1 127.0.0.1:10001") {
+		t.Errorf("with a backend: no backend warning, real service as default:\n%s", s)
+	}
+
+	// Plain SNI routing prints none of the source-routing warnings.
+	out.Reset()
+	if err := runFrontProxy(&out, cfg, frontProxyRequest{Kind: "nginx"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "routed by source address") {
+		t.Errorf("SNI routing must not print source warnings:\n%s", out.String())
 	}
 }

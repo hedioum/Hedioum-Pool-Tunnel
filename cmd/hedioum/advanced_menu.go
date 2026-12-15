@@ -52,19 +52,31 @@ func runForeignAdvancedMenu(cfg *config.AppConfig) {
 
 // showForeignConfigBySource prints the proxy configuration that sends the hub's address
 // to the tunnel whatever SNI it presents, so the tunnel can share an SNI with a real
-// service. It only prints.
+// service. It asks for the same values as `front-proxy --source-ips` and goes through
+// the same path; it only prints.
 func showForeignConfigBySource(cfg *config.AppConfig) {
-	var spec string
-	_ = survey.AskOne(&survey.Input{Message: "IP address(es) of the Iran hub, comma separated:"}, &spec)
-	ips, err := parseSourceIPs(strings.TrimSpace(spec))
-	if err != nil || len(ips) == 0 {
-		color.Red("[x] Enter at least one exact IP address.")
+	var req frontProxyRequest
+	if err := survey.AskOne(&survey.Input{Message: "IP address(es) of the Iran hub, comma separated:"}, &req.SourceIPs,
+		survey.WithValidator(func(v interface{}) error {
+			ips, err := parseSourceIPs(strings.TrimSpace(fmt.Sprint(v)))
+			if err == nil && len(ips) == 0 {
+				err = fmt.Errorf("enter at least one exact IP address")
+			}
+			return err
+		})); err != nil {
 		return
 	}
-	var kind string
-	_ = survey.AskOne(&survey.Select{Message: "Which proxy?", Options: []string{"nginx", "haproxy"}}, &kind)
+	if err := survey.AskOne(&survey.Input{
+		Message: "The real service that keeps the shared SNI (HOST:PORT, or PORT=HOST:PORT,...):",
+		Help:    "Clients that are not on the list go here. Empty = Hedioum itself, which makes routing by source pointless.",
+	}, &req.Backend); err != nil {
+		return
+	}
+	if err := survey.AskOne(&survey.Select{Message: "Which proxy?", Options: []string{"nginx", "haproxy"}}, &req.Kind); err != nil {
+		return
+	}
 	fmt.Println()
-	if err := printFrontProxy(os.Stdout, cfg, kind, nil, ips); err != nil {
+	if err := runFrontProxy(os.Stdout, cfg, req); err != nil {
 		color.Red("[x] %v", err)
 	}
 }
