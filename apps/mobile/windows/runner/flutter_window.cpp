@@ -263,8 +263,9 @@ bool FlutterWindow::TrayCall(const flutter::EncodableMap& args) {
   } else {
     AddTray();
   }
-  // Started hidden but nothing to open it from: show the window after all.
-  if (start_hidden_ && !tray_added_) OpenWindow();
+  // Started hidden and no icon yet: at login the taskbar may not be there. It adds the
+  // icon once Explorer says "TaskbarCreated"; if none comes, the timer set in OnCreate
+  // shows the window.
   return tray_added_;
 }
 
