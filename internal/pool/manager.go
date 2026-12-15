@@ -536,7 +536,7 @@ func (hm *HubManager) check(nodeAlias string, quiet time.Duration) {
 	for _, p := range []*NodePool{np.tcp, np.udp} {
 		p.mu.RLock()
 		for _, s := range p.sessions {
-			if !s.IsClosed() && time.Since(time.Unix(0, s.lastHeard.Load())) >= quiet && s.probing.CompareAndSwap(false, true) {
+			if !s.IsClosed() && time.Since(time.Unix(0, s.heardAt())) >= quiet && s.probing.CompareAndSwap(false, true) {
 				go p.probePipe(s)
 			}
 		}

@@ -247,3 +247,54 @@ func TestStallLogIsBounded(t *testing.T) {
 	var none *stallLog
 	none.write("x", ys, 0, 0) // a pool that is not watched writes nothing
 }
+
+// A player whose buffer is full stops reading while the server's data still arrives.
+// The pipe is alive and must not be taken for a dead one: avoided, tested, closed.
+func TestUnreadStreamKeepsPipeAlive(t *testing.T) {
+	a, b := net.Pipe()
+	cfg := yamux.DefaultConfig()
+	cfg.EnableKeepAlive = false
+	cfg.LogOutput = io.Discard
+	wire := NewWireConn(a)
+	cs, err := yamux.Client(wire, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss, err := yamux.Server(b, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	defer ss.Close()
+	TrackWire(cs, wire)
+	ys := NewYamuxSession(cs, 1000, 0, "tls", NewLifecyclePolicy("w"))
+	if ys.wire != wire {
+		t.Fatal("the pipe did not take its connection")
+	}
+	if _, ok := wires.Load(cs); ok {
+		t.Fatal("the registry kept the pipe")
+	}
+	c, err := ys.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Write([]byte("get")); err != nil { // the far end owes an answer now
+		t.Fatal(err)
+	}
+	s, err := ss.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if _, err := s.Write(make([]byte, 1000)); err != nil { // nobody reads it
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for ys.heardAt() <= ys.askedAt.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d := ys.silentFor(time.Now().Add(10 * time.Second)); d != 0 {
+		t.Fatalf("an alive pipe counts as silent for %v", d)
+	}
+}

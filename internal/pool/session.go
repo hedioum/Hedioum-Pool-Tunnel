@@ -61,6 +61,7 @@ type YamuxSession struct {
 	// watches its streams.
 	id      uint32
 	watched *stallLog
+	wire    *WireConn // the connection below, when its dialer tracks it (wire.go)
 }
 
 // NewYamuxSession initializes a monitored physical connection with a randomized
@@ -81,6 +82,9 @@ func NewYamuxSession(ys *yamux.Session, baseLimit, jitter int, mimicType string,
 		id:            pipeNumbers.Add(1),
 	}
 	s.quietSince = s.bornAt
+	if w, ok := wires.LoadAndDelete(ys); ok {
+		s.wire = w.(*WireConn)
+	}
 	s.lastHeard.Store(time.Now().UnixNano())
 	s.UpdateChaosLimit() // Initialize the first fluctuating cap and token bucket
 	return s

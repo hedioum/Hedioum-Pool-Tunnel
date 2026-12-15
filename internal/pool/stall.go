@@ -97,7 +97,7 @@ func (ys *YamuxSession) stallCause(since int64) string {
 	switch {
 	case ys.IsClosed():
 		return "closed"
-	case ys.lastHeard.Load() <= since:
+	case ys.heardAt() <= since:
 		return "line"
 	case ys.limiter != nil && ys.limiter.Tokens() < 0:
 		return "cap"

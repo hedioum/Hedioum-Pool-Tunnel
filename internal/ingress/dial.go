@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 )
 
 // hubYamuxConfig tunes Yamux for high-latency, high-throughput WAN links.
@@ -49,9 +50,15 @@ func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.S
 }
 
 func dialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*x509.Certificate)) (*yamux.Session, error) {
+	s, _, err := dialWire(ep, token, cfg, seen)
+	return s, err
+}
+
+// dialWire is dialEndpoint that also returns the connection below the session.
+func dialWire(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*x509.Certificate)) (*yamux.Session, *pool.WireConn, error) {
 	conn, err := dialPhysical(ep.Target, 8*time.Second)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m := clientMimicFor(ep, token)
 	switch c := m.(type) {
@@ -63,14 +70,15 @@ func dialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config, seen func
 	secureConn, err := m.Dial(conn)
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("%s %w: %w", ep.Mimic, errHandshake, err)
+		return nil, nil, fmt.Errorf("%s %w: %w", ep.Mimic, errHandshake, err)
 	}
-	session, err := yamux.Client(secureConn, cfg)
+	wire := pool.NewWireConn(secureConn)
+	session, err := yamux.Client(wire, cfg)
 	if err != nil {
 		secureConn.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	return session, nil
+	return session, wire, nil
 }
 
 // ProbeEndpoint dials one endpoint end-to-end (TCP + mimic handshake + yamux) and
@@ -257,7 +265,7 @@ func (d *endpointDialer) recordFailure(target string, err error) {
 func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	var lastErr error
 	for _, ep := range d.attemptOrder() {
-		session, err := dialEndpoint(ep, d.node.AuthToken, d.cfg, d.certSeen(ep.ServerName))
+		session, wire, err := dialWire(ep, d.node.AuthToken, d.cfg, d.certSeen(ep.ServerName))
 		if err != nil {
 			d.recordFailure(ep.Target, err)
 			slog.Warn("pipe dial failed", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target, "err", err)
@@ -265,6 +273,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 			continue
 		}
 		d.recordSuccess(ep.Target)
+		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
 		target := ep.Target
 		go keepAlive(session, func(rtt time.Duration) { d.recordRTT(target, rtt) })

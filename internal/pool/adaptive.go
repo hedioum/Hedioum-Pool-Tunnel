@@ -69,7 +69,7 @@ func (np *NodePool) watchAdaptive() {
 				continue
 			}
 			silent := s.silentFor(now)
-			if stalled && now.Sub(time.Unix(0, s.lastHeard.Load())) > stallSuspect && s.probing.CompareAndSwap(false, true) {
+			if stalled && now.Sub(time.Unix(0, s.heardAt())) > stallSuspect && s.probing.CompareAndSwap(false, true) {
 				go np.probePipe(s)
 			}
 			if s.IsActive() {
@@ -134,8 +134,8 @@ func (np *NodePool) probePipe(s *YamuxSession) {
 		}
 		break
 	}
-	if s.IsClosed() || time.Unix(0, s.lastHeard.Load()).After(started) {
-		return
+	if s.IsClosed() || time.Unix(0, s.heardAt()).After(started) {
+		return // data came meanwhile, maybe for a stream that nobody reads: alive
 	}
 	slog.Info("closing a pipe that stopped answering", "node", np.Alias, "pool", np.label, "pipe", s.id, "mimic", s.mimicType,
 		"streams", s.ActiveStreams())
@@ -177,10 +177,12 @@ func (ys *YamuxSession) heard() {
 	ys.askedAt.Store(0)
 }
 
-// silentFor is how long the pipe has owed an answer, 0 when it owes none.
+// silentFor is how long the pipe has owed an answer, 0 when it owes none. Anything
+// from the server since the question counts as an answer: a stream whose application
+// reads slowly, or not at all while its buffer is full, says nothing about the pipe.
 func (ys *YamuxSession) silentFor(now time.Time) time.Duration {
 	at := ys.askedAt.Load()
-	if at == 0 {
+	if at == 0 || ys.heardAt() > at {
 		return 0
 	}
 	return now.Sub(time.Unix(0, at))
