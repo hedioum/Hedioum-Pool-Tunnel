@@ -20,7 +20,7 @@ scripts:
 overrides:
   deb:
     depends: [nftables, systemd, libc6, libstdc++6, 'libgtk-3-0t64 | libgtk-3-0', libepoxy0, libegl1, libgl1, libgles2]
-    recommends: ['pkexec | policykit-1', fonts-noto-color-emoji]
+    recommends: ['pkexec | policykit-1', fonts-noto-color-emoji, 'libayatana-appindicator3-1 | libappindicator3-1']
   rpm:
     depends: [nftables, systemd, gtk3, libepoxy, libglvnd-egl, libglvnd-glx, libglvnd-gles]
-    recommends: [polkit, google-noto-color-emoji-fonts]
+    recommends: [polkit, google-noto-color-emoji-fonts, libayatana-appindicator-gtk3]

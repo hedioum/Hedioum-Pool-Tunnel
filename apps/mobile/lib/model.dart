@@ -260,6 +260,7 @@ class Prefs {
   bool speedConfirmed = false; // the user read what a speed test costs
   bool batteryDone = false; // the battery notice was answered
   String dismissedUpdate = ''; // the version whose banner was closed
+  bool keepInTray = true; // closing the desktop window leaves the tray icon
 
   static Future<Prefs> load() async {
     File? f;
@@ -269,7 +270,8 @@ class Prefs {
       return Prefs(f)
         ..speedConfirmed = j['speed_confirmed'] == true
         ..batteryDone = j['battery_done'] == true
-        ..dismissedUpdate = j['dismissed_update'] is String ? j['dismissed_update'] : '';
+        ..dismissedUpdate = j['dismissed_update'] is String ? j['dismissed_update'] : ''
+        ..keepInTray = j['keep_in_tray'] != false;
     } catch (_) {
       return Prefs(f); // first start, or unreadable: start over
     }
@@ -281,7 +283,7 @@ class Prefs {
     try {
       await f.parent.create(recursive: true);
       await f.writeAsString(
-        jsonEncode({'speed_confirmed': speedConfirmed, 'battery_done': batteryDone, 'dismissed_update': dismissedUpdate}),
+        jsonEncode({'speed_confirmed': speedConfirmed, 'battery_done': batteryDone, 'dismissed_update': dismissedUpdate, 'keep_in_tray': keepInTray}),
       );
     } on FileSystemException {
       // It holds until the window closes.
@@ -314,6 +316,19 @@ class Model extends ChangeNotifier {
 
   Timer? _timer;
   bool _visible = false, _polling = false;
+
+  /// A desktop tray shows the icon, so the window may close into it.
+  bool trayShown = false;
+
+  void setTrayShown(bool shown) {
+    trayShown = shown;
+    notifyListeners();
+    if (shown && !_visible && _timer == null) _timer = Timer(_trayBeat, _poll);
+  }
+
+  /// How often a hidden window with a tray icon asks the service, which is on this
+  /// computer: the icon follows the tunnel, and nothing goes out on the network.
+  static const _trayBeat = Duration(seconds: 5);
   DateTime _shown = DateTime.now();
   DateTime _pinged = DateTime(0);
   (DateTime, int, int)? _last;
@@ -321,15 +336,31 @@ class Model extends ChangeNotifier {
   // While the kill switch holds the network the button must turn it off, error or not.
   bool get isOn => status.locked || (status.state != 'disconnected' && status.state != 'error');
 
-  /// Called when the window appears or goes away: nobody looks, nobody asks.
+  /// Called when the window appears or goes away: nobody looks, nobody asks. While
+  /// a tray icon stands in for the window, it still asks now and then.
   Future<void> show(bool visible) async {
     _visible = visible;
     _shown = DateTime.now();
     _timer?.cancel();
-    if (!visible) return;
+    _timer = null;
+    if (!visible) {
+      if (trayShown) _timer = Timer(_trayBeat, _poll);
+      return;
+    }
+    await _prepare();
+    await _poll();
+  }
+
+  /// Started at login, with only the tray icon: the window stays hidden.
+  Future<void> startHidden() async {
+    _visible = false;
+    await _prepare();
+    await _poll();
+  }
+
+  Future<void> _prepare() async {
     if (_loadPrefs && prefs._file == null) prefs = await Prefs.load();
     await refreshPhone();
-    await _poll();
   }
 
   Future<void> refreshPhone() async {
@@ -348,7 +379,7 @@ class Model extends ChangeNotifier {
     if (_polling) return;
     _polling = true;
     // Only while somebody looks, so the tunnel carries no steady beat of its own.
-    final look = status.state == 'connected' && DateTime.now().difference(_pinged).inSeconds >= 10;
+    final look = _visible && status.state == 'connected' && DateTime.now().difference(_pinged).inSeconds >= 10;
     if (look) _pinged = DateTime.now();
     final r = await _ask({'cmd': look ? 'ping' : 'status'});
     _polling = false;
@@ -363,7 +394,12 @@ class Model extends ChangeNotifier {
       notifyListeners();
     }
     _timer?.cancel();
-    if (_visible) _timer = Timer(Duration(milliseconds: ready ? 1000 : 200), _poll);
+    _timer = null;
+    if (_visible) {
+      _timer = Timer(Duration(milliseconds: ready ? 1000 : 200), _poll);
+    } else if (trayShown) {
+      _timer = Timer(_trayBeat, _poll);
+    }
   }
 
   Future<Map<String, dynamic>?> _ask(Map<String, dynamic> request) async {

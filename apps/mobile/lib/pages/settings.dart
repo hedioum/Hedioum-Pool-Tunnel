@@ -19,6 +19,7 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   late final _direct = TextEditingController(text: _saved);
   bool _reportSaved = false;
+  late bool _autostart = Desktop.on && Desktop.autostart;
 
   Model get model => widget.model;
   Status get s => model.status;
@@ -235,6 +236,25 @@ class _SettingsPageState extends State<SettingsPage> {
                   s.updateAuto,
                   'update_auto',
                 ),
+            ],
+            if (Desktop.on) ...[
+              if (model.trayShown)
+                SwitchListTile(
+                  title: Text(t('Keep running in the tray', 'در کنار ساعت بماند')),
+                  subtitle: Text(
+                    t('Closing the window leaves the icon by the clock. The tunnel does not change.', 'بستن پنجره، نماد را کنار ساعت نگه می‌دارد. تانل تغییری نمی‌کند.'),
+                  ),
+                  value: model.prefs.keepInTray,
+                  onChanged: (v) => model.remember((p) => p.keepInTray = v),
+                ),
+              SwitchListTile(
+                title: Text(t('Open at login', 'باز شدن با ورود به سیستم')),
+                subtitle: model.trayShown ? Text(t('Only the icon by the clock, without the window.', 'فقط نماد کنار ساعت، بدون پنجره.')) : null,
+                value: _autostart,
+                onChanged: (v) async {
+                  if (await Desktop.setAutostart(v) && mounted) setState(() => _autostart = v);
+                },
+              ),
             ],
             ListTile(
               leading: Icon(_reportSaved ? Icons.check : Icons.description_outlined),

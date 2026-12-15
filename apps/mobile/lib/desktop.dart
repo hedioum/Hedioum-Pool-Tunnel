@@ -90,6 +90,36 @@ class Desktop {
     return null;
   }
 
+  /// Opening at login, as the desktop's autostart entry: only the tray icon, hidden.
+  static File get _autostart {
+    final env = Platform.environment;
+    return File('${env['XDG_CONFIG_HOME'] ?? '${env['HOME']}/.config'}/autostart/com.hedioum.app.desktop');
+  }
+
+  static bool get autostart => _autostart.existsSync();
+
+  static Future<bool> setAutostart(bool on) async {
+    try {
+      if (!on) {
+        if (await _autostart.exists()) await _autostart.delete();
+        return true;
+      }
+      await _autostart.parent.create(recursive: true);
+      await _autostart.writeAsString('''[Desktop Entry]
+Type=Application
+Name=Hedioum
+Exec=/usr/lib/hedioum-app/hedioum --hidden
+Icon=com.hedioum.app
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+''');
+      return true;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   static Future<PhoneState> state() async {
     try {
       final l = (await _settings.readAsString()).trim();
