@@ -144,8 +144,8 @@ func (s Source) manifest(ctx context.Context, folder string) (Manifest, error) {
 	}
 	sig, err := s.small(ctx, folder+SignatureName, maxSignature)
 	if err != nil {
-		if Code(err) == CodeFailed { // a manifest without its signature
-			err = fail(CodeBadSignature, err)
+		if errors.Is(err, ErrNoManifest) { // a manifest without its signature: not "nothing new"
+			err = fail(CodeBadSignature, errors.New("the manifest has no signature"))
 		}
 		return Manifest{}, err
 	}

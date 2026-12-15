@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -229,6 +230,10 @@ func (r *release) handler() http.Handler {
 		case ManifestName:
 			w.Write(r.manifest)
 		case SignatureName:
+			if r.sig == nil {
+				http.NotFound(w, req)
+				return
+			}
 			w.Write(r.sig)
 		default:
 			b, ok := r.files[f]
@@ -314,6 +319,12 @@ func TestSourceDownload(t *testing.T) {
 	}
 	if _, err := (Source{Client: srv.Client(), Base: srv.URL + "/"}).Latest(ctx); err == nil {
 		t.Fatal("no key, yet trusted")
+	}
+
+	// A manifest without its signature is not "no manifest".
+	r.sig = nil
+	if _, err := src.Latest(ctx); Code(err) != CodeBadSignature || errors.Is(err, ErrNoManifest) {
+		t.Fatalf("no signature: %v", err)
 	}
 
 	// A signed manifest of another release served as this one.
