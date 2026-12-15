@@ -40,6 +40,9 @@ const usage = `Hedioum desktop client
   hedioum-client speedtest-stop          end a running speed test
   hedioum-client use ID | remove ID      choose or delete a saved server
   hedioum-client settings [JSON]         show or change the settings
+  hedioum-client update-check            look for a new signed release now; "status" shows it
+  hedioum-client update-install          download, verify and install it; the service restarts
+  hedioum-client update-rollback         go back to the version before the last update
   hedioum-client diag                    print a report to send for support
   hedioum-client version
 
@@ -123,7 +126,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		fmt.Print(resp.Text, resp.Error)
 		return nil
-	case "status", "up", "down", "probe", "ping", "speedtest-stop":
+	case "status", "up", "down", "probe", "ping", "speedtest-stop", "update-check", "update-install", "update-rollback":
 		return call(client.Request{Cmd: cmd}, *asJSON)
 	case "speedtest":
 		if *asJSON {
@@ -394,6 +397,7 @@ func call(req client.Request, asJSON bool) error {
 		if sp := st.Speed; sp != nil && !sp.Running {
 			printSpeed(sp)
 		}
+		printUpdate(st.Update)
 		for _, s := range st.Servers {
 			mark := " "
 			if s.ID == st.Active {
@@ -486,5 +490,28 @@ func printSpeed(sp *client.SpeedTest) {
 	case "":
 	default:
 		fmt.Printf("         problem: %s\n", sp.Error)
+	}
+}
+
+func printUpdate(u client.UpdateStatus) {
+	if !u.Enabled {
+		return
+	}
+	line := ""
+	switch {
+	case u.State == client.UpdateFailed:
+		line = fmt.Sprintf("failed (%s): %s", u.Code, u.Error)
+	case u.State == client.UpdateDownloading:
+		line = fmt.Sprintf("downloading %s, %d%%", u.Version, u.Progress)
+	case u.State != "":
+		line = strings.TrimSpace(u.State + " " + u.Version)
+	case u.Version != "":
+		line = u.Version + " is available: hedioum-client update-install"
+	}
+	if line != "" {
+		fmt.Printf("update:  %s\n", line)
+	}
+	if u.OfferRollback {
+		fmt.Printf("         %s has not connected yet; to go back to %s: hedioum-client update-rollback\n", u.Rollback.From, u.Rollback.To)
 	}
 }
