@@ -106,14 +106,19 @@ fi
 # Flutter adds 1000 per ABI to the build number for split APKs; above 999 they overlap.
 ((build < 1000)) || { echo "the build number would reach $build; see the comment above" >&2; exit 1; }
 
-printf '%s\n' "$V" >VERSION
-sed -i "s/^var Version = \".*\"$/var Version = \"$V\"/" "$HELPER"
-sed -i "s/^version: .*$/version: $V+$build/" "$PUBSPEC"
+# rewrite FILE SED-SCRIPT: GNU and BSD (macOS) sed differ in -i, so through a copy.
+rewrite() {
+	sed "$2" "$1" >"$1.tmp" && cat "$1.tmp" >"$1" && rm -f "$1.tmp"
+}
+
+rewrite "$HELPER" "s/^var Version = \".*\"$/var Version = \"$V\"/"
+rewrite "$PUBSPEC" "s/^version: .*$/version: $V+$build/"
 s=$(server_version)
 if [ "$s" = "$V" ] || newer "$V" "$s"; then
-	sed -i "s/^const AppVersion = \"v.*\"$/const AppVersion = \"v$V\"/" "$SERVER"
+	rewrite "$SERVER" "s/^const AppVersion = \"v.*\"$/const AppVersion = \"v$V\"/"
 else
 	echo "warning: $V is below the server's v$s; the server keeps v$s (servers would never update to $V)" >&2
 fi
+printf '%s\n' "$V" >VERSION # last: a failure above leaves the old version as the source
 check
 echo "set to $V (Android build $build)"
