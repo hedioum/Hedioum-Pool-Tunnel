@@ -20,7 +20,7 @@ import (
 var ErrHandled = errors.New("mimic: unauthenticated peer answered and closed")
 
 const (
-	tlsHandshakeTimeout = 15 * time.Second
+	tlsHandshakeTimeout = 300 * time.Second // Apache Timeout, Postfix smtpd_starttls_timeout
 	// defaultAuthTimeout bounds the wait for the first application data after the
 	// handshake (Apache's RequestReadTimeout header=20). A silent peer is then
 	// closed, as a web server closes an idle connection.
