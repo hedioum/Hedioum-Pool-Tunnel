@@ -245,6 +245,16 @@ func TestUpdaterDesktop(t *testing.T) {
 	if !u.status().OfferRollback {
 		t.Fatal("not offered after the grace time")
 	}
+	// A rollback whose installer fails can be tried again.
+	fi.mu.Lock()
+	fi.err = fmt.Errorf("dpkg: locked")
+	fi.mu.Unlock()
+	if st := wait(t, u, jobRollback); st.State != UpdateFailed || st.Rollback == nil {
+		t.Fatalf("failed rollback: %+v", st)
+	}
+	fi.mu.Lock()
+	fi.err, fi.files = nil, fi.files[:1]
+	fi.mu.Unlock()
 	if st := wait(t, u, jobRollback); st.State != UpdateInstalling || st.Version != "1.0.0" {
 		t.Fatalf("rollback: %+v", st)
 	}

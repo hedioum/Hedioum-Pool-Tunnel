@@ -175,7 +175,7 @@ func (u *updater) oldKept() bool {
 	if u.plat.kept != nil {
 		return u.plat.kept()
 	}
-	if !u.plat.keepOld || u.rec.Old.Name == "" {
+	if n := u.rec.Old.Name; !u.plat.keepOld || n == "" || n != filepath.Base(n) || n == ".." {
 		return false
 	}
 	_, err := os.Stat(filepath.Join(u.plat.dir, "old", u.rec.Old.Name))
@@ -417,12 +417,13 @@ func (u *updater) install(ctx context.Context, auto bool) {
 	u.st.State, u.st.Progress = UpdateInstalling, 0
 	u.mu.Unlock()
 	slog.Info("installing an update", "from", Version, "to", m.Version)
-	u.apply(ctx, file, asset, u.plat.apply)
+	u.apply(ctx, file, asset, u.plat.apply, nil)
 }
 
 // apply hands the file to the platform once more checked: it sat in a private folder,
-// but the bytes installed must be those that were verified.
-func (u *updater) apply(ctx context.Context, file string, a update.Asset, with func(context.Context, string) error) {
+// but the bytes installed must be those that were verified. On failure the record goes
+// back to prev, or loses the update when prev is nil.
+func (u *updater) apply(ctx context.Context, file string, a update.Asset, with func(context.Context, string) error, prev *updateRecord) {
 	var err error
 	if file != "" {
 		err = update.CheckFile(file, a)
@@ -435,7 +436,11 @@ func (u *updater) apply(ctx context.Context, file string, a update.Asset, with f
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.rec.Installing, u.rec.From, u.rec.To = "", "", ""
+	if prev != nil {
+		u.rec = *prev
+	} else {
+		u.rec.Installing, u.rec.From, u.rec.To = "", "", ""
+	}
 	u.save()
 	u.failed(err)
 }
@@ -488,10 +493,10 @@ func (u *updater) rollback(ctx context.Context) {
 	u.mu.Unlock()
 	slog.Info("going back to the previous version", "from", Version, "to", r.From)
 	if u.plat.restore != nil {
-		u.apply(ctx, "", update.Asset{}, func(ctx context.Context, _ string) error { return u.plat.restore(ctx) })
+		u.apply(ctx, "", update.Asset{}, func(ctx context.Context, _ string) error { return u.plat.restore(ctx) }, &r)
 		return
 	}
-	u.apply(ctx, filepath.Join(u.plat.dir, "old", r.Old.Name), r.Old, u.plat.apply)
+	u.apply(ctx, filepath.Join(u.plat.dir, "old", r.Old.Name), r.Old, u.plat.apply, &r)
 }
 
 // interval is the time between two scheduled checks; 0 for never.
