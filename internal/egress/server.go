@@ -49,6 +49,24 @@ var replayJournalPath = "/var/lib/hedioum/replay"
 // grace for such hubs ends a week later even across restarts (mimic.Compat).
 var legacyHubPath = "/var/lib/hedioum/legacy-hub"
 
+// trustRefresh is how often a living pipe renews its source's trust (which
+// lasts an hour), so a hub with long-lived pipes stays exempt from eviction
+// and from the SSH penalty, not only for an hour after it logged in.
+var trustRefresh = 10 * time.Minute
+
+func keepTrusted(session *yamux.Session, key string) {
+	t := time.NewTicker(trustRefresh)
+	defer t.Stop()
+	for {
+		select {
+		case <-session.CloseChan():
+			return
+		case <-t.C:
+			authedSources.Add(key)
+		}
+	}
+}
+
 // sshdExemptDropIn is the drop-in that exempts loopback from sshd's
 // per-source penalties (sysutil.ExemptLoopbackFromSSHDPenalties). When it is
 // in place, the SSH mimic scores strangers per source itself.
@@ -254,6 +272,11 @@ func serveMimicListener(cfg *config.AppConfig, ml config.MimicListener, m mimic.
 	// Behind a front proxy that sends the PROXY protocol, take the real client address
 	// from its header and drop anything that did not come through the proxy.
 	requireProxy := proxied && cfg.ProxyProtocol
+	if sm, ok := m.(*mimic.SSHMimic); ok && proxied && !requireProxy {
+		// Every peer, the hub included, arrives from the forwarder's address:
+		// scoring it would refuse the hub's pipes along with the scanners.
+		sm.Penalty = nil
+	}
 	// Native SNI pass-through (opt-in): only on a listener that owns its public port.
 	var router *sniRouter
 	if !proxied {
@@ -463,6 +486,7 @@ func handleIncomingConnection(conn, raw net.Conn, m mimic.ServerMimic, label str
 		secureConn.Close()
 		return
 	}
+	go keepTrusted(session, netx.SourceKey(clientIP))
 
 	slog.Debug("authentic hub connection established", "client_ip", clientIP, "mimic", label)
 
