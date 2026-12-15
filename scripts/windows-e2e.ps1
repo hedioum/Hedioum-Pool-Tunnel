@@ -111,8 +111,12 @@ function Around { curl.exe -fsS -m 4 -o NUL --interface $PhysIP https://1.1.1.1/
 function NothingOut { -not (Around) -and -not (Web) }
 
 # The test server.
+# The server keeps its certificates in \etc\hedioum of its drive, and once that exists it
+# reads its configuration there too; so it lives there from the start.
 $serverDir = Join-Path $Work "server"; New-Item -ItemType Directory -Force $serverDir | Out-Null
-"{`"role`":`"foreign`",`"auth_token`":`"$Key`",`"egress_ip_mode`":`"ipv4`",`"http_decoy_port`":-1,`"decoy_style`":`"apache`",`"mimics`":[{`"type`":`"tls`",`"port`":18443},{`"type`":`"imaps`",`"port`":18993}]}" | Set-Content -Encoding ascii (Join-Path $serverDir "hedioum.json")
+$etc = Join-Path ([IO.Path]::GetPathRoot($serverDir)) "etc\hedioum"; $etcWasThere = Test-Path $etc
+New-Item -ItemType Directory -Force $etc | Out-Null
+"{`"role`":`"foreign`",`"auth_token`":`"$Key`",`"egress_ip_mode`":`"ipv4`",`"http_decoy_port`":-1,`"decoy_style`":`"apache`",`"mimics`":[{`"type`":`"tls`",`"port`":18443},{`"type`":`"imaps`",`"port`":18993}]}" | Set-Content -Encoding ascii (Join-Path $etc "hedioum.json")
 $env:HEDIOUM_E2E_IFACE = $Phys; $env:HEDIOUM_E2E_DNS = "1.1.1.1"
 function ServerUp { $script:ServerProc = Start-Process $Server -ArgumentList "--foreground" -WorkingDirectory $serverDir -RedirectStandardOutput (Join-Path $Work "server.log") -RedirectStandardError (Join-Path $Work "server.err") -PassThru -WindowStyle Hidden; Start-Sleep 3 }
 function ServerDown { Get-Process hedioum-tunnel -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }
@@ -200,7 +204,9 @@ function Picture($name, $lang) {
 		[System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
 		$bmp.Save((Join-Path $Shots "$name.png")); $bmp.Dispose()
 	}
+	Write-Host "      language file: $(Get-Content (Join-Path $env:APPDATA 'Hedioum\language')), windows: $((Get-Process Hedioum -ErrorAction SilentlyContinue).Count)"
 	Stop-Process -Id $w.Id -ErrorAction SilentlyContinue
+	Wait-Process -Id $w.Id -Timeout 10 -ErrorAction SilentlyContinue
 	$alive
 }
 Check "the window opens (connected, English)" { Picture "connected-en" "en" }
@@ -290,5 +296,6 @@ Check "web works" { Web }
 
 Stop-Process -Id $guard.Id -ErrorAction SilentlyContinue
 ServerDown
+if (-not $etcWasThere) { Remove-Item -Recurse -Force $etc -ErrorAction SilentlyContinue }
 net user tester /delete | Out-Null; net user other /delete | Out-Null
 exit $script:Failed
