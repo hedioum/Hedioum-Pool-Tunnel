@@ -50,3 +50,27 @@ func TestChecksumFor(t *testing.T) {
 		t.Fatal("missing entry found")
 	}
 }
+
+// TestRewriteSSHDPort (O10): only active Port lines are disabled; the port goes
+// to a drop-in when sshd_config includes sshd_config.d.
+func TestRewriteSSHDPort(t *testing.T) {
+	withInclude := "Include /etc/ssh/sshd_config.d/*.conf\n#Port 22\nPort 22\n  port 2222\nPermitRootLogin yes\n"
+	out, dropIn := rewriteSSHDPort(withInclude, 2022)
+	if !dropIn {
+		t.Fatal("an Include of sshd_config.d must use the drop-in")
+	}
+	want := "Include /etc/ssh/sshd_config.d/*.conf\n#Port 22\n#Port 22 # disabled by hedioum-tunnel\n#port 2222 # disabled by hedioum-tunnel\nPermitRootLogin yes\n"
+	if out != want {
+		t.Fatalf("got\n%q\nwant\n%q", out, want)
+	}
+	out, dropIn = rewriteSSHDPort("#Port 22\nUsePAM yes", 2022)
+	if dropIn || out != "#Port 22\nUsePAM yes\nPort 2022\n" {
+		t.Fatalf("no include: %q %v", out, dropIn)
+	}
+}
+
+func TestSSHDPorts(t *testing.T) {
+	if got := sshdPorts("port 2022\nlistenaddress 0.0.0.0:2022\nport 22\n"); !reflect.DeepEqual(got, []int{2022, 22}) {
+		t.Fatalf("%v", got)
+	}
+}
