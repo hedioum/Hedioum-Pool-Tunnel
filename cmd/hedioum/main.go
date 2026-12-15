@@ -161,23 +161,39 @@ func handleOpenFirewall() {
 // (synthesizing a single SSH listener for legacy configs), so every active mimic
 // gets a rule — not just the legacy SSH port. Falls back to the legacy port only
 // if Mimics is somehow empty.
+//
+// A listener behind a front proxy keeps its public port in Mimics: with a loopback
+// bind the proxy runs on this host and listens on that public port, so it is opened
+// as before (the rules are re-added on every daemon start, which is what keeps an
+// iptables-only host working after a reboot). With a non-loopback bind the proxy runs
+// elsewhere and must reach the local listener port, so that port is opened instead.
 func firewallPorts(cfg *config.AppConfig) []int {
-	ports := make([]int, 0, len(cfg.Mimics))
-	for _, ml := range cfg.Mimics {
-		if ml.Port != 0 {
-			ports = append(ports, ml.Port)
+	ports := make([]int, 0, len(cfg.Mimics)+1)
+	seen := map[int]bool{}
+	add := func(p int) {
+		if p > 0 && !seen[p] {
+			seen[p] = true
+			ports = append(ports, p)
 		}
+	}
+	remoteProxy := !isLoopbackBind(cfg.FrontProxyBind())
+	for _, ml := range cfg.Mimics {
+		if local, ok := cfg.FrontProxyLocal(ml.Type); ok && remoteProxy {
+			add(local)
+			continue
+		}
+		add(ml.Port)
 	}
 	if len(ports) == 0 {
 		port := cfg.ForeignListenPort
 		if port == 0 {
 			port = 22
 		}
-		ports = append(ports, port)
+		add(port)
 	}
 	// The plaintext HTTP (Apache) decoy port, when enabled.
 	if cfg.HTTPDecoyPort > 0 {
-		ports = append(ports, cfg.HTTPDecoyPort)
+		add(cfg.HTTPDecoyPort)
 	}
 	return ports
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/proxyproto"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tlscert"
@@ -98,6 +99,17 @@ func startHTTPServer(port int, certMgr *tlscert.CertManager, cfg *config.AppConf
 	}
 }
 
+// proxyHeaderTimeout bounds how long a connection from the front proxy may take to send
+// its PROXY header.
+const proxyHeaderTimeout = 5 * time.Second
+
+// proxiedBindRetries x proxiedBindBackoff is how long a front-proxied listener keeps
+// trying to bind its local port.
+const (
+	proxiedBindRetries = 10
+	proxiedBindBackoff = 500 * time.Millisecond
+)
+
 // startMimicListener binds one port and serves it with the given mimic.
 func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *securestream.ReplayFilter, certMgr *tlscert.CertManager) {
 	m, err := buildServerMimic(cfg, ml, filter, certMgr)
@@ -106,21 +118,56 @@ func startMimicListener(cfg *config.AppConfig, ml config.MimicListener, filter *
 		return
 	}
 
-	// Dual-stack listen (":port") so an Iran hub can reach us over IPv4 or IPv6.
+	// Dual-stack listen (":port") so an Iran hub can reach us over IPv4 or IPv6. A
+	// listener behind a front proxy binds its local port on the proxy-facing address
+	// instead (cfg.FrontProxy; SSH is never proxied, there is no SNI to route on).
 	listenAddr := fmt.Sprintf(":%d", ml.Port)
+	local, proxied := cfg.FrontProxyLocal(ml.Type)
+	if proxied {
+		listenAddr = net.JoinHostPort(cfg.FrontProxyBind(), strconv.Itoa(local))
+	}
 	listener, err := net.Listen("tcp", listenAddr)
+	// A local port behind the proxy can be held for a moment by an outgoing loopback
+	// connection that took it as its source port: retry briefly before giving up.
+	for i := 0; err != nil && proxied && i < proxiedBindRetries; i++ {
+		time.Sleep(proxiedBindBackoff)
+		listener, err = net.Listen("tcp", listenAddr)
+	}
 	if err != nil {
 		slog.Error("failed to bind mimic listener", "type", ml.Type, "addr", listenAddr, "err", err)
 		return
 	}
-	slog.Info("mimic listener active", "type", ml.Type, "addr", listenAddr)
+	// Behind a front proxy that sends the PROXY protocol, take the real client address
+	// from its header and drop anything that did not come through the proxy.
+	requireProxy := proxied && cfg.ProxyProtocol
+	// Native SNI pass-through (opt-in): only on a listener that owns its public port.
+	var router *sniRouter
+	if !proxied {
+		router = newSNIRouter(cfg, ml.Type, m)
+	}
+	slog.Info("mimic listener active", "type", ml.Type, "addr", listenAddr, "proxy_protocol", requireProxy, "sni_passthrough", router != nil)
 
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			continue
 		}
-		go handleIncomingConnection(conn, m, ml.Type)
+		switch {
+		case requireProxy:
+			go func(conn net.Conn) {
+				c, err := proxyproto.Accept(conn, proxyHeaderTimeout)
+				if err != nil {
+					slog.Debug("dropped a connection without a PROXY header", "type", ml.Type, "err", err)
+					conn.Close()
+					return
+				}
+				handleIncomingConnection(c, m, ml.Type)
+			}(conn)
+		case router != nil:
+			go router.handle(conn, m, ml.Type)
+		default:
+			go handleIncomingConnection(conn, m, ml.Type)
+		}
 	}
 }
 
