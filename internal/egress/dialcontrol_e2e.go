@@ -5,6 +5,7 @@ package egress
 import (
 	"net"
 	"os"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -17,9 +18,13 @@ func init() {
 	if err != nil {
 		panic("HEDIOUM_E2E_IFACE: " + err.Error())
 	}
-	dialControl = func(_, _ string, c syscall.RawConn) error {
+	dialControl = func(network, _ string, c syscall.RawConn) error {
 		var serr error
 		err := c.Control(func(fd uintptr) {
+			if strings.HasSuffix(network, "6") { // IPv6 sockets take their own option
+				serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_BOUND_IF, ifi.Index)
+				return
+			}
 			serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_BOUND_IF, ifi.Index)
 		})
 		if err != nil {
