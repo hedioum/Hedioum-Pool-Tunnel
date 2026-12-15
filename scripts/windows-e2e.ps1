@@ -195,8 +195,12 @@ Write-Host "== window =="
 Write-Host "      APPDATA: '$env:APPDATA'"
 if (-not $env:APPDATA) { $env:APPDATA = [Environment]::GetFolderPath("ApplicationData") }
 function Picture($name, $lang) {
-	New-Item -ItemType Directory -Force (Join-Path $env:APPDATA "Hedioum") | Out-Null
-	Set-Content -NoNewline (Join-Path $env:APPDATA "Hedioum\language") $lang
+	$f = Join-Path $env:APPDATA "Hedioum\language"
+	try {
+		New-Item -ItemType Directory -Force (Split-Path $f) -ErrorAction Stop | Out-Null
+		[IO.File]::WriteAllText($f, $lang)
+	} catch { Write-Host "      cannot write ${f}: $_" }
+	Write-Host "      before: '$(try { [IO.File]::ReadAllText($f) } catch { $_ })'"
 	$w = Start-Process (Join-Path $Prog "Hedioum.exe") -PassThru; Start-Sleep 10
 	$alive = -not $w.HasExited
 	if ($Shots) {
@@ -206,7 +210,7 @@ function Picture($name, $lang) {
 		[System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
 		$bmp.Save((Join-Path $Shots "$name.png")); $bmp.Dispose()
 	}
-	Write-Host "      language file: $(Get-Content (Join-Path $env:APPDATA 'Hedioum\language')), windows: $((Get-Process Hedioum -ErrorAction SilentlyContinue).Count)"
+	Write-Host "      after: '$(try { [IO.File]::ReadAllText($f) } catch { $_ })', windows: $((Get-Process Hedioum -ErrorAction SilentlyContinue).Count)"
 	Stop-Process -Id $w.Id -ErrorAction SilentlyContinue
 	Wait-Process -Id $w.Id -Timeout 10 -ErrorAction SilentlyContinue
 	$alive
