@@ -162,10 +162,4 @@ func TestSaveLoadAtomicWithBackup(t *testing.T) {
 	if _, err := LoadConfig(); err == nil || errors.Is(err, ErrNoConfig) {
 		t.Fatalf("corrupt file: %v", err)
 	}
-	if err := RestoreBackup(); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := LoadConfig(); err != nil || got.AuthToken != "aaaa" {
-		t.Fatalf("after restore: %+v %v", got, err)
-	}
 }

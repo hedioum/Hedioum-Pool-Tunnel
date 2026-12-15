@@ -298,17 +298,6 @@ func SaveConfig(cfg *AppConfig) error {
 	return writeAtomic(path, data, 0600)
 }
 
-// RestoreBackup puts <path>.bak back in place of the config (used when a new
-// config fails to start).
-func RestoreBackup() error {
-	path := configPath()
-	old, err := os.ReadFile(path + ".bak")
-	if err != nil {
-		return err
-	}
-	return writeAtomic(path, old, 0600)
-}
-
 // writeAtomic writes data to path through a synced temp file and a rename.
 func writeAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")

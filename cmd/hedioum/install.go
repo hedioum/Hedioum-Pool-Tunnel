@@ -35,13 +35,45 @@ func renderUnit(tunCapable bool) string {
 // TUN-capable, the foreign is not) and reloads systemd. Best-effort: it is a no-op
 // when the service is not installed or we are not privileged.
 func reconcileUnit(role string) {
-	if _, err := os.Stat(installUnitPath); err != nil {
-		return // not installed under systemd (e.g. dev run)
+	_ = writeUnitIfChanged(installUnitPath, role)
+}
+
+// writeUnitIfChanged writes the unit for role to path when its content differs,
+// then reloads systemd. It reports whether the file was rewritten.
+func writeUnitIfChanged(path, role string) bool {
+	cur, err := os.ReadFile(path)
+	if err != nil {
+		return false // not installed under systemd (e.g. dev run)
 	}
-	if err := os.WriteFile(installUnitPath, []byte(renderUnit(role == "iran")), 0644); err != nil {
-		return
+	want := renderUnit(role == "iran")
+	if string(cur) == want {
+		return false
 	}
-	_ = exec.Command("systemctl", "daemon-reload").Run()
+	if err := os.WriteFile(path, []byte(want), 0644); err != nil {
+		return false
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != want {
+		return false
+	}
+	daemonReload()
+	return true
+}
+
+// daemonReload makes systemd re-read unit files (a variable so tests never touch
+// the host's systemd).
+var daemonReload = func() { _ = exec.Command("systemctl", "daemon-reload").Run() }
+
+// selfHealUnit runs in the unit's privileged pre-start step. An install updated
+// by an older updater (v0.11 and before do not call reconcile-unit) keeps its
+// old unit; the new binary notices it at start, writes its own unit and fails
+// this one start, so systemd restarts the service under the new unit (both the
+// old and the new unit restart after a failed start). When the unit is already
+// current this is a no-op, so it cannot loop.
+func selfHealUnit(role string) bool {
+	if os.Getenv("INVOCATION_ID") == "" {
+		return false // not started by systemd
+	}
+	return writeUnitIfChanged(installUnitPath, role)
 }
 
 const (

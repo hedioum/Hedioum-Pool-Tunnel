@@ -135,7 +135,10 @@ func runDaemon(cfg *config.AppConfig) {
 			os.Exit(1)
 		}
 	case "iran":
-		ingress.StartIranHub(cfg)
+		if err := ingress.StartIranHub(cfg); err != nil {
+			slog.Error("hub failed to start", "err", err)
+			os.Exit(1)
+		}
 	default:
 		// Fail securely if role is corrupted or undefined.
 		slog.Error("undefined role in config; refusing to start", "role", cfg.Role)
@@ -151,6 +154,10 @@ func handleOpenFirewall() {
 	if err != nil {
 		color.Yellow("[-] open-firewall: no configuration yet (%v); nothing to do.", err)
 		return
+	}
+	if selfHealUnit(cfg.Role) {
+		color.Yellow("[-] The systemd unit was from an older version and has been replaced; restarting under the new unit.")
+		os.Exit(1)
 	}
 	if cfg.Role == "iran" {
 		prepareGatewayForwarding(cfg)

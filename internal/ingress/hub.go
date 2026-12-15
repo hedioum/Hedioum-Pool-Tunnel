@@ -17,10 +17,28 @@ import (
 
 // StartIranHub initializes the SOCKS5 listeners and dynamically scaling connection
 // pools for all configured foreign egress nodes.
-func StartIranHub(cfg *config.AppConfig) {
+//
+// It returns an error, without blocking, when a node's SOCKS port cannot be
+// bound: the service then fails visibly (and an update rolls back) instead of
+// running "active" without the port its clients use.
+func StartIranHub(cfg *config.AppConfig) error {
 	hubManager := pool.NewHubManager()
 
-	for _, node := range cfg.ForeignNodes {
+	// Bind every SOCKS port first, so a conflict stops the start before any pipe
+	// is dialed.
+	listeners := make([]net.Listener, len(cfg.ForeignNodes))
+	for i, node := range cfg.ForeignNodes {
+		ln, addr, err := bindSocksListener(node)
+		if err != nil {
+			for _, l := range listeners[:i] {
+				l.Close()
+			}
+			return fmt.Errorf("node %q: SOCKS5 port %s: %w", node.Alias, addr, err)
+		}
+		listeners[i] = ln
+	}
+
+	for i, node := range cfg.ForeignNodes {
 		nodeCopy := node // local copy for the closure
 
 		// The dialer spreads new physical pipes across this node's endpoints with a
@@ -28,8 +46,7 @@ func StartIranHub(cfg *config.AppConfig) {
 		dialer := newEndpointDialer(nodeCopy)
 		hubManager.RegisterNode(nodeCopy, dialer.dial)
 
-		// Local SOCKS5 listener, strictly bound to localhost, for X-UI/Xray.
-		go startLocalSocksListener(nodeCopy, hubManager)
+		go serveSocksListener(nodeCopy, listeners[i], hubManager)
 	}
 
 	// Bring up an OS-level TUN interface for every node that opted in. TUN mirrors
@@ -51,6 +68,7 @@ func StartIranHub(cfg *config.AppConfig) {
 	for _, inst := range tunInstances {
 		_ = inst.Close()
 	}
+	return nil
 }
 
 // startTunInterfaces opens a TUN interface for each TUN-enabled node and returns
@@ -89,21 +107,42 @@ func startTunInterfaces(nodes []config.ForeignNode) []*tundev.Instance {
 	return instances
 }
 
-// startLocalSocksListener boots up a TCP server for the node's SOCKS5 port. It
-// binds to node.SocksBind (default 127.0.0.1, private to the host, for X-UI/Xray
-// colocated on the box); set to the container veth IP / 0.0.0.0 so LAN/router
-// clients can reach it when the hub runs in a container.
-func startLocalSocksListener(node config.ForeignNode, hubManager *pool.HubManager) {
+// socksBindAttempts x socksBindBackoff is how long a start waits for a SOCKS port
+// that is still held (e.g. by the previous process during a restart).
+const (
+	socksBindAttempts = 5
+	socksBindBackoff  = time.Second
+)
+
+// bindSocksListener binds the node's SOCKS5 port on node.SocksBind (default
+// 127.0.0.1, private to the host, for X-UI/Xray colocated on the box; a container
+// veth IP / 0.0.0.0 lets LAN/router clients reach it).
+func bindSocksListener(node config.ForeignNode) (net.Listener, string, error) {
 	bind := node.SocksBind
 	if bind == "" {
 		bind = "127.0.0.1"
 	}
 	listenAddr := net.JoinHostPort(bind, fmt.Sprintf("%d", node.LocalSocksPort))
-	listener, err := netx.Listen("tcp", listenAddr)
-	if err != nil {
-		slog.Error("failed to bind SOCKS5 listener", "node", node.Alias, "addr", listenAddr, "err", err)
-		return
+	var err error
+	for i := 0; i < socksBindAttempts; i++ {
+		if i > 0 {
+			time.Sleep(socksBindBackoff)
+		}
+		var ln net.Listener
+		if ln, err = netx.Listen("tcp", listenAddr); err == nil {
+			return ln, listenAddr, nil
+		}
 	}
+	return nil, listenAddr, err
+}
+
+// serveSocksListener serves one node's SOCKS5 port.
+func serveSocksListener(node config.ForeignNode, listener net.Listener, hubManager *pool.HubManager) {
+	bind := node.SocksBind
+	if bind == "" {
+		bind = "127.0.0.1"
+	}
+	listenAddr := listener.Addr().String()
 
 	public := bind != "127.0.0.1" && bind != "localhost" && bind != "::1"
 	if public {

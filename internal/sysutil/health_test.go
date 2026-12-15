@@ -22,17 +22,20 @@ func TestListenerAddrs(t *testing.T) {
 	}
 }
 
-func TestAnyListening(t *testing.T) {
+func TestAllListening(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	if !anyListening([]string{"127.0.0.1:1", addr}) {
-		t.Fatal("a listening address was not found")
+	if !allListening([]string{addr}) || !allListening(nil) {
+		t.Fatal("a listening address (or the empty set) was not healthy")
+	}
+	if allListening([]string{"127.0.0.1:1", addr}) {
+		t.Fatal("a set with a closed port counted as listening")
 	}
 	ln.Close()
-	if anyListening([]string{addr}) {
+	if allListening([]string{addr}) {
 		t.Fatal("a closed port counted as listening")
 	}
 }

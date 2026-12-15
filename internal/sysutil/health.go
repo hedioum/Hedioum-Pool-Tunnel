@@ -12,22 +12,42 @@ import (
 // healthTimeout is how long an update waits for the restarted daemon to serve.
 const healthTimeout = 20 * time.Second
 
-// waitHealthy reports whether the service came up and serves: systemd shows it
-// active and at least one of its configured listeners accepts a connection. A
-// daemon that is "active" but bound nothing, or that exits and restarts in a
-// loop, fails this check, which triggers the rollback.
-func waitHealthy(timeout time.Duration) bool {
+// healthyStreak is how many consecutive one-second checks must pass: a daemon
+// that exits and restarts in a loop shows "active" only briefly.
+const healthyStreak = 3
+
+// listeningNow returns the configured listener addresses that accept a
+// connection right now (before an update: the set the new version must keep).
+func listeningNow() []string {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range listenerAddrs(cfg) {
+		if allListening([]string{a}) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// waitHealthy reports whether the restarted service is at least as healthy as
+// before the update: systemd shows it active for healthyStreak consecutive
+// checks, and every listener that served before (want) serves again. A hub with
+// no node, a host with no config yet, or a port that was already failing does
+// not count against the new version; losing a port that worked does.
+func waitHealthy(timeout time.Duration, want []string) bool {
 	deadline := time.Now().Add(timeout)
+	streak := 0
 	for time.Now().Before(deadline) {
 		time.Sleep(time.Second)
-		if exec.Command("systemctl", "is-active", "--quiet", "hedioum.service").Run() != nil {
+		if exec.Command("systemctl", "is-active", "--quiet", "hedioum.service").Run() != nil ||
+			!allListening(want) {
+			streak = 0
 			continue
 		}
-		cfg, err := config.LoadConfig()
-		if err != nil {
-			return false
-		}
-		if anyListening(listenerAddrs(cfg)) {
+		if streak++; streak >= healthyStreak {
 			return true
 		}
 	}
@@ -62,12 +82,14 @@ func loopbackFor(bind string) string {
 	return bind
 }
 
-func anyListening(addrs []string) bool {
+// allListening reports whether every address accepts a connection.
+func allListening(addrs []string) bool {
 	for _, a := range addrs {
-		if c, err := net.DialTimeout("tcp", a, time.Second); err == nil {
-			c.Close()
-			return true
+		c, err := net.DialTimeout("tcp", a, time.Second)
+		if err != nil {
+			return false
 		}
+		c.Close()
 	}
-	return false
+	return true
 }
