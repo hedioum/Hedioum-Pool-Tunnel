@@ -255,6 +255,13 @@ func TestServerPresentsMirroredBanner(t *testing.T) {
 // nothing) against an SSH mimic and returns when sshd's packet reached it.
 func bannerOnlyDelay(t *testing.T, compat *Compat) time.Duration {
 	t.Helper()
+	return firstFlightDelay(t, compat, "SSH-2.0-OpenSSH_9.6\r\n")
+}
+
+// firstFlightDelay sends first after the mimic's banner and measures how long
+// until the (fake) sshd behind it answers the replayed bytes.
+func firstFlightDelay(t *testing.T, compat *Compat, first string) time.Duration {
+	t.Helper()
 	sshd, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +274,7 @@ func bannerOnlyDelay(t *testing.T, compat *Compat) time.Duration {
 		}
 		defer c.Close()
 		_, _ = c.Write([]byte(defaultSSHBanner))
-		if _, err := readBannerConn(c); err != nil { // the replayed client banner
+		if _, err := c.Read(make([]byte, 256)); err != nil { // the replayed client bytes
 			return
 		}
 		_, _ = c.Write([]byte("KEXINIT-FROM-SSHD"))
@@ -298,7 +305,7 @@ func bannerOnlyDelay(t *testing.T, compat *Compat) time.Duration {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	if _, err := c.Write([]byte("SSH-2.0-OpenSSH_9.6\r\n")); err != nil {
+	if _, err := c.Write([]byte(first)); err != nil {
 		t.Fatal(err)
 	}
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -323,5 +330,16 @@ func TestBannerOnlyProbeReachesSSHDQuickly(t *testing.T) {
 	}
 	if d := bannerOnlyDelay(t, nil); d < graceWaitMin || d > graceWaitMin+1500*time.Millisecond {
 		t.Fatalf("with the legacy grace sshd's packet arrived after %v", d)
+	}
+}
+
+// TestNonSSHFirstBytesReachSSHDAtOnce: bytes that cannot start an SSH banner
+// (no hub sends them) go to sshd as they arrive, even during the legacy grace,
+// not after the 8 s handshake timeout waiting for a line end.
+func TestNonSSHFirstBytesReachSSHDAtOnce(t *testing.T) {
+	for _, first := range []string{"\x01\x02\x03 garbage without a line end", "GET / HTTP/1.0\r\n\r\n"} {
+		if d := firstFlightDelay(t, nil, first); d > 500*time.Millisecond {
+			t.Fatalf("%q: sshd's answer arrived after %v", first, d)
+		}
 	}
 }

@@ -337,6 +337,14 @@ func performServerHandshake(conn net.Conn, expectedToken string, filter *secures
 	if _, err := conn.Write([]byte(serverBanner)); err != nil {
 		return nil, buildReplayConn(conn, rec), fmt.Errorf("failed to write server banner: %w", err)
 	}
+	// Every hub starts with "SSH-". Anything else goes to sshd as soon as it
+	// arrives, rather than after the handshake timeout waiting for a line end.
+	if _, err := br.Peek(1); err != nil {
+		return nil, buildReplayConn(conn, rec), fmt.Errorf("failed to read client banner: %w", err)
+	}
+	if head, _ := br.Peek(min(br.Buffered(), 4)); !strings.HasPrefix("SSH-", string(head)) {
+		return nil, buildReplayConn(conn, rec), errors.New("invalid protocol banner signature")
+	}
 	clientBanner, err := readBannerBuffered(br)
 	if err != nil {
 		return nil, buildReplayConn(conn, rec), fmt.Errorf("failed to read client banner: %w", err)
