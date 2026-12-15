@@ -37,16 +37,37 @@ class Place {
   String get flag => String.fromCharCodes(country.codeUnits.map((c) => 0x1F1E6 - 65 + c));
 }
 
+/// The last speed test, in Mbit/s; see internal/client/speed.go. 0 is not measured.
+class SpeedTest {
+  SpeedTest(Map<String, dynamic> j)
+    : running = j['running'] ?? false,
+      phase = j['phase'] ?? '',
+      lineDown = _mbit(j['line_down']),
+      lineUp = _mbit(j['line_up']),
+      tunnelDown = _mbit(j['tunnel_down']),
+      tunnelUp = _mbit(j['tunnel_up']),
+      code = j['code'],
+      error = j['error'];
+  final bool running;
+  final String phase;
+  final double lineDown, lineUp, tunnelDown, tunnelUp;
+  final String? code, error;
+
+  static double _mbit(Object? v) => v is num ? v.toDouble() : 0;
+}
+
 /// What the service reports; see internal/client/helper.go.
 class Status {
   Status(this.json)
     : servers = [for (final s in json['servers'] ?? []) Server(s)],
       ports = [for (final p in json['ports'] ?? []) PortStatus(p)],
-      place = json['place'] == null ? null : Place(json['place']);
+      place = json['place'] == null ? null : Place(json['place']),
+      speed = json['speed'] == null ? null : SpeedTest(json['speed']);
   final Map<String, dynamic> json;
   final List<Server> servers;
   final List<PortStatus> ports;
   final Place? place;
+  final SpeedTest? speed;
 
   String get state => json['state'] ?? 'disconnected';
   String? get code => json['code'];
@@ -307,6 +328,9 @@ class Model extends ChangeNotifier {
     _apply(await _ask({'cmd': 'status'}));
     notifyListeners();
   }
+
+  /// Starts a speed test, or ends the one that runs; the status shows how it goes.
+  Future<bool> speedTest({bool stop = false}) => send({'cmd': stop ? 'speedtest-stop' : 'speedtest'});
 
   Future<bool> change(Map<String, dynamic> values) => send({
     'cmd': 'settings',

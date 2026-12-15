@@ -56,6 +56,7 @@ Map<String, dynamic> status(String state) => {
     'since': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 4011,
     'last_drop': 1765700000,
     'reconnects': 2,
+    'speed': {'running': true, 'phase': 'tunnel_down', 'line_down': 412.5, 'line_up': 88.25, 'tunnel_down': 0},
     'ports': [
       for (final (m, p, s, r) in [('ssh', 22, 'up', ''), ('smtp', 587, 'down', 'silent'), ('https-alt', 8443, 'unstable', 'handshake')])
         {'mimic': m, 'port': p, 'state': s, 'pipes': 1, 'ping': 148, 'reason': r},
@@ -179,6 +180,34 @@ void main() {
     await tester.tap(find.text('Install'));
     await answered();
     expect(find.textContaining('it was undone'), findsOneWidget);
+  });
+
+  testWidgets('the speed test starts, shows both figures and stops', (tester) async {
+    final link = FakeLink({});
+    final done = status('connected')
+      ..['speed'] = {'line_down': 412.5, 'line_up': 88.25, 'tunnel_down': 95.1, 'tunnel_up': 30, 'done': 1765700000};
+    final m = Model(link: link, status: Status(done), language: 'en');
+    tester.view.physicalSize = const Size(500, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(HedioumApp(model: m, home: HomePage(m)));
+    expect(find.text('↓ \u2066413 Mbit/s\u2069   ↑ \u206688.3 Mbit/s\u2069'), findsOneWidget);
+    expect(find.text('↓ \u206695.1 Mbit/s\u2069   ↑ \u206630.0 Mbit/s\u2069'), findsOneWidget);
+    await tester.tap(find.text('Test again'));
+    await tester.pump();
+    expect(link.asked.last['cmd'], 'speedtest');
+    m.status = Status(status('connected')); // running, as the service reports it
+    m.notifyListeners();
+    await tester.pump();
+    expect(find.text('Measuring the tunnel: download…'), findsOneWidget);
+    expect(find.text('↓ …   ↑ —'), findsOneWidget);
+    await tester.tap(find.text('Stop'));
+    await tester.pump();
+    expect(link.asked.last['cmd'], 'speedtest-stop');
+    m.status = Status(status('disconnected'));
+    m.notifyListeners();
+    await tester.pump();
+    expect(find.text('Speed test'), findsNothing);
   });
 
   test('numbers', () {

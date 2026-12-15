@@ -128,6 +128,36 @@ class T {
       ? '\u2066$v ms\u2069'
       : '—';
 
+  /// Megabits per second, kept left to right inside right-to-left text.
+  String mbit(double v) => v > 0 ? '\u2066${v.toStringAsFixed(v >= 100 ? 0 : 1)} Mbit/s\u2069' : '—';
+
+  String speedPhase(String p) => switch (p) {
+    'line_down' => this('Measuring the line: download…', 'اندازه‌گیری خط: دانلود…'),
+    'line_up' => this('Measuring the line: upload…', 'اندازه‌گیری خط: آپلود…'),
+    'tunnel_down' => this('Measuring the tunnel: download…', 'اندازه‌گیری تانل: دانلود…'),
+    'tunnel_up' => this('Measuring the tunnel: upload…', 'اندازه‌گیری تانل: آپلود…'),
+    _ => this('Starting…', 'شروع…'),
+  };
+
+  String? speedProblem(SpeedTest s) => switch (s.code) {
+    null || '' => null,
+    'canceled' => this('Stopped before the end.', 'پیش از پایان متوقف شد.'),
+    'old_server' => this(
+      'The server is too old for this test. Update Hedioum on the server.',
+      'سرور برای این تست قدیمی است. هدیوم را روی سرور به‌روز کنید.',
+    ),
+    _ => this('The test did not finish: ', 'تست تمام نشد: ') + (s.error ?? ''),
+  };
+
+  String get speedHelp => this(
+    'Line to the server: your internet to the server, on one connection of its own, without the tunnel\'s speed limits. '
+        'Through the tunnel: what your apps get now, over the tunnel\'s connections and their limits. '
+        'Neither includes the server\'s own internet, so web sites can be slower.',
+    'خط تا سرور: سرعت اینترنت شما تا سرور، روی یک اتصال جدا و بدون محدودیت‌های تانل. '
+        'از داخل تانل: سرعتی که برنامه‌ها همین حالا می‌گیرند، روی اتصال‌های تانل و با محدودیت‌هایشان. '
+        'هیچ‌کدام اینترنت خود سرور را در بر نمی‌گیرد، پس سایت‌ها ممکن است کندتر باشند.',
+  );
+
   String times(int n) => this(n == 1 ? 'once' : '$n times', '\u2067$n بار\u2069');
 }
 

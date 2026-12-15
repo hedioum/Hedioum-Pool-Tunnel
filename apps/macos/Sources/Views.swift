@@ -198,6 +198,7 @@ struct MainPage: View {
                     if let s = model.status.since { row(t("Time", "مدت"), duration(s)) }
                 }
                 .font(.callout)
+                speed(model.status.speed)
             }
             if let ports = model.status.ports, !ports.isEmpty { more(ports) }
 
@@ -289,6 +290,47 @@ struct MainPage: View {
             }
             .font(.caption)
         }
+    }
+
+    private func speed(_ sp: SpeedTest?) -> some View {
+        VStack(spacing: 6) {
+            Divider()
+            HStack {
+                Text(t("Speed test", "تست سرعت")).font(.callout.weight(.medium))
+                Spacer()
+                if sp?.running == true {
+                    Button(t("Stop", "توقف")) { Task { await model.send(["speedtest-stop"]) } }
+                } else {
+                    Button(sp == nil ? t("Test", "تست") : t("Test again", "تست دوباره")) { Task { await model.send(["speedtest"]) } }
+                        .disabled(model.status.state != "connected")
+                }
+            }
+            .disabled(model.busy)
+            if let sp {
+                if sp.running == true {
+                    ProgressView().progressViewStyle(.linear)
+                    Text(t.speedPhase(sp.phase)).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                row(t("Line to the server", "خط تا سرور"), pair(sp, sp.lineDown, sp.lineUp, "line_down", "line_up"))
+                row(t("Through the tunnel", "از داخل تانل"), pair(sp, sp.tunnelDown, sp.tunnelUp, "tunnel_down", "tunnel_up"))
+                if let p = t.speedProblem(sp) {
+                    Text(p).font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Text(t.speedHelp).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.callout)
+    }
+
+    /// Download and upload of one kind; "…" for the figure being measured now.
+    private func pair(_ sp: SpeedTest, _ down: Double?, _ up: Double?, _ downPhase: String, _ upPhase: String) -> String {
+        func one(_ v: Double?, _ phase: String) -> String {
+            sp.running == true && sp.phase == phase && (v ?? 0) <= 0 ? "…" : t.mbit(v)
+        }
+        return "↓ \(one(down, downPhase))   ↑ \(one(up, upPhase))"
     }
 
     private func ms(_ v: Int?) -> String { v.map { $0 > 0 ? "\($0) ms" : "—" } ?? "…" }

@@ -195,6 +195,7 @@ class _ConnectionState extends State<_Connection> {
         _server(context),
         if (connected && s.place != null) _place(context, s.place!),
         if (connected) _numbers(context),
+        if (connected || s.speed?.running == true) _speed(context, connected),
         if (s.ports.isNotEmpty) _more(context),
         if (connected && !model.phone.batteryFree) _battery(context),
       ],
@@ -302,6 +303,46 @@ class _ConnectionState extends State<_Connection> {
       ],
     ),
   );
+
+  Widget _speed(BuildContext context, bool connected) {
+    final sp = s.speed;
+    final running = sp?.running == true;
+    final problem = sp == null ? null : t.speedProblem(sp);
+    String pair(double down, double up, String downPhase, String upPhase) {
+      String one(double v, String phase) => running && sp?.phase == phase && v <= 0 ? '…' : t.mbit(v);
+      return '↓ ${one(down, downPhase)}   ↑ ${one(up, upPhase)}';
+    }
+
+    return _card(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(t('Speed test', 'تست سرعت'), style: Theme.of(context).textTheme.titleMedium),
+          if (running) ...[
+            const SizedBox(height: 10),
+            const LinearProgressIndicator(),
+            const SizedBox(height: 6),
+            Text(t.speedPhase(sp!.phase), style: Theme.of(context).textTheme.bodySmall),
+          ],
+          if (sp != null) ...[
+            const SizedBox(height: 4),
+            _row(t('Line to the server', 'خط تا سرور'), pair(sp.lineDown, sp.lineUp, 'line_down', 'line_up')),
+            _row(t('Through the tunnel', 'از داخل تانل'), pair(sp.tunnelDown, sp.tunnelUp, 'tunnel_down', 'tunnel_up')),
+          ],
+          if (problem != null) Note(problem),
+          Note(t.speedHelp),
+          const SizedBox(height: 8),
+          if (running)
+            OutlinedButton(onPressed: model.busy ? null : () => model.speedTest(stop: true), child: Text(t('Stop', 'توقف')))
+          else
+            OutlinedButton(
+              onPressed: model.busy || !connected ? null : model.speedTest,
+              child: Text(sp == null ? t('Test the speed', 'تست سرعت') : t('Test again', 'تست دوباره')),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _domain(String name) => Column(
     crossAxisAlignment: CrossAxisAlignment.end,

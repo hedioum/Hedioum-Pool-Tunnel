@@ -45,6 +45,19 @@ struct Ping: Codable, Equatable {
     var real: Int
 }
 
+/// The last speed test, in Mbit/s; see internal/client/speed.go. nil or 0 is not measured.
+struct SpeedTest: Codable, Equatable {
+    var running: Bool?
+    var phase: String?
+    var lineDown: Double?
+    var lineUp: Double?
+    var tunnelDown: Double?
+    var tunnelUp: Double?
+    var code: String?
+    var error: String?
+    var done: Int64?
+}
+
 struct Status: Codable, Equatable {
     var state = "disconnected"
     var code: String?
@@ -52,6 +65,7 @@ struct Status: Codable, Equatable {
     var exitIp: String?
     var place: Place?
     var ping: Ping?
+    var speed: SpeedTest?
     var pipes = 0
     var rx: Int64 = 0
     var tx: Int64 = 0
