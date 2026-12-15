@@ -9,6 +9,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"golang.org/x/net/proxy"
 )
 
@@ -85,11 +86,7 @@ func (f *dnsForwarder) serveUDP() {
 
 // serveTCP answers length-prefixed TCP DNS queries.
 func (f *dnsForwarder) serveTCP() {
-	for {
-		conn, err := f.tcp.Accept()
-		if err != nil {
-			return
-		}
+	netx.AcceptLoop(f.tcp, "dns", func(conn net.Conn) {
 		go func(c net.Conn) {
 			defer c.Close()
 			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
@@ -103,7 +100,7 @@ func (f *dnsForwarder) serveTCP() {
 			}
 			_ = writeDNSMessage(c, resp)
 		}(conn)
-	}
+	})
 }
 
 // forward relays one raw DNS query to an upstream resolver over the SOCKS proxy

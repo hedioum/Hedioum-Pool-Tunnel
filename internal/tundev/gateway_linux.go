@@ -90,6 +90,20 @@ func enableGateway(tunName, gwIface string, lanSubnets []string) (*gatewayState,
 		return nil, fmt.Errorf("gateway: add default route in table %d: %w", table, err)
 	}
 
+	// 2b. Kill switch: an unreachable default behind the TUN route. If the daemon
+	//     dies, the TUN and its route vanish but this route stays, so LAN transit
+	//     is refused instead of falling through to the main table (a direct leak).
+	//     A clean stop removes it with the rest of the table.
+	for _, fam := range []int{unix.AF_INET, unix.AF_INET6} {
+		if err := netlink.RouteReplace(unreachableDefault(fam, table)); err != nil {
+			slog.Warn("gateway: could not install the kill-switch route", "family", fam, "table", table, "err", err)
+		}
+	}
+
+	// Rules left by a crashed run point at our table: remove them so RuleAdd
+	// below does not fail on an existing rule.
+	removeStaleRules(table)
+
 	// 3. RouterOS 7.22 regression guard: normalize consecutive 1/2/3 rule priorities
 	//    so our injected rule is actually consulted. No-op on sane systems.
 	normalizeRulePrioritiesIfBroken()
@@ -108,6 +122,20 @@ func enableGateway(tunName, gwIface string, lanSubnets []string) (*gatewayState,
 				return nil, err
 			}
 		}
+	}
+
+	// 5. IPv6: the TUN carries IPv4 only, so IPv6 transit from the LAN would be
+	//    forwarded directly by the main table. Send it to the table too, where only
+	//    the unreachable default exists: blocked rather than leaked.
+	r6 := netlink.NewRule()
+	r6.Family = unix.AF_INET6
+	r6.IifName = gwIface
+	r6.Table = table
+	r6.Priority = priority
+	if err := netlink.RuleAdd(r6); err != nil {
+		slog.Warn("gateway: could not block IPv6 transit from the LAN", "iface", gwIface, "err", err)
+	} else {
+		gs.rules = append(gs.rules, r6)
 	}
 
 	slog.Info("gateway mode active", "tun", tunName, "iface", gwIface, "table", table,
@@ -143,15 +171,53 @@ func (gs *gatewayState) disable() {
 	for _, r := range gs.rules {
 		_ = netlink.RuleDel(r)
 	}
-	// Flush our table (removes the default-via-tun route).
-	if routes, err := netlink.RouteListFiltered(unix.AF_INET,
-		&netlink.Route{Table: gs.table}, netlink.RT_FILTER_TABLE); err == nil {
+	// Flush our table (the default via the TUN and the kill-switch routes).
+	flushTable(gs.table)
+	if gs.restoreIPv4Fwd {
+		_ = os.WriteFile(gs.ipForwardV4Path, []byte("0\n"), 0644)
+	}
+}
+
+// unreachableDefault is the kill-switch route of one family in table: a default
+// of type unreachable with the largest metric, so the TUN default wins while it
+// exists.
+func unreachableDefault(family, table int) *netlink.Route {
+	dst := &net.IPNet{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)}
+	if family == unix.AF_INET6 {
+		dst = &net.IPNet{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)}
+	}
+	return &netlink.Route{
+		Family:   family,
+		Dst:      dst,
+		Table:    table,
+		Type:     unix.RTN_UNREACHABLE,
+		Priority: 1 << 30,
+	}
+}
+
+// removeStaleRules deletes rules of either family that point at table.
+func removeStaleRules(table int) {
+	for _, fam := range []int{unix.AF_INET, unix.AF_INET6} {
+		rules, err := netlink.RuleListFiltered(fam, &netlink.Rule{Table: table}, netlink.RT_FILTER_TABLE)
+		if err != nil {
+			continue
+		}
+		for i := range rules {
+			_ = netlink.RuleDel(&rules[i])
+		}
+	}
+}
+
+// flushTable deletes every route of either family in table.
+func flushTable(table int) {
+	for _, fam := range []int{unix.AF_INET, unix.AF_INET6} {
+		routes, err := netlink.RouteListFiltered(fam, &netlink.Route{Table: table}, netlink.RT_FILTER_TABLE)
+		if err != nil {
+			continue
+		}
 		for i := range routes {
 			_ = netlink.RouteDel(&routes[i])
 		}
-	}
-	if gs.restoreIPv4Fwd {
-		_ = os.WriteFile(gs.ipForwardV4Path, []byte("0\n"), 0644)
 	}
 }
 
