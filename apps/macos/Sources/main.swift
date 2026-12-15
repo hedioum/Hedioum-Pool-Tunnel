@@ -19,12 +19,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.delegate = self
         model.onChange = { [weak self] in self?.updateIcon() }
         model.show = { [weak self] in if self?.window == nil { self?.show() } }
+        // Pictures for the documentation: made-up status and a chosen look; see
+        // scripts/macos-screenshots.sh.
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--demo"), i + 1 < args.count,
+           let data = FileManager.default.contents(atPath: args[i + 1]) {
+            let d = JSONDecoder()
+            d.keyDecodingStrategy = .convertFromSnakeCase
+            do { model.demo = try d.decode(Response.self, from: data) } catch { FileHandle.standardError.write(Data("demo: \(error)\n".utf8)); exit(2) }
+        }
+        if let i = args.firstIndex(of: "--appearance"), i + 1 < args.count {
+            NSApp.appearance = NSAppearance(named: args[i + 1] == "dark" ? .darkAqua : .aqua)
+        }
         updateIcon()
         model.start()
 
         // "--window PAGE" shows the panel as a plain window: for the automated
         // screenshots, and for Macs whose menu bar has no room for the icon.
-        let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--window") {
             let page = i + 1 < args.count ? Page(rawValue: args[i + 1]) ?? .main : .main
             let c = NSHostingController(rootView: Panel(model: model, page: page))

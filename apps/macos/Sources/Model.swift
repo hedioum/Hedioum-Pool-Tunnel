@@ -304,6 +304,9 @@ final class Model: ObservableObject {
     @Published var updating = false  // the form updates an existing server
 
     var show: (() -> Void)?
+    /// Made-up answers for the documentation pictures ("--demo FILE"): with them the app
+    /// asks the service nothing and changes nothing.
+    var demo: Response?
     var visible = false { didSet { if visible { poll() } } }
     var onChange: (() -> Void)?
 
@@ -329,6 +332,7 @@ final class Model: ObservableObject {
     }
 
     func poll() {
+        if let d = demo { return apply(d) }
         guard !polling else { return }
         polling = true
         Task {
@@ -376,7 +380,7 @@ final class Model: ObservableObject {
             message = r.error
             return
         }
-        service = s.version == version ? .ready : .outdated
+        service = demo != nil || s.version == version ? .ready : .outdated
         if service == .outdated && relaunchIfUpdated(to: s.version) { return }
         let now = Date()
         if let l = last, s.state == "connected", s.rx >= l.rx, s.tx >= l.tx {
@@ -396,6 +400,7 @@ final class Model: ObservableObject {
     func send(_ args: [String], input: String? = nil) async -> Bool { await ask(args, input: input)?.ok ?? false }
 
     func ask(_ args: [String], input: String? = nil) async -> Response? {
+        if let d = demo { return d }
         busy = true
         message = nil
         defer { busy = false }
