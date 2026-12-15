@@ -69,6 +69,66 @@ Hedioum 是一款高性能、企业级的连接多路复用隧道，用于**绕�
 
 可查看活动连接池与每节点端点、监控实时日志、动态**添加/编辑/删除**节点、运行 speedtest / probe / check-ip、安全自更新、彻底卸载。
 
+## 📱 客户端应用
+
+自 v0.12.0 起，Hedioum 有了自己的应用。它们把整台电脑或手机接入你的 Hedioum
+服务器，不再需要单独的 SOCKS 或 VPN 客户端。粘贴服务器的令牌或扫描其二维码即可；
+也可以让应用通过 SSH 为你搭建一台新服务器。应用在
+**[最新版本](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)** 中下载。
+
+<!-- screenshot: the app connected, one per platform -->
+
+| 平台 | 最低系统 | 文件 | 安装 | 断网保护 · 托盘 · 更新 |
+|---|---|---|---|---|
+| **Android** | Android 9 | `hedioum-X.Y.Z-android-arm64.apk`（旧手机用 `…-armv7.apk`） | 打开 APK | VPN 服务 · 通知 + 快捷设置磁贴 · 已签名，经 Android 安装器 |
+| **macOS** | macOS 13，Apple 芯片或 Intel | `Hedioum-X.Y.Z.dmg` | 拖入「应用程序」 | pf · 菜单栏 · 已签名，自动 |
+| **Windows** | Windows 10 1809 / 11，x64 | `hedioum-client-X.Y.Z-windows-x64-setup.exe` | 运行安装程序 | WFP · 托盘 · 已签名，自动 |
+| **Linux** | 带 systemd 的 amd64 / arm64（Ubuntu 22.04+、Debian 12+、Fedora、Arch） | `hedioum-client-X.Y.Z-linux-<arch>.deb`、`.rpm` 或 `.tar.gz` | 包管理器 | nftables · 托盘（桌面支持时）· 已签名，自动 |
+
+隧道断开时，每个应用都会有意阻断网络（断网保护）。要不经隧道上网，请关闭应用。每个
+应用都会显示出口地址及其国家、延迟、每个端口的状态和测速；隧道的速度与显眼程度由你
+选择（谨慎 / 均衡 / 快速）。
+
+**Android.** 安装 `arm64` 的 APK；若提示不兼容，改用 `armv7`。允许从你打开文件的应用
+安装。若 Play Protect 警告，选择「更多详情」→「仍然安装」。打开 Hedioum，添加服务器，
+按下大按钮并允许 VPN。小米、华为、OPPO 和 vivo 还需开启「自启动」。
+
+<!-- screenshot: android home, connected -->
+
+**macOS.** 打开 dmg，把 Hedioum 拖入「应用程序」。首次启动会被拒绝，因为应用未在 Apple
+注册：打开「系统设置」→「隐私与安全性」→「仍要打开」。点击菜单栏中的盾牌，再点
+**安装**，然后添加服务器。
+
+<!-- screenshot: macos menu bar popover -->
+
+**Windows.** 以管理员身份运行安装程序。若 SmartScreen 警告，选择「更多信息」→「仍要运行」。
+从开始菜单打开 Hedioum 并添加服务器。
+
+<!-- screenshot: windows window -->
+
+**Linux.**
+
+    sudo apt install ./hedioum-client-X.Y.Z-linux-amd64.deb    # Debian, Ubuntu
+    sudo dnf install ./hedioum-client-X.Y.Z-linux-amd64.rpm    # Fedora, RHEL
+    # Others, such as Arch: install nftables and gtk3 first
+    tar xzf hedioum-client-X.Y.Z-linux-amd64.tar.gz && cd hedioum-client-X.Y.Z-linux-amd64 && sudo ./install.sh
+
+然后从应用菜单打开 **Hedioum**。关闭窗口不会断开连接。无窗口时使用 `hedioum-client help`。
+
+<!-- screenshot: linux window -->
+
+**全部使用同一版本。** 服务器与所有应用共用一个版本号，并在同一个版本中发布。应用搭建
+或更新服务器时，安装的是与自身同一版本的服务器程序；若服务器比应用旧或新，应用会提示你。
+
+**校验下载。** 每个版本都附有 `SHA256SUMS` 以及用 minisign 签名的全部文件清单
+（`hedioum-manifest.json` + `.minisig`）。先用 [packaging/minisign.pub](packaging/minisign.pub)
+中的公钥验证签名，再将文件的 SHA-256 与清单中对应的行比对：
+
+    minisign -V -p packaging/minisign.pub -m hedioum-manifest.json
+    sha256sum FILE && grep '"FILE"' hedioum-manifest.json
+
+应用在安装每次更新前都会做同样的校验。详见 **[docs/UPDATES.md](docs/UPDATES.md)**。
+
 ## 🐳 Docker 与 MikroTik
 
 Hedioum 以极小的多架构（`amd64/arm64/armv7`）`FROM scratch` 镜像（~17 MB）发布于

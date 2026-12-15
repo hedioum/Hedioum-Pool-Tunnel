@@ -96,6 +96,73 @@ To manage servers, view live connection status, or perform lifecycle operations,
 - Perform a safe Self-Update (fetches latest GitHub release).
 - Completely Uninstall and purge the daemon.
 
+## 📱 Client Apps
+
+Since v0.12.0, Hedioum has its own apps. They connect a whole computer or phone to your
+Hedioum server, so you need no separate SOCKS or VPN client. Paste the server's token or
+scan its QR code. Or let the app set up a new server over SSH for you. Download the apps
+from the **[latest release](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)**.
+
+<!-- screenshot: the app connected, one per platform -->
+
+| Platform | Minimum OS | File | Install | Kill switch · Tray · Updates |
+|---|---|---|---|---|
+| **Android** | Android 9 | `hedioum-X.Y.Z-android-arm64.apk` (`…-armv7.apk` for older phones) | Open the APK | VPN service · notification + quick tile · signed, through Android's installer |
+| **macOS** | macOS 13, Apple Silicon or Intel | `Hedioum-X.Y.Z.dmg` | Drag to Applications | pf · menu bar · signed, automatic |
+| **Windows** | Windows 10 1809 / 11, x64 | `hedioum-client-X.Y.Z-windows-x64-setup.exe` | Run the installer | WFP · tray · signed, automatic |
+| **Linux** | amd64 / arm64 with systemd (Ubuntu 22.04+, Debian 12+, Fedora, Arch) | `hedioum-client-X.Y.Z-linux-<arch>.deb`, `.rpm` or `.tar.gz` | Package manager | nftables · tray (if the desktop has one) · signed, automatic |
+
+Every app blocks the internet while the tunnel is down (kill switch). Turn the app off to
+go online without the tunnel. Every app also shows the exit address and its country,
+the ping, each port's state and a speed test. You choose how fast and how visible the
+tunnel is (Careful / Balanced / Fast).
+
+**Android.** Install the `arm64` APK; if the phone says it does not fit, use `armv7`.
+Allow installing from the app you opened it with. If Play Protect warns, choose "More
+details" and then "Install anyway". Open Hedioum, add your server, press the big button and
+allow the VPN. On Xiaomi, Huawei, Oppo and Vivo, also allow "Autostart".
+
+<!-- screenshot: android home, connected -->
+
+**macOS.** Open the dmg and drag Hedioum to Applications. The first start is refused
+because the app is not registered with Apple: open System Settings → Privacy & Security →
+"Open Anyway". Click the shield in the menu bar, then **Install**, then add your server.
+
+<!-- screenshot: macos menu bar popover -->
+
+**Windows.** Run the installer as an administrator. If SmartScreen warns, choose "More
+info" → "Run anyway". Open Hedioum from the Start menu and add your server.
+
+<!-- screenshot: windows window -->
+
+**Linux.**
+
+    sudo apt install ./hedioum-client-X.Y.Z-linux-amd64.deb    # Debian, Ubuntu
+    sudo dnf install ./hedioum-client-X.Y.Z-linux-amd64.rpm    # Fedora, RHEL
+    # Others, such as Arch: install nftables and gtk3 first
+    tar xzf hedioum-client-X.Y.Z-linux-amd64.tar.gz && cd hedioum-client-X.Y.Z-linux-amd64 && sudo ./install.sh
+
+Then open **Hedioum** from the applications menu. Closing the window does not disconnect.
+Without a window, use `hedioum-client help`.
+
+<!-- screenshot: linux window -->
+
+**One version for everything.** The server and all apps share one version number and
+ship in one release. When an app sets up or updates a server, it installs the server
+program of its own release. An app tells you when its server is older or newer than
+itself.
+
+**Verify your download.** Each release has `SHA256SUMS` and a manifest of every file,
+signed with minisign (`hedioum-manifest.json` + `.minisig`). Check the signature with the
+key in [packaging/minisign.pub](packaging/minisign.pub), then compare your file's SHA-256
+with its line in the manifest:
+
+    minisign -V -p packaging/minisign.pub -m hedioum-manifest.json
+    sha256sum FILE && grep '"FILE"' hedioum-manifest.json
+
+The apps run the same check before they install an update. See
+**[docs/UPDATES.md](docs/UPDATES.md)**.
+
 ## 🐳 Docker & MikroTik
 
 Hedioum ships as a tiny multi-arch (`amd64/arm64/armv7`) `FROM scratch` image (~17 MB) at
