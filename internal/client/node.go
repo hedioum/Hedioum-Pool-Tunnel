@@ -12,6 +12,7 @@ import (
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 )
 
 // Pool size for one user on a home line. It stays at the minimum until there is traffic
@@ -27,7 +28,34 @@ const (
 	pipeJitter    = 15
 	nodeAlias     = "server"
 	maxTokenSize  = 8 << 10
+
+	// What the user may choose in the app's Speed section.
+	minMaxPipes = 3
+	maxMaxPipes = 40
+	minPipeMbps = 20
+	maxPipeMbps = 200
+	// SafePipeMbps is the highest cap per connection that still looks like ordinary
+	// traffic; the app warns above it.
+	SafePipeMbps = 75
 )
+
+// NoLimit as Settings.PipeMbps takes the speed cap off each connection.
+const NoLimit = -1
+
+// applyTo sets the pool size and the speed cap the user chose on node.
+func (s Settings) applyTo(node *config.ForeignNode) {
+	node.MaxConnections = s.MaxPipes
+	if node.MinConnections > node.MaxConnections {
+		node.MinConnections = node.MaxConnections
+	}
+	switch {
+	case s.PipeMbps == NoLimit:
+		node.BandwidthLimitMbps, node.BandwidthJitterMbps = pool.Unlimited, 0
+	case s.PipeMbps > 0:
+		// The cap moves by a quarter either way, as the default 60±15 does.
+		node.BandwidthLimitMbps, node.BandwidthJitterMbps = s.PipeMbps, s.PipeMbps/4
+	}
+}
 
 // ParseToken validates a pairing token and returns the node it describes.
 func ParseToken(raw string) (config.ForeignNode, error) {

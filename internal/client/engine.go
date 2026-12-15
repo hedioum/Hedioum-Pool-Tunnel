@@ -80,6 +80,8 @@ type Settings struct {
 	SocksPort   int      `json:"socks_port"`
 	KillSwitch  bool     `json:"kill_switch"` // nothing leaves outside the tunnel until the user disconnects
 	MaxPipes    int      `json:"max_pipes"`   // most parallel connections to the server
+	// Speed cap of each connection in Mbit/s: 0 is the default (pipeMbps), NoLimit none.
+	PipeMbps int `json:"pipe_mbps,omitempty"`
 
 	// On a phone: "only" these applications use the tunnel, or all "except" them.
 	AppsMode string   `json:"apps_mode,omitempty"`
@@ -99,8 +101,11 @@ func (s *Settings) Validate() error {
 	if s.SocksPort < 1024 || s.SocksPort > 65535 {
 		return errors.New("the proxy port must be between 1024 and 65535")
 	}
-	if s.MaxPipes < tcpMinPipes || s.MaxPipes > 30 {
-		return fmt.Errorf("the connection limit must be between %d and 30", tcpMinPipes)
+	if s.MaxPipes < minMaxPipes || s.MaxPipes > maxMaxPipes {
+		return fmt.Errorf("the connection limit must be between %d and %d", minMaxPipes, maxMaxPipes)
+	}
+	if s.PipeMbps != 0 && s.PipeMbps != NoLimit && (s.PipeMbps < minPipeMbps || s.PipeMbps > maxPipeMbps) {
+		return fmt.Errorf("the speed per connection must be between %d and %d Mbit/s", minPipeMbps, maxPipeMbps)
 	}
 	if len(s.Direct) > 500 {
 		return errors.New("too many exceptions (500 at most)")
@@ -206,10 +211,10 @@ func (e *engine) run(ctx context.Context) (err error) {
 	if err != nil {
 		return coded(CodeBadToken, err)
 	}
-	node.MaxConnections = e.cfg.Settings.MaxPipes
 	if e.cfg.System != nil {
 		node.MinConnections = phoneMinPipes
 	}
+	e.cfg.Settings.applyTo(&node)
 	if err := e.conf.Repair(); err != nil {
 		slog.Warn("could not fully undo a previous run", "err", err)
 	}
