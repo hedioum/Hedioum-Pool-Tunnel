@@ -5,6 +5,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'model.dart';
 import 'pages/home.dart';
+import 'tokens.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,22 +45,14 @@ class _HedioumAppState extends State<HedioumApp> {
     super.dispose();
   }
 
-  ThemeData _theme(Brightness b) => ThemeData(
-    colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1D71E3), brightness: b),
-    fontFamily: 'Vazirmatn',
-    inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder()),
-    filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50))),
-    outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(50))),
-  );
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.model,
     builder: (context, _) => MaterialApp(
       title: 'Hedioum',
       debugShowCheckedModeBanner: false,
-      theme: _theme(Brightness.light),
-      darkTheme: _theme(Brightness.dark),
+      theme: themeFor(Brightness.light),
+      darkTheme: themeFor(Brightness.dark),
       themeMode: widget.mode,
       locale: Locale(widget.model.lang),
       supportedLocales: const [Locale('en'), Locale('fa')],
