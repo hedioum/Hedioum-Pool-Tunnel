@@ -2,7 +2,7 @@
 # Builds the APKs into out/: arm64 for phones since about 2016, armv7 for older ones.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION=$(sed -n 's/^version: \(.*\)+.*/\1/p' pubspec.yaml)
+VERSION=$(tr -d '[:space:]' <../../VERSION) # scripts/set-version.sh
 ./build-go.sh arm64-v8a armeabi-v7a
 rm -rf android/app/src/main/jniLibs/x86_64
 flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm

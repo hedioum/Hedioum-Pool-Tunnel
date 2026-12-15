@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
 NDK=${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}
-VERSION=$(sed -n 's/^version: \(.*\)+.*/\1/p' apps/mobile/pubspec.yaml)
+VERSION=$(tr -d '[:space:]' <VERSION) # scripts/set-version.sh
 # The release key the app trusts for updates (docs/UPDATES.md); without it updates are off.
 UPDATE_KEY=${HEDIOUM_UPDATE_KEY:-$(sed -n 2p packaging/minisign.pub 2>/dev/null || true)}
 BIN=$NDK/toolchains/llvm/prebuilt/$(uname -s | tr 'A-Z' 'a-z')-x86_64/bin

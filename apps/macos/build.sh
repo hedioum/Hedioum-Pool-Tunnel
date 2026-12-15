@@ -4,7 +4,7 @@
 # and Intel; no Apple developer account: the signature is ad-hoc.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VERSION=$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/client/helper.go)
+VERSION=$(tr -d '[:space:]' <VERSION) # scripts/set-version.sh
 APP=out/Hedioum.app
 # The release key the app trusts for updates (docs/UPDATES.md); without it updates are off.
 UPDATE_KEY=${HEDIOUM_UPDATE_KEY:-$(sed -n 2p packaging/minisign.pub 2>/dev/null || true)}

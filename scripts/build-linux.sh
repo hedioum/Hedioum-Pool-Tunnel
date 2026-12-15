@@ -4,7 +4,7 @@
 # on the oldest supported system (Ubuntu 22.04).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export VERSION=${VERSION:-0.1.0-beta.1}
+export VERSION=${VERSION:-$(tr -d '[:space:]' <VERSION)} # scripts/set-version.sh
 case $(uname -m) in
 	x86_64) export ARCH=amd64; flutter=x64 ;;
 	aarch64) export ARCH=arm64; flutter=arm64 ;;

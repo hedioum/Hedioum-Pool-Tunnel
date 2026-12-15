@@ -113,7 +113,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          $v = [regex]::Match((Get-Content -Raw internal\client\helper.go), 'var Version = "([^"]+)"').Groups[1].Value
+          $v = (Get-Content VERSION -Raw).Trim() # scripts/set-version.sh
           $n = ($v -split '-')[0]
           & $iscc /Q "/DAppVersion=$v" "/DNumericVersion=$n" "/DSource=$PWD\out\package" "/DOutput=$PWD\out\setup" packaging\windows\hedioum.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
