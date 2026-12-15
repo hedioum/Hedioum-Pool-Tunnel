@@ -130,7 +130,7 @@ func (s *apacheSite) route(req *http.Request, conn net.Conn) apacheResp {
 	head := req.Method == http.MethodHead
 	path := req.URL.Path
 	if s.acme != nil && strings.HasPrefix(path, "/.well-known/acme-challenge/") {
-		return s.acmeResp(req)
+		return s.acmeResp(req, conn)
 	}
 	if s.redirect != "" {
 		loc := "https://" + s.redirect + req.URL.RequestURI()
@@ -204,9 +204,15 @@ func acceptsGzip(req *http.Request) bool {
 
 // acmeResp runs the autocert HTTP-01 handler and wraps its answer in Apache's
 // header frame.
-func (s *apacheSite) acmeResp(req *http.Request) apacheResp {
+func (s *apacheSite) acmeResp(req *http.Request, conn net.Conn) apacheResp {
 	rec := httptest.NewRecorder()
 	s.acme.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		// An unknown token: Apache's own 404 page, not the handler's text.
+		r := s.errorPage(http.StatusNotFound, req, conn, nil)
+		r.head = req.Method == http.MethodHead
+		return r
+	}
 	ct := rec.Header().Get("Content-Type")
 	if ct == "" {
 		ct = "text/plain"

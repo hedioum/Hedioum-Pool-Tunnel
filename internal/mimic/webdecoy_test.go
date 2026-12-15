@@ -116,7 +116,12 @@ func TestDecoyProfileDeterministicAndUnique(t *testing.T) {
 func TestHTTPPortHandler(t *testing.T) {
 	p := NewDecoyProfile("tok").WithHost("example.org")
 	acme := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "token-"+r.URL.Path[len("/.well-known/acme-challenge/"):])
+		tok := r.URL.Path[len("/.well-known/acme-challenge/"):]
+		if tok != "abc" {
+			http.Error(w, "acme/autocert: certificate cache miss", http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, "token-"+tok)
 	})
 	req := func(serve func(net.Conn), raw string) string {
 		c, s := net.Pipe()
@@ -136,6 +141,10 @@ func TestHTTPPortHandler(t *testing.T) {
 	got = req(redir, "GET /.well-known/acme-challenge/abc HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\n\r\n")
 	if !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\n") || !strings.HasSuffix(got, "token-abc") {
 		t.Fatalf("acme: %q", got)
+	}
+	got = req(redir, "GET /.well-known/acme-challenge/unknown HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\n\r\n")
+	if !strings.HasPrefix(got, "HTTP/1.1 404 Not Found\r\n") || strings.Contains(got, "autocert") || !strings.Contains(got, "<address>") {
+		t.Fatalf("unknown acme token must get Apache's 404: %q", got)
 	}
 	site := p.HTTPPortHandler("apache", "", nil)
 	if got := req(site, "GET /missing HTTP/1.1\r\nHost: 192.0.2.1\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(got, "HTTP/1.1 404 Not Found\r\n") ||
