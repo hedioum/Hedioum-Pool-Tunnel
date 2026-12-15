@@ -154,6 +154,8 @@ type Event struct {
 	// Cert tells whether the server's certificate is valid for its domain: "valid",
 	// "invalid", or "" while unknown or without a domain.
 	Cert string `json:"cert,omitempty"`
+	// What the server said about itself once connected; nil until it answered.
+	ServerVer *ServerVer `json:"server_version,omitempty"`
 }
 
 const (
@@ -181,6 +183,7 @@ type engine struct {
 	ping      atomic.Pointer[Ping]
 	pingGen   atomic.Int32 // counts reconnects
 	speed     speedTester
+	serverVer atomic.Pointer[ServerVer]
 }
 
 // placeOf is an exit address and, once known, where it is.
@@ -279,6 +282,7 @@ func (e *engine) run(ctx context.Context) (err error) {
 	server, _, _ := net.SplitHostPort(node.Endpoints[0].Target)
 	e.set(Event{State: StateConnected, ExitIP: exit, Server: server, Tun: e.tunName})
 	e.locate(ctx, exit)
+	go e.askVersion(ctx)
 	return e.supervise(ctx)
 }
 
@@ -311,6 +315,7 @@ func (e *engine) set(ev Event) {
 	}
 	ev.Ping = e.ping.Load()
 	ev.Speed = e.speed.result.Load()
+	ev.ServerVer = e.serverVer.Load()
 	ev.Rx, ev.Tx = e.physical.Traffic()
 	e.last = ev
 	e.emit(ev)

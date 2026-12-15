@@ -3,7 +3,9 @@ package ingress
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"time"
 
 	"github.com/hashicorp/yamux"
 
@@ -93,4 +95,28 @@ func (h *LocalHub) Speedtest(dir byte, seconds uint16) (net.Conn, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// ServerVersion asks the server for its protocol and release, inside the tunnel. A
+// server from before the question closes the stream: that is protocol 1, no release.
+func (h *LocalHub) ServerVersion(ctx context.Context) (protocol int, release string, err error) {
+	s, err := h.cur.Load().mgr.GetStreamTCP(h.node.Alias)
+	if err != nil {
+		return 0, "", err
+	}
+	defer s.Close()
+	stop := context.AfterFunc(ctx, func() { s.Close() })
+	defer stop()
+	_ = s.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := tunproto.WriteVersionRequest(s, tunproto.Protocol); err != nil {
+		return 0, "", err
+	}
+	p, v, err := tunproto.ReadVersionReply(s)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return 1, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	return int(p), v, nil
 }

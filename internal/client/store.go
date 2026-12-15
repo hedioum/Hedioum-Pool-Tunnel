@@ -20,6 +20,9 @@ type Server struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Token string `json:"token"`
+	Setup bool   `json:"setup,omitempty"` // this app installed Hedioum on it
+	// What the server last said about itself, to warn before the next connection.
+	Seen *ServerVer `json:"seen,omitempty"`
 }
 
 // ip is the server's address, or "" when the token names it by a host name.
@@ -118,7 +121,7 @@ func (s *Store) Add(name, token string) (Server, error) {
 	replaced := false
 	for i, old := range s.Servers {
 		if o, err := ParseToken(old.Token); err == nil && o.TargetIP == node.TargetIP {
-			srv.ID = old.ID
+			srv.ID, srv.Setup = old.ID, old.Setup
 			s.Servers[i] = srv
 			replaced = true
 		}
@@ -128,6 +131,15 @@ func (s *Store) Add(name, token string) (Server, error) {
 	}
 	s.Active = srv.ID
 	return srv, nil
+}
+
+// MarkSetup records that this app installed Hedioum on server id.
+func (s *Store) MarkSetup(id string) {
+	for i := range s.Servers {
+		if s.Servers[i].ID == id {
+			s.Servers[i].Setup = true
+		}
+	}
 }
 
 // Remove deletes a server; another one, if any, becomes active.

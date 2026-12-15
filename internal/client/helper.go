@@ -31,6 +31,7 @@ type Request struct {
 	Name     string    `json:"name,omitempty"`
 	Token    string    `json:"token,omitempty"`
 	Settings *Settings `json:"settings,omitempty"`
+	Setup    bool      `json:"setup,omitempty"` // "add": this app just installed the server
 }
 
 // Response is the helper's one-line answer.
@@ -58,10 +59,12 @@ type Status struct {
 
 // ServerInfo is a server without its secret.
 type ServerInfo struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Address string `json:"address"`
-	Domain  string `json:"domain,omitempty"`
+	ID      string     `json:"id"`
+	Name    string     `json:"name"`
+	Address string     `json:"address"`
+	Domain  string     `json:"domain,omitempty"`
+	Setup   bool       `json:"setup,omitempty"` // this app installed it, so it can update it
+	Seen    *ServerVer `json:"seen,omitempty"`  // what it said about itself last time
 }
 
 // Helper is the root service: it owns the saved servers, runs one engine process per
@@ -197,7 +200,13 @@ func (h *Helper) handle(req Request) Response {
 	case "down":
 		h.down()
 	case "add":
-		err = h.change(true, func(s *Store) error { _, err := s.Add(req.Name, req.Token); return err })
+		err = h.change(true, func(s *Store) error {
+			srv, err := s.Add(req.Name, req.Token)
+			if err == nil && req.Setup {
+				s.MarkSetup(srv.ID)
+			}
+			return err
+		})
 	case "use":
 		err = h.change(true, func(s *Store) error {
 			if !s.Use(req.ID) {
@@ -465,7 +474,25 @@ func (h *Helper) publish(ev Event) {
 		h.drops++
 	}
 	h.event = ev
+	h.remember(ev.ServerVer)
 	h.changed()
+}
+
+// remember keeps what the active server said about itself; h.mu is held.
+func (h *Helper) remember(v *ServerVer) {
+	if v == nil {
+		return
+	}
+	for i := range h.store.Servers {
+		srv := &h.store.Servers[i]
+		if srv.ID != h.store.Active || (srv.Seen != nil && *srv.Seen == *v) {
+			continue
+		}
+		srv.Seen = v
+		if err := h.store.Save(); err != nil {
+			slog.Warn("could not save the server's version", "err", err)
+		}
+	}
 }
 
 // changed reports the new state; h.mu is held.
@@ -492,7 +519,7 @@ func (h *Helper) statusLocked() Status {
 		st.Since = h.since.Unix()
 	}
 	for _, s := range h.store.Servers {
-		info := ServerInfo{ID: s.ID, Name: s.Name}
+		info := ServerInfo{ID: s.ID, Name: s.Name, Setup: s.Setup, Seen: s.Seen}
 		if n, err := ParseToken(s.Token); err == nil {
 			info.Address, info.Domain = n.TargetIP, serverDomain(n)
 		}

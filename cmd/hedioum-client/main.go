@@ -69,6 +69,7 @@ func dispatch(cmd string, args []string) error {
 	host := fs.String("host", "", "server address, needed with an old 32-character token")
 	code := fs.String("code", "", "code that opens a shared server")
 	plain := fs.Bool("plain", false, "share the token itself, readable by anyone")
+	setup := fs.Bool("setup", false, "with add: this app just installed the server")
 	uid := fs.Int("uid", 0, "user allowed to control the service")
 	mode := fs.String("mode", client.ModeSystem, "system or proxy")
 	iran := fs.Bool("bypass-iran", false, "reach Iranian addresses directly")
@@ -151,7 +152,7 @@ func dispatch(cmd string, args []string) error {
 				return answerError(err, *asJSON)
 			}
 		}
-		return call(client.Request{Cmd: cmd, Name: *name, Token: tok}, *asJSON)
+		return call(client.Request{Cmd: cmd, Name: *name, Token: tok, Setup: *setup}, *asJSON)
 	case "share":
 		return share(arg, *plain, *asJSON)
 	case "settings":
