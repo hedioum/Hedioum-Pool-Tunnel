@@ -71,24 +71,54 @@ Hedioum — это высокопроизводительный туннель-�
 
 ## 📱 Клиентские приложения
 
-С версии v0.12.0 у Hedioum есть собственные приложения. Они подключают весь компьютер или
-телефон к вашему серверу Hedioum, так что отдельный SOCKS- или VPN-клиент не нужен.
-Вставьте токен сервера или отсканируйте его QR-код. Или позвольте приложению самому
-настроить новый сервер по SSH. Приложения — в **[последнем релизе](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)**.
+С версии v0.12.0 у Hedioum есть собственные приложения для Android, macOS, Windows и
+Linux. Они подключают весь телефон или компьютер напрямую к вашему **зарубежному**
+серверу (foreign), так что не нужны ни хаб в Иране, ни отдельный SOCKS- или VPN-клиент.
+Приложения — в **[последнем релизе](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)**.
+Интерфейс приложений — на английском и персидском, поэтому ниже названия кнопок даны
+по-английски.
 
-<!-- screenshot: the app connected, one per platform -->
+<p>
+  <img src="docs/screenshots/android-add-server-en.png" width="200" alt="Add server">
+  <img src="docs/screenshots/android-server-setup-en.png" width="200" alt="Set up a server">
+  <img src="docs/screenshots/android-connected-en.png" width="200" alt="Connected">
+  <img src="docs/screenshots/android-speed-test-en.png" width="200" alt="Speed test">
+</p>
+
+### Начало работы
+
+1. **Получите токен для подключения** на зарубежном сервере:
+
+       sudo hedioum-tunnel pairing-token            # add --public-ip IP if the detected address is wrong
+
+   Он есть и в панели: Advanced Settings → «Pairing token for the hub». В сервере v0.11.1
+   этой команды ещё нет: сначала выполните `sudo hedioum-tunnel update` или используйте
+   старый 32-символьный Auth Token вместе с адресом сервера.
+2. **Установите приложение** для своего устройства (ниже).
+3. **Добавьте сервер.** Вставьте токен. Или отсканируйте QR-код, который другое
+   приложение Hedioum показывает в «Share this server»: камерой на Android; приложения для
+   компьютера читают QR-код с картинки.
+4. **Нажмите большую кнопку.** Приложение подключится и будет блокировать интернет всякий
+   раз, когда туннель не работает.
+
+**Сервера ещё нет?** Выберите «No server yet? Set one up». Приложение само установит и
+настроит сервер по SSH. Нужен свежий сервер Ubuntu или Debian за пределами Ирана с
+доступом root, и сервер должен видеть GitHub, чтобы скачать серверную программу и её
+подписанный манифест.
 
 | Платформа | Минимальная ОС | Файл | Установка | Kill switch · Трей · Обновления |
 |---|---|---|---|---|
-| **Android** | Android 9 | `hedioum-X.Y.Z-android-arm64.apk` (`…-armv7.apk` для старых телефонов) | Открыть APK | VPN-сервис · уведомление + плитка быстрых настроек · подписанные, через установщик Android |
-| **macOS** | macOS 13, Apple Silicon или Intel | `Hedioum-X.Y.Z.dmg` | Перетащить в «Программы» | pf · строка меню · подписанные, автоматически |
-| **Windows** | Windows 10 1809 / 11, x64 | `hedioum-client-X.Y.Z-windows-x64-setup.exe` | Запустить установщик | WFP · трей · подписанные, автоматически |
-| **Linux** | amd64 / arm64 с systemd (Ubuntu 22.04+, Debian 12+, Fedora, Arch) | `hedioum-client-X.Y.Z-linux-<arch>.deb`, `.rpm` или `.tar.gz` | Менеджер пакетов | nftables · трей (если он есть) · подписанные, автоматически |
+| **Android** | Android 9 | `hedioum-X.Y.Z-android-arm64.apk` (`…-armv7.apk` для старых телефонов) | Открыть APK | VPN-сервис · уведомление + плитка быстрых настроек · подписанные; установка через установщик Android |
+| **macOS** | macOS 13, Apple Silicon или Intel | `Hedioum-X.Y.Z.dmg` | Перетащить в «Программы» | pf · строка меню · подписанные; проверка раз в день, обновление в один клик (автоматически — по желанию) |
+| **Windows** | Windows 10 1809 / 11, x64 | `hedioum-client-X.Y.Z-windows-x64-setup.exe` | Запустить установщик | WFP · трей · подписанные; проверка раз в день, обновление в один клик (автоматически — по желанию) |
+| **Linux** | amd64 / arm64 с systemd | `hedioum-client-X.Y.Z-linux-<arch>.deb`, `.rpm` или `.tar.gz` | Менеджер пакетов | nftables · трей (если он есть) · подписанные; проверка раз в день, обновление в один клик (автоматически — по желанию) |
 
 Пока туннель не работает, каждое приложение намеренно блокирует интернет (kill switch).
 Чтобы выйти в сеть без туннеля, выключите приложение. Каждое приложение показывает
 адрес выхода и его страну, пинг, состояние каждого порта и тест скорости. Скорость и
-заметность туннеля выбираете вы (Осторожно / Сбалансированно / Быстро).
+заметность туннеля выбираете вы (Careful / Balanced / Fast).
+
+### Установка
 
 **Android.** Установите APK `arm64`; если телефон пишет, что он не подходит, — `armv7`.
 Разрешите установку из приложения, которым вы открыли файл. Если Play Protect
@@ -96,46 +126,86 @@ Hedioum — это высокопроизводительный туннель-�
 сервер, нажмите большую кнопку и разрешите VPN. На Xiaomi, Huawei, Oppo и Vivo включите
 ещё «Автозапуск».
 
-<!-- screenshot: android home, connected -->
-
 **macOS.** Откройте dmg и перетащите Hedioum в «Программы». Первый запуск будет
 заблокирован, так как приложение не зарегистрировано в Apple: откройте «Системные
 настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть». Нажмите на щит в
-строке меню, затем **Установить**, и добавьте сервер.
+строке меню, затем **Install**, и добавьте сервер.
 
-<!-- screenshot: macos menu bar popover -->
+<p><img src="docs/screenshots/macos-menubar-en.png" width="240" alt="Hedioum в строке меню macOS"></p>
 
-**Windows.** Запустите установщик от имени администратора. Если SmartScreen
-предупреждает, выберите «Подробнее» → «Выполнить в любом случае». Откройте Hedioum из меню
-«Пуск» и добавьте сервер.
+**Windows.** Запустите установщик и подтвердите запрос прав администратора. Если
+SmartScreen предупреждает, выберите «Подробнее» → «Выполнить в любом случае». Откройте
+Hedioum из меню «Пуск» и добавьте сервер.
 
-<!-- screenshot: windows window -->
+<p><img src="docs/screenshots/windows-details-en.png" width="240" alt="Hedioum в Windows с подробностями соединения"></p>
 
-**Linux.**
+**Linux.** Проверено на Ubuntu 22.04, 24.04 и 26.04, Debian 12 и 13, Fedora и Arch.
 
     sudo apt install ./hedioum-client-X.Y.Z-linux-amd64.deb    # Debian, Ubuntu
-    sudo dnf install ./hedioum-client-X.Y.Z-linux-amd64.rpm    # Fedora, RHEL
+    sudo dnf install ./hedioum-client-X.Y.Z-linux-amd64.rpm    # Fedora
     # Others, such as Arch: install nftables and gtk3 first
     tar xzf hedioum-client-X.Y.Z-linux-amd64.tar.gz && cd hedioum-client-X.Y.Z-linux-amd64 && sudo ./install.sh
 
 Затем откройте **Hedioum** из меню приложений. Закрытие окна не разрывает соединение.
 Без окна: `hedioum-client help`.
 
-<!-- screenshot: linux window -->
+<p><img src="docs/screenshots/linux-connected-en.png" width="240" alt="Hedioum в Linux, подключено"></p>
 
-**Одна версия для всего.** Сервер и все приложения имеют один номер версии и выходят в
-одном релизе. Настраивая или обновляя сервер, приложение устанавливает серверную программу
+### Обновления
+
+Приложения раз в день проверяют, есть ли новый релиз (в настройках: daily, weekly или
+never), и показывают кнопку **Update**. «Update automatically» выключено, пока вы его не
+включите. Перед установкой приложение проверяет подпись релиза и SHA-256 файла и никогда
+не ставит более старую версию.
+
+- **macOS** обновляет только копию в `/Applications`.
+- **Windows** обновляет только копию, установленную установщиком.
+- **Android** скачивает и проверяет файл, а вы подтверждаете установку в установщике
+  Android.
+- **Бета-тестерам Android: удалите приложение один раз.** Ключ релиза сменился, и Android
+  не обновит бету поверх. При удалении сохранённые серверы стираются: добавьте их снова.
+
+Одна версия для всего: сервер и все приложения имеют один номер версии и выходят в одном
+релизе. Настраивая или обновляя сервер, приложение устанавливает серверную программу
 своего же релиза. Если сервер старее или новее приложения, приложение об этом сообщит.
 
-**Проверьте загрузку.** В каждом релизе есть `SHA256SUMS` и список всех файлов, подписанный
-minisign (`hedioum-manifest.json` + `.minisig`). Проверьте подпись ключом из
-[packaging/minisign.pub](packaging/minisign.pub), затем сравните SHA-256 вашего файла с его
-строкой в списке:
+### Удаление
 
-    minisign -V -p packaging/minisign.pub -m hedioum-manifest.json
-    sha256sum FILE && grep '"FILE"' hedioum-manifest.json
+- **Android:** удалите как любое приложение.
+- **macOS:** Settings → «Remove Hedioum…» (или
+  `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client uninstall`). Это удаляет
+  службу и сохранённые серверы. Затем перетащите Hedioum из «Программ» в Корзину.
+- **Windows:** «Параметры» → «Приложения» → Hedioum → «Удалить». Это удаляет службу,
+  сетевой драйвер, правила брандмауэра и сохранённые серверы.
+- **Linux:** `sudo apt remove hedioum-client` оставляет сохранённые серверы,
+  `sudo apt purge hedioum-client` удаляет и их. `sudo dnf remove hedioum-client` удаляет
+  их. Для tar.gz выполните `sudo ./uninstall.sh` в распакованной папке (если вы её удалили,
+  распакуйте архив снова).
+- **Сервер:** `sudo hedioum-tunnel uninstall`.
 
-Приложения выполняют ту же проверку перед установкой обновления. Подробнее —
+### Если что-то не так
+
+- **Интернет остался заблокирован** после сбоя или принудительного закрытия:
+  - Linux: `sudo hedioum-client repair`
+  - macOS: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
+  - Windows, в терминале, открытом от имени администратора:
+    `& "C:\Program Files\Hedioum\hedioum-client.exe" repair`
+- **Отчёт для поддержки:** Settings → «Save report» или `hedioum-client diag`. В отчёте
+  нет токенов и ключей.
+
+### Проверка загрузки
+
+В каждом релизе есть `SHA256SUMS` и список всех файлов, подписанный minisign
+(`hedioum-manifest.json` + `.minisig`). Проверьте подпись ключом проекта, затем сравните
+SHA-256 вашего файла с его строкой в списке:
+
+    minisign -V -P RWQ9xQzRP028etQEpQc3qVFyVs9TtGWJKOTGtd6aChCXNi7zeXGhqOr2 -m hedioum-manifest.json
+    sha256sum FILE && grep '"FILE"' hedioum-manifest.json     # macOS: shasum -a 256 FILE
+
+В Windows `Get-FileHash FILE` печатает SHA-256 заглавными буквами; сравнивайте без учёта
+регистра. Для Android `apksigner verify --print-certs FILE.apk` показывает сертификат
+релиза. Ключ есть и в [packaging/minisign.pub](packaging/minisign.pub). Приложения
+выполняют ту же проверку перед установкой обновления. Подробнее —
 **[docs/UPDATES.md](docs/UPDATES.md)**.
 
 ## 🐳 Docker и MikroTik
