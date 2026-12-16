@@ -5,10 +5,10 @@ macOS, Android, Linux and Windows are new; the server gets a full security audit
 reworked connection pool.
 
 <p>
-  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/android-connected-en.png" width="200" alt="Android, connected">
-  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/macos-menubar-en.png" width="200" alt="macOS menu bar">
-  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/linux-connected-en.png" width="200" alt="Linux, connected">
-  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/windows-details-en.png" width="200" alt="Windows, connection details">
+  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/android-connected-en.png" width="200" align="top" alt="Android, connected">
+  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/macos-menubar-en.png" width="200" align="top" alt="macOS menu bar">
+  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/linux-connected-en.png" width="200" align="top" alt="Linux, connected">
+  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/windows-details-en.png" width="200" align="top" alt="Windows, connection details">
 </p>
 
 ## Highlights

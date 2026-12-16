@@ -213,7 +213,7 @@ More details و بعد Install anyway را بزن. هدیوم را باز کن،
   - مک: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
   - ویندوز، در ترمینالی که با دسترسی مدیر باز شده:
     `& "C:\Program Files\Hedioum\hedioum-client.exe" repair`
-- **گزارش برای پشتیبانی:** تنظیمات ← «ذخیره‌ی گزارش»، یا `hedioum-client diag`. در گزارش
+- **گزارش برای پشتیبانی:** تنظیمات ← «ذخیره‌ی گزارش»، یا `hedioum-client diag` (در مک و ویندوز با همان مسیر کامل بالا). در گزارش
   هیچ توکن یا کلیدی نیست.
 
 ### بررسی درستی فایل

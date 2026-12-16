@@ -177,7 +177,7 @@ SHA-256，且绝不安装更旧的版本。
   - macOS：`sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
   - Windows，在以管理员身份打开的终端中：
     `& "C:\Program Files\Hedioum\hedioum-client.exe" repair`
-- **给支持人员的报告：** Settings →「Save report」，或 `hedioum-client diag`。报告中不含
+- **给支持人员的报告：** Settings →「Save report」，或 `hedioum-client diag`（macOS 和 Windows 上使用上面的完整路径）。报告中不含
   令牌或密钥。
 
 ### 校验下载

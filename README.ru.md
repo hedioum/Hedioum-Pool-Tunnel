@@ -190,7 +190,7 @@ never), и показывают кнопку **Update**. «Update automatically�
   - macOS: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
   - Windows, в терминале, открытом от имени администратора:
     `& "C:\Program Files\Hedioum\hedioum-client.exe" repair`
-- **Отчёт для поддержки:** Settings → «Save report» или `hedioum-client diag`. В отчёте
+- **Отчёт для поддержки:** Settings → «Save report» или `hedioum-client diag` (в macOS и Windows — с полным путём, как выше). В отчёте
   нет токенов и ключей.
 
 ### Проверка загрузки

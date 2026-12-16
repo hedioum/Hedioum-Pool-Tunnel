@@ -214,7 +214,7 @@ of its own release. An app tells you when its server is older or newer than itse
   - macOS: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
   - Windows, in a terminal opened as administrator:
     `& "C:\Program Files\Hedioum\hedioum-client.exe" repair`
-- **A report for support:** Settings → "Save report", or `hedioum-client diag`. The report
+- **A report for support:** Settings → "Save report", or `hedioum-client diag` (on macOS and Windows, with the full path shown above). The report
   holds no tokens or keys.
 
 ### Verify your download
