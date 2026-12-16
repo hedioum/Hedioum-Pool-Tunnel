@@ -58,6 +58,8 @@
 注册：打开「系统设置」→「隐私与安全性」→「仍要打开」。点击菜单栏中的盾牌，再点
 **Install**，然后添加服务器。
 
+如果没有 "Open Anyway" 按钮，或 macOS 提示应用已损坏（damaged），请在 Terminal 中运行 `xattr -dr com.apple.quarantine /Applications/Hedioum.app`，然后重新打开应用。只需一次；应用内更新不需要这样做。
+
 <p><img src="screenshots/macos-menubar-en.png" width="240" alt="macOS 菜单栏中的 Hedioum"></p>
 
 **Windows.** 运行安装程序并同意管理员权限提示。若 SmartScreen 警告，选择「更多信息」→
@@ -113,6 +115,8 @@ SHA-256，且绝不安装更旧的版本。
 
 ## 故障排除
 
+- **macOS 无法打开 Hedioum**（提示 "damaged"，或没有 "Open Anyway" 按钮）：在 Terminal 中运行
+  `xattr -dr com.apple.quarantine /Applications/Hedioum.app`，然后重新打开应用。
 - **崩溃或强制退出后网络仍被阻断：**
   - Linux：`sudo hedioum-client repair`
   - macOS：`sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`

@@ -62,6 +62,8 @@ allow the VPN. On Xiaomi, Huawei, Oppo and Vivo, also allow "Autostart".
 because the app is not registered with Apple: open System Settings → Privacy & Security →
 "Open Anyway". Click the shield in the menu bar, then **Install**, then add your server.
 
+If there is no "Open Anyway" button, or macOS says the app is damaged, run `xattr -dr com.apple.quarantine /Applications/Hedioum.app` in Terminal and open the app again. This is needed once; updates from inside the app do not need it.
+
 <p><img src="screenshots/macos-menubar-en.png" width="240" alt="Hedioum in the macOS menu bar"></p>
 
 **Windows.** Run the installer and accept the administrator prompt. If SmartScreen
@@ -122,6 +124,8 @@ of its own release. An app tells you when its server is older or newer than itse
 
 ## Troubleshooting
 
+- **macOS refuses to open Hedioum** ("damaged", or no "Open Anyway" button): in Terminal run
+  `xattr -dr com.apple.quarantine /Applications/Hedioum.app`, then open the app again.
 - **The internet stays blocked** after a crash or a forced quit:
   - Linux: `sudo hedioum-client repair`
   - macOS: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`

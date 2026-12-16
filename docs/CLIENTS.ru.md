@@ -66,6 +66,8 @@ Linux. Они подключают весь телефон или компьют
 настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть». Нажмите на щит в
 строке меню, затем **Install**, и добавьте сервер.
 
+Если кнопки "Open Anyway" нет или macOS пишет, что приложение повреждено (damaged), выполните в Terminal `xattr -dr com.apple.quarantine /Applications/Hedioum.app` и откройте приложение снова. Это нужно один раз; обновления из самого приложения этого не требуют.
+
 <p><img src="screenshots/macos-menubar-en.png" width="240" alt="Hedioum в строке меню macOS"></p>
 
 **Windows.** Запустите установщик и подтвердите запрос прав администратора. Если
@@ -126,6 +128,8 @@ never), и показывают кнопку **Update**. «Update automatically�
 
 ## Если что-то не так
 
+- **macOS не открывает Hedioum** ("damaged" или нет кнопки "Open Anyway"): выполните в Terminal
+  `xattr -dr com.apple.quarantine /Applications/Hedioum.app` и откройте приложение снова.
 - **Интернет остался заблокирован** после сбоя или принудительного закрытия:
   - Linux: `sudo hedioum-client repair`
   - macOS: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
