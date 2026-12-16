@@ -65,11 +65,16 @@ check "saved state is private" sh -c '! cat "/Library/Application Support/Hediou
 check "bad token refused" sh -c "! echo nonsense | '$CLIENT' add"
 check "token saved" sh -c "echo '$TOKEN' | '$CLIENT' add --name ci"
 ID=$(field active)
+# Share makes a user of the server's own: a token with another key. --own hands on the server's.
+key_of() { python3 -c "import base64,json,sys; print(json.loads(base64.urlsafe_b64decode(sys.stdin.read().strip()+'=='))['auth'])"; }
+NEW=$("$CLIENT" share --plain "$ID" | key_of)
+OWN=$("$CLIENT" share --plain --own "$ID" | key_of)
+check "the plain form is a token of a new user" sh -c "echo $NEW; [ ${#NEW} = 32 ] && [ '$NEW' != $KEY ]"
+check "--own hands on the server's own token" test "$OWN" = $KEY
 "$CLIENT" share --json "$ID" >"$WORK/share.json"
 shared() { python3 -c "import json,sys; print(json.load(open('$WORK/share.json'))['$1'])"; }
 check "a shared server is locked" sh -c "! echo '$(shared share)' | '$CLIENT' add --code 0000-0000-0000"
 check "its code opens it" sh -c "'$CLIENT' remove '$ID' && echo '$(shared share)' | '$CLIENT' add --code '$(shared passcode)' && '$CLIENT' status | grep ' ci\$'"
-check "the plain form is a token" sh -c "'$CLIENT' share --plain $(field active) | python3 -c \"import base64,sys; print(base64.urlsafe_b64decode(sys.stdin.read().strip()+'=='))\" | grep $KEY"
 cp "$CLIENT" /tmp/hc; chmod 755 /tmp/hc # the home folder is closed to others
 sudo perl -MPOSIX -e 'setgid(70); setuid(70); die "still root" if $< != 70 || $> != 70; exec @ARGV or die' /tmp/hc share --plain "$(field active)" >"$WORK/other.txt" 2>&1
 check "another user gets no token" sh -c "cat '$WORK/other.txt'; grep -q 'not allowed' '$WORK/other.txt'"
