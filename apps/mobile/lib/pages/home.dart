@@ -11,6 +11,7 @@ import 'add.dart';
 import 'server.dart';
 import 'settings.dart';
 import 'share.dart';
+import 'users.dart';
 
 class HomePage extends StatelessWidget {
   const HomePage(this.model, {super.key, this.details = false});
@@ -455,6 +456,16 @@ class _ConnectionState extends State<_Connection> {
               onTap: () {
                 Navigator.pop(sheet);
                 goTo(context, SharePage(model, s.active!));
+              },
+            ),
+          if (s.active != null)
+            ListTile(
+              minTileHeight: Sizes.settingsRow,
+              leading: const Icon(Icons.group_outlined),
+              title: Text(t('Users of this server', 'کاربران این سرور')),
+              onTap: () {
+                Navigator.pop(sheet);
+                goTo(context, UsersPage(model, s.active!));
               },
             ),
           ListTile(

@@ -27,8 +27,11 @@ const usage = `Hedioum desktop client
   hedioum-client add [--name NAME]       save a server; the pairing token is read from stdin;
                                          an old 32-character token also needs --host ADDRESS,
                                          a shared text needs --code CODE
-  hedioum-client share [--plain] ID      print a saved server as locked text and its code, to add
-                                         it on another device; --plain prints the bare token
+  hedioum-client share [--plain] [--own] ID
+                                         print a saved server as locked text and its code, to add
+                                         it on another device; --plain prints the bare token. A
+                                         v0.13+ server makes a new user for it; --own hands on the
+                                         server's own token instead (full access)
   hedioum-client server-check            log in to a Linux server and show what setup would do;
                                          the login is JSON on stdin: host, port, user, password,
                                          use_key, key_file, host_key, domain
@@ -76,6 +79,7 @@ func dispatch(cmd string, args []string) error {
 	host := fs.String("host", "", "server address, needed with an old 32-character token")
 	code := fs.String("code", "", "code that opens a shared server")
 	plain := fs.Bool("plain", false, "share the token itself, readable by anyone")
+	own := fs.Bool("own", false, "share the server's own token (full access), not a new user")
 	setup := fs.Bool("setup", false, "with add: this app just installed the server")
 	uid := fs.Int("uid", 0, "user allowed to control the service")
 	owner := fs.String("owner", "", "Windows: the SID of the user allowed to control the service")
@@ -164,7 +168,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		return call(client.Request{Cmd: cmd, Name: *name, Token: tok, Setup: *setup}, *asJSON)
 	case "share":
-		return share(arg, *plain, *asJSON)
+		return share(arg, *plain, *own, *asJSON)
 	case "settings":
 		if arg == "" {
 			resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"})
@@ -325,8 +329,8 @@ func setupServer(cmd string) error {
 }
 
 // share prints a saved server for another device.
-func share(id string, plain, asJSON bool) error {
-	resp, err := client.Call(client.SocketPath, client.Request{Cmd: "share", ID: id})
+func share(id string, plain, own, asJSON bool) error {
+	resp, err := client.Call(client.SocketPath, client.Request{Cmd: "share", ID: id, Owner: own})
 	if err != nil {
 		return notRunning(err)
 	}

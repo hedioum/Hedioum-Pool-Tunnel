@@ -66,28 +66,41 @@ func clientProveTLS(inner net.Conn, token string, certFP [32]byte) error {
 // web decoy), then write the ack to w. Returns securestream.ErrAuth on any
 // failure. filter rejects replayed nonces (may be nil).
 func serverVerifyTLS(w io.Writer, r io.Reader, token string, certFP [32]byte, filter *securestream.ReplayFilter) error {
+	_, err := serverVerifyTLSKeys(w, r, []string{token}, certFP, filter)
+	return err
+}
+
+// serverVerifyTLSKeys is serverVerifyTLS for a set of keys: it returns the key the
+// client proved. Every key is checked, so the time taken does not tell which one.
+func serverVerifyTLSKeys(w io.Writer, r io.Reader, keys []string, certFP [32]byte, filter *securestream.ReplayFilter) (string, error) {
 	magic := make([]byte, len(tlsAuthMagic))
 	if _, err := io.ReadFull(r, magic); err != nil {
-		return securestream.ErrAuth
+		return "", securestream.ErrAuth
 	}
 	if !bytes.Equal(magic, []byte(tlsAuthMagic)) {
-		return securestream.ErrAuth // not our client (e.g. a browser sending HTTP) -> decoy
+		return "", securestream.ErrAuth // not our client (e.g. a browser sending HTTP) -> decoy
 	}
 	body := make([]byte, tlsNonceLen+tlsMACLen)
 	if _, err := io.ReadFull(r, body); err != nil {
-		return securestream.ErrAuth
+		return "", securestream.ErrAuth
 	}
 	nonce, mac := body[:tlsNonceLen], body[tlsNonceLen:]
-	if !hmac.Equal(mac, tlsAuthMAC(token, certFP, nonce, 'C')) {
-		return securestream.ErrAuth // wrong token or MITM (cert fingerprint differs)
+	token, found := "", false
+	for _, k := range keys {
+		if hmac.Equal(mac, tlsAuthMAC(k, certFP, nonce, 'C')) && !found {
+			token, found = k, true
+		}
+	}
+	if !found {
+		return "", securestream.ErrAuth // wrong token or MITM (cert fingerprint differs)
 	}
 	if filter != nil && !filter.Accept(nonce) {
-		return securestream.ErrAuth // replayed handshake
+		return "", securestream.ErrAuth // replayed handshake
 	}
 	if _, err := w.Write(tlsAuthMAC(token, certFP, nonce, 'S')); err != nil {
-		return err
+		return "", err
 	}
-	return nil
+	return token, nil
 }
 
 // isTLSClientAuth reports whether b starts with a valid client auth record for

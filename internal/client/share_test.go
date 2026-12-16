@@ -1,6 +1,8 @@
 package client
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -64,5 +66,53 @@ func TestHelperShareAndDomain(t *testing.T) {
 	}
 	if r := h.handle(Request{Cmd: "share", ID: "nope"}); r.OK || r.Text != "" {
 		t.Errorf("%+v", r)
+	}
+}
+
+// The service remembers the user Share made, gives it back to the next Share of that
+// server, and passes the server's answer codes on to the app.
+func TestHelperRemembersSharedUser(t *testing.T) {
+	h, _ := newTestHelper(t)
+	token := testToken("203.0.113.1")
+	h.handle(Request{Cmd: "add", Name: "a", Token: token})
+	id := h.activeID()
+	old := makeShareToken
+	defer func() { makeShareToken = old }()
+	var got []*SharedUser
+	made := &SharedUser{Name: "share-1216-abcd", Key: strings.Repeat("c", 32)}
+	makeShareToken = func(_ context.Context, tok, _ string, pending *SharedUser) (string, *SharedUser, error) {
+		got = append(got, pending)
+		if pending != nil {
+			return "user-token", pending, nil
+		}
+		return "user-token", made, nil
+	}
+	for range 2 {
+		if r := h.handle(Request{Cmd: "share", ID: id}); !r.OK || r.Text != "user-token" {
+			t.Fatalf("%+v", r)
+		}
+	}
+	if len(got) != 2 || got[0] != nil || got[1] == nil || *got[1] != *made {
+		t.Fatalf("pending users passed: %+v", got)
+	}
+	h2, err := NewHelper(h.dir, h.logs, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := h2.store.Servers[0].Shared; s == nil || *s != *made {
+		t.Fatalf("not kept across a restart: %+v", s)
+	}
+	makeShareToken = func(context.Context, string, string, *SharedUser) (string, *SharedUser, error) {
+		return "", nil, coded(CodeShareUnreachable, errors.New("no answer"))
+	}
+	if r := h.handle(Request{Cmd: "share", ID: id}); r.OK || r.Code != CodeShareUnreachable {
+		t.Fatalf("the code did not reach the app: %+v", r)
+	}
+	// Sharing the server's own token asks the server nothing.
+	if r := h.handle(Request{Cmd: "share", ID: id, Owner: true}); !r.OK || r.Text != token || r.Shared != "" {
+		t.Fatalf("own token: %+v", r)
+	}
+	if len(h2.store.Device) != 64 || h2.store.Device != h.store.Device {
+		t.Fatal("the device secret is not kept across a restart")
 	}
 }

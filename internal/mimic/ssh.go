@@ -311,14 +311,18 @@ func (r *serverBannerFirst) Read(p []byte) (int, error) {
 // For transparent decoy passthrough it should be the real sshd banner (see
 // FetchRealSSHBanner).
 func PerformServerHandshake(conn net.Conn, expectedToken string, filter *securestream.ReplayFilter, serverBanner string) (secure net.Conn, replay net.Conn, err error) {
-	return performServerHandshake(conn, expectedToken, filter, serverBanner, nil)
+	return performServerHandshake(conn, expectedToken, nil, filter, serverBanner, nil)
 }
 
 // errRealSSHClient marks a peer whose first packet is an SSH KEXINIT: a real SSH
 // client, handed to sshd at once.
 var errRealSSHClient = errors.New("ssh: real SSH client (KEXINIT)")
 
-func performServerHandshake(conn net.Conn, expectedToken string, filter *securestream.ReplayFilter, serverBanner string, compat *Compat) (secure net.Conn, replay net.Conn, err error) {
+// keys lists every key that opens the server (nil = only expectedToken, the master).
+func performServerHandshake(conn net.Conn, expectedToken string, keys []string, filter *securestream.ReplayFilter, serverBanner string, compat *Compat) (secure net.Conn, replay net.Conn, err error) {
+	if len(keys) == 0 {
+		keys = []string{expectedToken}
+	}
 	if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return nil, conn, err
 	}
@@ -384,15 +388,15 @@ func performServerHandshake(conn net.Conn, expectedToken string, filter *secures
 
 	// 2. Authenticate over the encrypted transport (writes to conn, reads via br).
 	// A wrong PSK (or a probe not speaking our protocol) fails the AEAD tag -> decoy.
-	sc, err := securestream.ServerHandshake(conn, br, expectedToken, filter)
+	sc, key, err := securestream.ServerHandshakeKeys(conn, br, keys, filter)
 	if err != nil {
 		return nil, buildReplayConn(conn, rec), err
 	}
 
 	// 3. Authenticated: stop recording so the session is not buffered.
 	rec.Stop()
-	if legacy {
+	if legacy && key == expectedToken {
 		compat.SawLegacy()
 	}
-	return sc, nil, nil
+	return withKey(sc, key), nil, nil
 }

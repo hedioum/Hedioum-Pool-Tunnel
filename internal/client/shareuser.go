@@ -1,0 +1,201 @@
+package client
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
+)
+
+// CodeShareFailed: the server answered but could not make a user to share with.
+const CodeShareFailed = "share_failed"
+
+// CodeShareUnreachable: Share needs the server, to make a user there, and it did not
+// answer from here.
+const CodeShareUnreachable = "share_unreachable"
+
+// shareTimeout bounds asking the server for a new user; the service answers a
+// request within 30 s.
+const shareTimeout = 25 * time.Second
+
+// SharedUser is the user the last Share made. Opening Share again hands out the same
+// user until someone has connected with it, so looking at the page twice does not
+// leave unused users on the server.
+type SharedUser struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
+}
+
+// makeShareToken is ShareToken; tests without a server replace it.
+var makeShareToken = ShareToken
+
+// ShareToken returns the token to hand on for a saved server. A server of v0.13 or
+// newer, asked with its own key, makes a new user for the person it goes to (or
+// hands out pending again while nobody has used it), so the owner's key never
+// leaves this device and that person can later be limited or removed alone. A
+// user's token, or a server older than users, is handed on as it is (user nil).
+func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (string, *SharedUser, error) {
+	t, v2, err := pairing.Decode(token)
+	if err != nil || !v2 {
+		return token, nil, nil
+	}
+	if _, err := ParseToken(token); err != nil {
+		return token, nil, nil
+	}
+	var out string
+	var made *SharedUser
+	err = withServer(ctx, token, func(ctx context.Context, hub *ingress.LocalHub) error {
+		list, err := hub.Admin(ctx, users.AdminRequest{Op: "list"})
+		if errors.Is(err, ingress.ErrNoAnswer) {
+			slog.Info("the server keeps no users for this key; sharing the token as it is")
+			out = token
+			return nil
+		}
+		if err != nil {
+			return coded(CodeShareFailed, fmt.Errorf("the server could not list its users: %w", err))
+		}
+		if pending != nil && name == "" {
+			for _, u := range list.Users {
+				if u.Name == pending.Name && u.Key == pending.Key && u.LastSeen.IsZero() {
+					t.AuthKey = u.Key
+					out, made = pairing.Encode(*t), pending
+					return nil
+				}
+			}
+		}
+		if name == "" {
+			name = shareUserName()
+		}
+		r, err := hub.Admin(ctx, users.AdminRequest{Op: "add", Name: name})
+		if err != nil {
+			return coded(CodeShareFailed, fmt.Errorf("the server could not make a new user: %w", err))
+		}
+		if r.User == nil || len(r.User.Key) != 32 {
+			return coded(CodeShareFailed, errors.New("the server answered without a key"))
+		}
+		slog.Info("made a new user to share the server with", "user", r.User.Name)
+		t.AuthKey = r.User.Key
+		out, made = pairing.Encode(*t), &SharedUser{Name: r.User.Name, Key: r.User.Key}
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return out, made, nil
+}
+
+// withServer runs fn over a short-lived connection of one pipe to the server that
+// token opens.
+func withServer(ctx context.Context, token string, fn func(context.Context, *ingress.LocalHub) error) error {
+	node, err := ParseToken(token)
+	if err != nil {
+		return coded(CodeBadToken, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, shareTimeout)
+	defer cancel()
+	if err := resolveTargets(ctx, node.Endpoints); err != nil {
+		return coded(CodeShareUnreachable, err)
+	}
+	node.MinConnections, node.MaxConnections = 1, 1
+	hub := ingress.StartLocalHub(node, 0, 0, nil)
+	defer hub.Close()
+	for hub.Stats().ActiveConns == 0 {
+		select {
+		case <-ctx.Done():
+			return coded(CodeShareUnreachable, errors.New("the server did not answer"))
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return fn(ctx, hub)
+}
+
+// CodeUsersUnsupported: the server keeps no users for this token: it is older than
+// v0.13, or the token is a user's and not the server's own.
+const CodeUsersUnsupported = "users_unsupported"
+
+// UserView is a user of the server as the apps show it: everything but the key.
+type UserView struct {
+	Name       string       `json:"name"`
+	Created    time.Time    `json:"created"`
+	Disabled   bool         `json:"disabled,omitempty"`
+	Expires    time.Time    `json:"expires,omitzero"`
+	QuotaBytes int64        `json:"quota_bytes,omitempty"`
+	MaxDevices int          `json:"max_devices,omitempty"`
+	Used       int64        `json:"used"`
+	LastSeen   time.Time    `json:"last_seen,omitzero"`
+	Online     int          `json:"online"`
+	State      users.Status `json:"state"`
+}
+
+func viewOf(u users.UserInfo) UserView {
+	return UserView{Name: u.Name, Created: u.Created, Disabled: u.Disabled, Expires: u.Expires, QuotaBytes: u.QuotaBytes,
+		MaxDevices: u.MaxDevices, Used: u.Used, LastSeen: u.LastSeen, Online: u.Online, State: u.State}
+}
+
+// ManageUsers does one request about the server's users and returns them without
+// their keys: the list, or the user it changed.
+func ManageUsers(ctx context.Context, token string, req users.AdminRequest) ([]UserView, *UserView, error) {
+	var list []UserView
+	var one *UserView
+	err := withServer(ctx, token, func(ctx context.Context, hub *ingress.LocalHub) error {
+		r, err := hub.Admin(ctx, req)
+		if errors.Is(err, ingress.ErrNoAnswer) {
+			return coded(CodeUsersUnsupported, errors.New("the server keeps no users for this token"))
+		}
+		if err != nil {
+			return err
+		}
+		for _, u := range r.Users {
+			list = append(list, viewOf(u))
+		}
+		if r.User != nil {
+			v := viewOf(*r.User)
+			one = &v
+		}
+		return nil
+	})
+	return list, one, err
+}
+
+// UserToken is the token of the server's user name, to hand on.
+func UserToken(ctx context.Context, token, name string) (string, error) {
+	t, _, err := pairing.Decode(token)
+	if err != nil {
+		return "", coded(CodeBadToken, err)
+	}
+	err = withServer(ctx, token, func(ctx context.Context, hub *ingress.LocalHub) error {
+		r, err := hub.Admin(ctx, users.AdminRequest{Op: "list"})
+		if errors.Is(err, ingress.ErrNoAnswer) {
+			return coded(CodeUsersUnsupported, errors.New("the server keeps no users for this token"))
+		}
+		if err != nil {
+			return err
+		}
+		for _, u := range r.Users {
+			if u.Name == name {
+				t.AuthKey = u.Key
+				return nil
+			}
+		}
+		return users.ErrNoUser
+	})
+	if err != nil {
+		return "", err
+	}
+	return pairing.Encode(*t), nil
+}
+
+// shareUserName names a user made by Share: the day and a few random letters, so the
+// owner can tell them apart in the users list and rename nothing.
+func shareUserName() string {
+	b := make([]byte, 2)
+	_, _ = rand.Read(b)
+	return "share-" + time.Now().UTC().Format("0102") + "-" + hex.EncodeToString(b)
+}

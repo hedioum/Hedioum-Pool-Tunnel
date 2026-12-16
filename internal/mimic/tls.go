@@ -41,7 +41,9 @@ const (
 // after the handshake, a non-tunnel first record goes to the persona decoy, and a
 // silent peer is closed after AuthTimeout (or greeted, see GreetAfter).
 type TLSMimic struct {
-	Token  string
+	Token string // the master key (legacy-hub grace and the default key set)
+	// Keys, if set, lists every key that opens the server, the master first (users).
+	Keys   func() []string
 	Filter *securestream.ReplayFilter
 	// GetCertificate selects the server certificate for each ClientHello (required).
 	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
@@ -65,6 +67,16 @@ type TLSMimic struct {
 	AuthTimeout time.Duration
 	// Compat decides the grace for hubs of v0.11 and older (nil keeps it).
 	Compat *Compat
+}
+
+// keys lists the keys that open the server, the master first.
+func (m *TLSMimic) keys() []string {
+	if m.Keys != nil {
+		if k := m.Keys(); len(k) > 0 {
+			return k
+		}
+	}
+	return []string{m.Token}
 }
 
 func (m *TLSMimic) Accept(conn net.Conn) (net.Conn, net.Conn, error) {
@@ -162,16 +174,16 @@ func (m *TLSMimic) accept(conn net.Conn, onSilent func(net.Conn)) (net.Conn, net
 		return nil, buildReplayConn(tlsConn, rec), securestream.ErrAuth
 	}
 	_ = tlsConn.SetReadDeadline(time.Now().Add(m.authTimeout()))
-	err = serverVerifyTLS(tlsConn, io.MultiReader(bytes.NewReader(first[:n]), rec), m.Token, servedFP, m.Filter)
+	key, err := serverVerifyTLSKeys(tlsConn, io.MultiReader(bytes.NewReader(first[:n]), rec), m.keys(), servedFP, m.Filter)
 	_ = tlsConn.SetReadDeadline(time.Time{})
 	if err != nil {
 		return nil, buildReplayConn(tlsConn, rec), err // ErrAuth -> decoy
 	}
 	rec.Stop()
-	if !marked {
+	if !marked && key == m.Token {
 		m.Compat.SawLegacy()
 	}
-	return rec, nil, nil // yamux runs directly over the TLS conn (single crypto layer)
+	return withKey(rec, key), nil, nil // yamux runs directly over the TLS conn (single crypto layer)
 }
 
 // handshakeFailed answers a peer whose TLS handshake failed and closes it. Go's
@@ -191,7 +203,12 @@ func (m *TLSMimic) handshakeFailed(conn net.Conn, prefix []byte, err error) {
 // mimic's token and its random was not seen before (a replayed hello counts as
 // unmarked).
 func (m *TLSMimic) markedHello(raw []byte) bool {
-	marked, random := helloIsMarked(raw, m.Token)
+	marked, random := false, []byte(nil)
+	for _, k := range m.keys() { // every key, so the time taken does not tell which matched
+		if ok, r := helloIsMarked(raw, k); ok && !marked {
+			marked, random = true, r
+		}
+	}
 	if marked && m.Filter != nil && !m.Filter.Accept(append([]byte(helloMarkReplayPrefix), random...)) {
 		return false
 	}

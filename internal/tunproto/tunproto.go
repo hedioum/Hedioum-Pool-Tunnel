@@ -16,6 +16,7 @@ package tunproto
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,11 +30,58 @@ const (
 	StreamUDP       byte = 0x03
 	StreamSpeedtest byte = 0x05 // [0x05][dir 1B][u16 seconds] then random data
 	StreamVersion   byte = 0x06 // [0x06][u16 protocol] -> [u16 protocol][u8 len][version]
+	// StreamAccount asks about the key the pipe authenticated with (v0.13+):
+	// [0x07] -> [u16 len][JSON account].
+	StreamAccount byte = 0x07
+	// StreamAdmin manages the server's users; only the owner's key may use it
+	// (v0.13+): [0x08][u16 len][JSON request] -> [u16 len][JSON reply].
+	StreamAdmin byte = 0x08
+	// StreamDevice names the device a pipe belongs to, so the server counts a
+	// user's devices by what they are rather than by address (v0.13+). It is the
+	// first stream of a pipe and gets no answer: [0x09][16-byte id]. Older servers
+	// drop it.
+	StreamDevice byte = 0x09
 )
+
+// DeviceIDLen is the length of the id a StreamDevice carries.
+const DeviceIDLen = 16
+
+// maxJSONFrame bounds one JSON frame of the account and admin streams.
+const maxJSONFrame = 64 << 10
+
+// WriteJSON writes v as one length-prefixed JSON frame.
+func WriteJSON(w io.Writer, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxJSONFrame {
+		return errors.New("tunproto: JSON frame too long")
+	}
+	out := binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(b)), uint16(len(b)))
+	_, err = w.Write(append(out, b...))
+	return err
+}
+
+// ReadJSON reads one length-prefixed JSON frame into v.
+func ReadJSON(r io.Reader, v any) error {
+	var n [2]byte
+	if _, err := io.ReadFull(r, n[:]); err != nil {
+		return err
+	}
+	b := make([]byte, binary.BigEndian.Uint16(n[:]))
+	if _, err := io.ReadFull(r, b); err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
 
 // Protocol counts changes to what rides inside the streams. 1 is every server before
 // StreamVersion: such a server closes the stream unanswered. Each side works with the
 // one before and the one after its own.
+//
+// StreamAccount and StreamAdmin came without a new protocol number: a server
+// without them closes the stream unanswered, like any unknown stream type.
 const Protocol = 2
 
 // maxVersionLen bounds the release name in a version reply.

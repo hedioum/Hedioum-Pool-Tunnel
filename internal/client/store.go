@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,6 +24,8 @@ type Server struct {
 	Setup bool   `json:"setup,omitempty"` // this app installed Hedioum on it
 	// What the server last said about itself, to warn before the next connection.
 	Seen *ServerVer `json:"seen,omitempty"`
+	// The user the last Share made on this server (servers that keep users).
+	Shared *SharedUser `json:"shared,omitempty"`
 }
 
 // ip is the server's address, or "" when the token names it by a host name.
@@ -54,6 +57,9 @@ type Store struct {
 	Active   string      `json:"active"`
 	Servers  []Server    `json:"servers"`
 	Settings Settings    `json:"settings"`
+	// Device is this installation's secret (hex): servers of v0.13+ count a user's
+	// devices by the id derived from it, not by address.
+	Device string `json:"device,omitempty"`
 }
 
 // OpenStore loads dir/state.json, or starts empty when it does not exist.
@@ -81,6 +87,21 @@ func openStore(dir string, aead cipher.AEAD) (*Store, error) {
 		s.Settings = DefaultSettings()
 	}
 	return s, nil
+}
+
+// ensureDevice gives the installation its secret the first time.
+func (s *Store) ensureDevice() {
+	if s.Device != "" {
+		return
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return
+	}
+	s.Device = hex.EncodeToString(b)
+	if err := s.Save(); err != nil {
+		slog.Warn("could not save the device id", "err", err)
+	}
 }
 
 // Save writes the state atomically.

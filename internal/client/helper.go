@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
 	"io"
 	"log/slog"
 	"net"
@@ -34,6 +35,12 @@ type Request struct {
 	Token    string    `json:"token,omitempty"`
 	Settings *Settings `json:"settings,omitempty"`
 	Setup    bool      `json:"setup,omitempty"` // "add": this app just installed the server
+	// "share": hand on the server's own token (full access) instead of a new user.
+	Owner bool `json:"owner,omitempty"`
+	// "share": hand on the token of this existing user of the server.
+	User string `json:"user,omitempty"`
+	// "users": what to do with the server's users (v0.13+ servers, own token only).
+	Admin *users.AdminRequest `json:"admin,omitempty"`
 }
 
 // Response is the helper's one-line answer.
@@ -43,6 +50,12 @@ type Response struct {
 	Code   string  `json:"code,omitempty"`
 	Status *Status `json:"status,omitempty"`
 	Text   string  `json:"text,omitempty"`
+	// "share": the user the text belongs to ("" for the server's own token).
+	Shared string `json:"shared,omitempty"`
+	// "users": the server's users, or the one just changed. Keys never leave the
+	// service this way: a user's token goes out through "share" only.
+	Users []UserView `json:"users,omitempty"`
+	User  *UserView  `json:"user,omitempty"`
 }
 
 // Status is everything the app shows. It never contains a token.
@@ -111,6 +124,7 @@ func NewHelper(dir, logs, exe string) (*Helper, error) {
 	if err != nil {
 		return nil, err
 	}
+	st.ensureDevice()
 	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewSystem(dir), lock: NewKillSwitch(dir), event: Event{State: StateDisconnected}}
 	h.spawn = h.runProcess
 	if update.PublicKey != "" {
@@ -199,7 +213,9 @@ func (h *Helper) obeys(uid int) bool {
 }
 
 func (h *Helper) handle(req Request) Response {
-	var text string
+	var text, shared string
+	var views []UserView
+	var one *UserView
 	var err error
 	switch req.Cmd {
 	case "status":
@@ -261,15 +277,48 @@ func (h *Helper) handle(req Request) Response {
 		}
 		h.mu.Unlock()
 	case "share":
-		// The one way a token leaves the service: its owner hands the server on.
+		// The one way a token leaves the service: its owner hands the server on. A
+		// server that keeps users makes a new one for it (ShareToken).
 		h.mu.Lock()
 		err = errors.New("unknown server")
+		var pending *SharedUser
 		for _, s := range h.store.Servers {
 			if s.ID == req.ID {
-				text, err = s.Token, nil
+				text, pending, err = s.Token, s.Shared, nil
 			}
 		}
 		h.mu.Unlock()
+		switch {
+		case err != nil, req.Owner: // the server's own token, as it is
+		case req.User != "":
+			text, err = UserToken(context.Background(), text, req.User)
+			shared = req.User
+		default:
+			var made *SharedUser
+			text, made, err = makeShareToken(context.Background(), text, req.Name, pending)
+			if made != nil {
+				shared = made.Name
+			}
+			if err == nil && made != nil && made != pending {
+				_ = h.change(false, func(st *Store) error {
+					for i := range st.Servers {
+						if st.Servers[i].ID == req.ID {
+							st.Servers[i].Shared = made
+						}
+					}
+					return nil
+				})
+			}
+		}
+	case "users":
+		var token string
+		if token, err = h.serverToken(req.ID); err == nil {
+			if req.Admin == nil {
+				err = errors.New("nothing asked")
+			} else {
+				views, one, err = ManageUsers(context.Background(), token, *req.Admin)
+			}
+		}
 	case jobCheck, jobInstall, jobRollback: // run on; the status follows them
 		err = h.upd.start(req.Cmd)
 	case "diag":
@@ -277,13 +326,31 @@ func (h *Helper) handle(req Request) Response {
 	default:
 		err = errors.New("unknown command")
 	}
-	resp := Response{OK: err == nil, Text: text}
+	resp := Response{OK: err == nil, Text: text, Shared: shared, Users: views, User: one}
+	if err != nil {
+		resp.Text, resp.Shared = "", ""
+	}
 	if err != nil {
 		resp.Error = err.Error()
+		if c := (*CodedError)(nil); errors.As(err, &c) {
+			resp.Code = c.Code
+		}
 	}
 	st := h.status()
 	resp.Status = &st
 	return resp
+}
+
+// serverToken is the token of the saved server id.
+func (h *Helper) serverToken(id string) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, s := range h.store.Servers {
+		if s.ID == id {
+			return s.Token, nil
+		}
+	}
+	return "", errors.New("unknown server")
 }
 
 func (h *Helper) activeID() string {
@@ -361,7 +428,7 @@ func (h *Helper) start() error {
 	if !ok {
 		return errors.New("add a server first")
 	}
-	cfg := EngineConfig{Token: srv.Token, Settings: h.store.Settings, StateDir: h.dir}
+	cfg := EngineConfig{Token: srv.Token, Settings: h.store.Settings, StateDir: h.dir, Device: h.store.Device}
 	if b, err := os.ReadFile(h.iranListPath()); err == nil {
 		cfg.IranList = string(b)
 	}
@@ -447,7 +514,8 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 			state = StateReconnecting
 		}
 		switch ErrorCode(err) {
-		case CodeBadToken, CodeOtherVPN, CodePermission: // retrying cannot help
+		case CodeBadToken, CodeOtherVPN, CodePermission, // retrying cannot help
+			CodeAccountDisabled, CodeAccountExpired, CodeAccountQuota: // until the owner changes the user
 			h.publish(Event{State: StateError, Code: ErrorCode(err), Error: err.Error()})
 			<-ctx.Done()
 			return

@@ -58,6 +58,8 @@ func runSubcommand(name string, args []string) {
 		cmdTestConnection(args)
 	case "check-ip":
 		cmdCheckIP(args)
+	case "users":
+		cmdUsers(args)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -109,6 +111,9 @@ Usage:
   hedioum-tunnel speedtest [--node NAME] [--mimic ssh|tls] [--seconds N] [--dir down|up|both]
   hedioum-tunnel probe     [--node NAME]    Test each endpoint (mimic) and report reachability
   hedioum-tunnel check-ip [--node NAME]    Report the egress IP's reputation (on a hub: through the node's tunnel)
+  hedioum-tunnel users [list|add|show|set|remove|reset-key|reset-usage] ...   (foreign)
+      People with keys of their own, each with an optional traffic quota, end date
+      and device limit; 'hedioum-tunnel users help' explains each command.
 
 Flags for the default mode:
   --reset            Wipe the config and re-run the setup wizard

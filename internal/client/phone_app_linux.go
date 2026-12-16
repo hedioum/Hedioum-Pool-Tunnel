@@ -43,6 +43,7 @@ func NewPhoneApp(dir string, key []byte, phone *Phone) (*PhoneApp, error) {
 		}
 	}
 	st.OwnerUID = os.Getuid()
+	st.ensureDevice()
 	h := &Helper{dir: dir, logs: dir, store: st, conf: phone, lock: phoneLock{phone}, event: Event{State: StateDisconnected}}
 	var live atomic.Pointer[engine]
 	h.tunnel = func() *http.Client {
