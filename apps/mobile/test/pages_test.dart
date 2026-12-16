@@ -10,6 +10,7 @@ import 'package:hedioum/pages/home.dart';
 import 'package:hedioum/pages/server.dart';
 import 'package:hedioum/pages/settings.dart';
 import 'package:hedioum/pages/share.dart';
+import 'package:hedioum/pages/users.dart';
 import 'package:hedioum/power.dart';
 import 'package:hedioum/text.dart';
 import 'package:hedioum/tokens.dart';
@@ -31,6 +32,12 @@ class FakeLink implements Link {
     );
   }
 }
+
+final users = [
+  {'name': 'ali', 'used': 5 << 30, 'quota_bytes': 5 << 30, 'state': 'quota', 'expires': '2027-01-20T00:00:00Z'},
+  {'name': 'a-long-user-name-of-32-letters__', 'used': 123456789, 'max_devices': 3, 'online': 2, 'state': 'ok'},
+  {'name': 'off', 'used': 0, 'disabled': true, 'state': 'disabled'},
+];
 
 Map<String, dynamic> status(String state) => {
   'state': state,
@@ -135,7 +142,10 @@ void main() {
         addTearDown(tester.platformDispatcher.clearAllTestValues);
         final share = FakeLink({
           'share': [
-            {'ok': true, 'share': 'A' * 220, 'passcode': '7KQ2-M9XT-4HBN'},
+            {'ok': true, 'share': 'A' * 220, 'passcode': '7KQ2-M9XT-4HBN', 'shared': 'share-1216-ab12'},
+          ],
+          'users': [
+            {'ok': true, 'users': users},
           ],
         });
         for (final state in ['disconnected', 'connecting', 'connected', 'reconnecting', 'error']) {
@@ -157,6 +167,8 @@ void main() {
             ServerPage(m),
             AppsPage(m),
             SharePage(m, m.status.active!),
+            SharePage(m, m.status.active!, user: 'a-long-user-name-of-32-letters__'),
+            UsersPage(m, m.status.active!),
           ]) {
             await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: page));
             await tester.pump(const Duration(milliseconds: 100));
@@ -172,6 +184,36 @@ void main() {
       });
     }
   }
+
+  testWidgets('users: listed, added with limits, then shown as a token', (tester) async {
+    final link = FakeLink({
+      'users': [
+        {'ok': true, 'users': users},
+      ],
+    });
+    final m = Model(link: link, status: Status(status('connected')), language: 'en');
+    await tester.pumpWidget(HedioumApp(model: m, home: UsersPage(m, m.status.active!)));
+    await tester.pumpAndSettle();
+    expect(find.text('ali'), findsOneWidget);
+    expect(find.text('Traffic used up'), findsOneWidget);
+    expect(link.asked.last, {'cmd': 'users', 'id': 'a', 'admin': {'op': 'list'}});
+    await tester.tap(find.text('Add user'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name (English)'), 'sara');
+    await tester.enterText(find.widgetWithText(TextField, 'Traffic, GB'), '5');
+    await tester.enterText(find.widgetWithText(TextField, 'Devices at once'), '2');
+    await tester.tap(find.text('Add'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100)); // the token page spins: no settling
+    }
+    final add = link.asked.firstWhere((r) => (r['admin'] as Map?)?['op'] == 'add');
+    final limits = (add['admin'] as Map)['limits'] as Map;
+    expect((add['admin'] as Map)['name'], 'sara');
+    expect(limits['quota_bytes'], 5 << 30);
+    expect(limits['max_devices'], 2);
+    expect(limits['expires'], '0001-01-01T00:00:00Z');
+    expect(link.asked.last, {'cmd': 'share', 'id': 'a', 'user': 'sara'});
+  });
 
   testWidgets('a shared server asks for its code and sends it', (tester) async {
     final link = FakeLink({
