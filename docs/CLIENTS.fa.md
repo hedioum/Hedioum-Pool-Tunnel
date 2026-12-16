@@ -63,6 +63,8 @@ More details و بعد Install anyway را بزن. هدیوم را باز کن،
 برنامه نزد اپل ثبت نشده است: به System Settings ← Privacy & Security برو و Open Anyway را
 بزن. روی سپر در نوار منو کلیک کن، **نصب** را بزن و سرورت را اضافه کن.
 
+اگر دکمه‌ی Open Anyway نبود یا مک گفت برنامه آسیب دیده است (damaged)، در Terminal دستور `xattr -dr com.apple.quarantine /Applications/Hedioum.app` را بزن و برنامه را دوباره باز کن. این کار فقط یک بار لازم است؛ آپدیت‌های داخل برنامه به آن نیاز ندارند.
+
 <p><img src="screenshots/macos-menubar-fa.png" width="240" alt="هدیوم در نوار منوی مک"></p>
 
 **ویندوز.** نصب‌کننده را اجرا کن و درخواست دسترسی مدیر را تأیید کن. اگر SmartScreen
@@ -123,6 +125,8 @@ More details و بعد Install anyway را بزن. هدیوم را باز کن،
 
 ## رفع اشکال
 
+- **مک هدیوم را باز نمی‌کند** (پیام damaged، یا دکمه‌ی Open Anyway نیست): در Terminal بزن
+  `xattr -dr com.apple.quarantine /Applications/Hedioum.app` و برنامه را دوباره باز کن.
 - **اینترنت بعد از یک خرابی یا بستن اجباری بسته مانده است:**
   - لینوکس: `sudo hedioum-client repair`
   - مک: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
