@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum Page: String { case main, add, server, settings, share }
+enum Page: String { case main, add, server, settings, share, users }
 
 private struct HeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
@@ -43,6 +43,7 @@ struct Panel: View {
             case .add: AddPage(model: model, t: t, page: $page)
             case .server: ServerPage(model: model, t: t, page: $page)
             case .share: SharePage(model: model, t: t, page: $page)
+            case .users: UsersPage(model: model, t: t, page: $page)
             case .settings: SettingsPage(model: model, t: t, page: $page, language: $language)
             }
         }
@@ -148,9 +149,10 @@ struct Header: View {
     let title: String
     let t: T
     @Binding var page: Page
+    var back = Page.main
     var body: some View {
         HStack {
-            Button { page = .main } label: { Image(systemName: "chevron.backward").frame(width: 28, height: 28).contentShape(Rectangle()) }
+            Button { page = back } label: { Image(systemName: "chevron.backward").frame(width: 28, height: 28).contentShape(Rectangle()) }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(t("Back", "بازگشت"))
             Text(title).h(.heading)
@@ -441,9 +443,12 @@ struct MainPage: View {
             Button { page = .add } label: { Image(systemName: "plus").frame(width: 28, height: 28).contentShape(Rectangle()) }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(t("Add server", "افزودن سرور")).help(t("Add server", "افزودن سرور"))
-            Button { page = .share } label: { Image(systemName: "square.and.arrow.up").frame(width: 28, height: 28).contentShape(Rectangle()) }
+            Button { model.shareUser = nil; page = .share } label: { Image(systemName: "square.and.arrow.up").frame(width: 28, height: 28).contentShape(Rectangle()) }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(t("Share this server", "اشتراک این سرور")).help(t("Share this server", "اشتراک این سرور"))
+            Button { page = .users } label: { Image(systemName: "person.2").frame(width: 28, height: 28).contentShape(Rectangle()) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(t("Users of this server", "کاربران این سرور")).help(t("Users of this server", "کاربران این سرور"))
         }
         .disabled(model.busy)
         .card(padding: Tk.s)
@@ -796,28 +801,37 @@ struct AddPage: View {
     }
 }
 
-/// Hands the active server to another device.
+/// Hands the active server to another device: as a new user, as the server's own token,
+/// or as the token of a user picked in Users.
 struct SharePage: View {
     @ObservedObject var model: Model
     let t: T
     @Binding var page: Page
     @State private var locked = true
+    @State private var own = false
     @State private var text = ""
     @State private var code = ""
     @State private var copied = ""
+    @State private var shared = ""
 
     private var server: Server? { model.status.activeServer }
+    private var user: String? { model.shareUser }
 
     private func load() async {
         text = ""
         code = ""
         copied = ""
+        shared = ""
         guard let id = server?.id else { return }
-        let want = locked
-        let r = await model.ask(["share"] + (want ? [] : ["--plain"]) + [id])
-        guard want == locked else { return }
+        let want = locked, mine = own
+        var req: [String: Any] = ["cmd": "share", "id": id, "plain": !want]
+        if let user { req["user"] = user } else if mine { req["owner"] = true }
+        let r = await model.ask(request: req)
+        guard want == locked, mine == own else { return }
         text = r?.share ?? ""
         code = r?.passcode ?? ""
+        shared = r?.shared ?? ""
+        if let r, !r.ok { model.message = t.problem(r.code, r.error) }
     }
 
     private func copyButton(_ title: String, _ value: String) -> some View {
@@ -832,7 +846,20 @@ struct SharePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tk.m) {
-            Header(title: t("Share \(server?.name ?? "")", "اشتراک \(server?.name ?? "")"), t: t, page: $page)
+            if let user {
+                Header(title: t("Token of \(user)", "توکن \(user)"), t: t, page: $page, back: .users)
+            } else {
+                Header(title: t("Share \(server?.name ?? "")", "اشتراک \(server?.name ?? "")"), t: t, page: $page)
+                Picker("", selection: $own) {
+                    Text(t("A new user", "کاربر جدید")).tag(false)
+                    Text(t("My own token", "توکن خودم")).tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().disabled(model.busy)
+                if own {
+                    Notice(text: t("Full access, like you: whoever adds it connects without limits and can see and change your users. Give it only to someone who manages the server with you.",
+                                   "دسترسی کامل، مثل خودتان: هر کس اضافه‌اش کند بدون محدودیت وصل می‌شود و کاربرهای شما را می‌بیند و تغییر می‌دهد. فقط به کسی بدهید که با شما سرور را مدیریت می‌کند."))
+                }
+            }
             Note(t("On the other device choose “I have a Hedioum server” and paste this text.", "در دستگاه دیگر «سرور هدیوم دارم» را بزنید و این متن را بچسبانید."))
             if !text.isEmpty {
                 if let q = QR.image(text) {
@@ -857,9 +884,217 @@ struct SharePage: View {
                 Notice(text: t("Anyone who sees this text can use your server.", "هر کس این متن را ببیند می‌تواند از سرور شما استفاده کند."))
             }
             if let m = model.message { Notice(text: m, kind: .error) }
-            Note(t("Whoever adds this server keeps access until you change the server's token.", "هر کس این سرور را اضافه کند، تا وقتی توکن سرور را عوض نکنید دسترسی دارد."))
+            if !shared.isEmpty {
+                Note(t("This is the user \(shared). Limit it, turn it off or remove it under Users of this server.",
+                       "این کاربر \(shared) است. در «کاربران این سرور» می‌توانید محدودش کنید، غیرفعالش کنید یا حذفش کنید."))
+            } else if !text.isEmpty {
+                Note(t("Whoever adds this server keeps access until you change the server's token.", "هر کس این سرور را اضافه کند، تا وقتی توکن سرور را عوض نکنید دسترسی دارد."))
+            }
         }
-        .task(id: locked) { await load() }
+        .task(id: "\(locked) \(own)") { await load() }
+    }
+}
+
+/// The users of the active server: who may connect, with how much traffic, until when,
+/// on how many devices. Only the server's own token can see them.
+struct UsersPage: View {
+    @ObservedObject var model: Model
+    let t: T
+    @Binding var page: Page
+    @State private var users: [ServerUser]?
+    @State private var problem: String?
+    @State private var editing: ServerUser?
+    @State private var adding = false
+    @State private var name = ""
+    @State private var quota = ""
+    @State private var days = ""
+    @State private var devices = ""
+    @State private var off = false
+    @State private var error: String?
+    @State private var asking: String?  // the action waiting for a yes
+
+    private var server: Server? { model.status.activeServer }
+
+    private func admin(_ a: [String: Any]) async -> Response? {
+        guard let id = server?.id else { return nil }
+        let r = await model.ask(request: ["cmd": "users", "id": id, "admin": a])
+        if let r, !r.ok { problem = t.problem(r.code, r.error) } else { problem = nil }
+        return r
+    }
+
+    private func load() async {
+        let r = await admin(["op": "list"])
+        if let r, r.ok { users = r.users ?? [] }
+    }
+
+    private func size(_ b: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: b, countStyle: .binary)
+    }
+
+    private func day(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+
+    private func state(_ u: ServerUser) -> (String, Color) {
+        switch u.state ?? "" {
+        case "disabled": return (t("Off", "غیرفعال"), Tk.error)
+        case "expired": return (t("Ended", "تمام شده"), Tk.error)
+        case "quota": return (t("Traffic used up", "حجم تمام شده"), Tk.error)
+        case "devices": return (t("Too many devices", "دستگاه زیاد"), Tk.error)
+        default: return (u.online ?? 0) > 0 ? (t("Online", "آنلاین"), Tk.success) : (t("Active", "فعال"), Tk.text2)
+        }
+    }
+
+    private func details(_ u: ServerUser) -> String {
+        var parts = [size(u.used ?? 0) + ((u.quotaBytes ?? 0) > 0 ? " / " + size(u.quotaBytes ?? 0) : "")]
+        if let e = u.end { parts.append(t("until \(day(e))", "تا \(day(e))")) }
+        if let d = u.maxDevices, d > 0 { parts.append(t("\(u.online ?? 0)/\(d) devices", "\(u.online ?? 0)/\(d) دستگاه")) }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    private func open(_ u: ServerUser?) {
+        error = nil
+        asking = nil
+        name = u?.name ?? ""
+        let q = u?.quotaBytes ?? 0
+        quota = q > 0 ? String(format: q % (1 << 30) == 0 ? "%.0f" : "%.1f", Double(q) / Double(1 << 30)) : ""
+        days = ""
+        devices = (u?.maxDevices ?? 0) > 0 ? "\(u?.maxDevices ?? 0)" : ""
+        off = u?.disabled ?? false
+        editing = u
+        adding = u == nil
+    }
+
+    private func save() async {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        let q = quota.trimmingCharacters(in: .whitespaces), d = days.trimmingCharacters(in: .whitespaces)
+        let v = devices.trimmingCharacters(in: .whitespaces)
+        guard n.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$", options: .regularExpression) != nil else {
+            error = t("Name: English letters and digits, up to 32.", "نام: حروف انگلیسی و عدد، تا ۳۲ نویسه.")
+            return
+        }
+        let gb = Double(q), dd = Int(d), dv = Int(v)
+        if (!q.isEmpty && (gb ?? 0) <= 0) || (!d.isEmpty && (dd ?? 0) <= 0) || (!v.isEmpty && (dv ?? 0) <= 0) {
+            error = t("Limits are positive numbers, or empty for none.", "محدودیت‌ها عدد مثبت هستند، یا خالی برای بدون محدودیت.")
+            return
+        }
+        var limits: [String: Any] = [
+            "quota_bytes": gb.map { Int64($0 * Double(1 << 30)) } ?? 0,
+            "max_devices": dv ?? 0,
+            "disabled": off,
+        ]
+        if adding || !d.isEmpty {
+            limits["expires"] = dd.map { ISO8601DateFormatter().string(from: Date().addingTimeInterval(Double($0) * 86400)) } ?? "0001-01-01T00:00:00Z"
+        }
+        let r = await admin(["op": adding ? "add" : "set", "name": n, "limits": limits])
+        guard let r, r.ok else { return }
+        let made = adding
+        editing = nil
+        adding = false
+        await load()
+        if made { model.shareUser = n; page = .share }
+    }
+
+    private func act(_ op: String, _ u: ServerUser) async {
+        asking = nil
+        let r = await admin(["op": op, "name": u.name])
+        guard let r, r.ok else { return }
+        editing = nil
+        await load()
+        if op == "reset_key" { model.shareUser = u.name; page = .share }
+    }
+
+    private func field(_ label: String, _ text: Binding<String>, _ hint: String) -> some View {
+        VStack(alignment: .leading, spacing: Tk.xs) {
+            Text(label).h(.caption).foregroundStyle(Tk.text2)
+            TextField(hint, text: text).textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func confirm(_ question: String, _ op: String, _ u: ServerUser) -> some View {
+        VStack(alignment: .leading, spacing: Tk.s) {
+            Text(question).h(.label).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(t("Cancel", "انصراف")) { asking = nil }.buttonStyle(OutlinedStyle())
+                Button(t("Yes", "بله")) { Task { await act(op, u) } }.buttonStyle(FilledStyle())
+            }
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
+        let u = editing
+        let end = u?.end.map { day($0) } ?? t("no end", "بدون پایان")
+        VStack(alignment: .leading, spacing: Tk.m) {
+            Text(u?.name ?? t("New user", "کاربر جدید")).h(.heading)
+            if adding { field(t("Name (English)", "نام (انگلیسی)"), $name, "ali") }
+            field(t("Traffic, GB", "حجم، گیگابایت"), $quota, t("empty: no limit", "خالی: بدون محدودیت"))
+            field(u == nil ? t("Days", "روز") : t("Days from today (now: \(end))", "روز از امروز (الان: \(end))"),
+                  $days, t("empty: no end", "خالی: بدون پایان"))
+            field(t("Devices at once", "دستگاه هم‌زمان"), $devices, t("empty: any number", "خالی: هر تعداد"))
+            if !adding { Toggle(t("Turned off", "غیرفعال"), isOn: $off) }
+            if let error { Notice(text: error, kind: .error) }
+            HStack {
+                Button(t("Cancel", "انصراف")) { editing = nil; adding = false }.buttonStyle(OutlinedStyle())
+                Button(adding ? t("Add", "افزودن") : t("Save", "ذخیره")) { Task { await save() } }.buttonStyle(FilledStyle())
+            }
+            .disabled(model.busy)
+            if let u {
+                Button { model.shareUser = u.name; page = .share } label: { Label(t("Show token", "نمایش توکن"), systemImage: "qrcode") }
+                    .buttonStyle(OutlinedStyle())
+                switch asking ?? "" {
+                case "reset_usage": confirm(t("Set \(u.name)'s used traffic back to zero?", "حجم مصرف‌شده‌ی \(u.name) صفر شود؟"), "reset_usage", u)
+                case "reset_key": confirm(t("Give \(u.name) a new token? The old one stops working.", "به \(u.name) توکن جدید داده شود؟ توکن قبلی دیگر کار نمی‌کند."), "reset_key", u)
+                case "remove": confirm(t("Remove \(u.name)? Their token stops working at once.", "\(u.name) حذف شود؟ توکنش همان لحظه از کار می‌افتد."), "remove", u)
+                default:
+                    HStack {
+                        Button(t("Reset traffic", "صفر کردن حجم")) { asking = "reset_usage" }.buttonStyle(.borderless)
+                        Spacer()
+                        Button(t("New token", "توکن جدید")) { asking = "reset_key" }.buttonStyle(.borderless)
+                    }
+                    Button(t("Remove user", "حذف کاربر")) { asking = "remove" }.buttonStyle(.borderless).foregroundStyle(Tk.error)
+                }
+            }
+        }
+        .card()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tk.m) {
+            Header(title: t("Users of \(server?.name ?? "")", "کاربران \(server?.name ?? "")"), t: t, page: $page)
+            Note(t("Each user has a token of their own. Limit it, take it back or remove it here, without changing your own token.",
+                   "هر کس توکن خودش را دارد. اینجا می‌توانید محدودش کنید، غیرفعالش کنید یا حذفش کنید، بدون اینکه توکن خودتان عوض شود."))
+            if let problem {
+                Notice(text: problem, kind: .error)
+            } else if editing != nil || adding {
+                editor
+            } else if let users {
+                if users.isEmpty {
+                    Text(t("No users yet.", "هنوز کاربری نیست.")).foregroundStyle(Tk.text2).frame(maxWidth: .infinity, minHeight: 60)
+                }
+                ForEach(users) { u in
+                    Button { open(u) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(u.name).h(.heading).lineLimit(1).truncationMode(.middle).environment(\.layoutDirection, .leftToRight)
+                            Text(state(u).0).h(.label).foregroundStyle(state(u).1)
+                            Text(details(u)).h(.caption).foregroundStyle(Tk.text2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .card()
+                }
+                Button { open(nil) } label: { Label(t("Add user", "افزودن کاربر"), systemImage: "person.badge.plus") }
+                    .buttonStyle(FilledStyle()).disabled(model.busy)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+            }
+        }
+        .task { await load() }
     }
 }
 

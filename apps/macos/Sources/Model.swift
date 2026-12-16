@@ -145,6 +145,33 @@ struct Response: Codable {
     var status: Status?
     var share: String?
     var passcode: String?
+    var shared: String?  // the user a shared text belongs to
+    var users: [ServerUser]?
+}
+
+/// One user of a server, as the service reports it (never with the key).
+struct ServerUser: Codable, Identifiable, Equatable {
+    var name: String
+    var disabled: Bool?
+    var expires: String?
+    var quotaBytes: Int64?
+    var maxDevices: Int?
+    var used: Int64?
+    var lastSeen: String?
+    var online: Int?
+    var state: String?
+    var id: String { name }
+
+    var end: Date? { ServerUser.date(expires) }
+
+    static func date(_ s: String?) -> Date? {
+        guard let s else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let d = f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
+        guard let d, Calendar(identifier: .gregorian).component(.year, from: d) > 1 else { return nil }
+        return d
+    }
 }
 
 enum QR {
@@ -294,6 +321,7 @@ final class Model: ObservableObject {
     @Published var status = Status()
     @Published var busy = false
     @Published var message: String?
+    @Published var shareUser: String?  // Share shows this user's token instead of making one
     @Published var down: Double = 0  // bytes per second
     @Published var up: Double = 0
     @Published var loginItem = FileManager.default.fileExists(atPath: Model.loginPlist)
@@ -398,6 +426,12 @@ final class Model: ObservableObject {
 
     @discardableResult
     func send(_ args: [String], input: String? = nil) async -> Bool { await ask(args, input: input)?.ok ?? false }
+
+    /// A request in the service's own words, for what has no command line of its own.
+    func ask(request: [String: Any]) async -> Response? {
+        guard let d = try? JSONSerialization.data(withJSONObject: request), let s = String(data: d, encoding: .utf8) else { return nil }
+        return await ask(["ask"], input: s)
+    }
 
     func ask(_ args: [String], input: String? = nil) async -> Response? {
         if let d = demo { return d }

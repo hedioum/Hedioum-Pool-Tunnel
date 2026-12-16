@@ -206,6 +206,9 @@ struct T {
         case "share_unreachable":
             return self("Sharing makes a separate user on the server, and the server does not answer from here. Try again when it is reachable.",
                         "اشتراک یک کاربر جدا روی سرور می‌سازد و سرور از اینجا جواب نمی‌دهد. وقتی سرور در دسترس بود دوباره امتحان کنید.")
+        case "users_unsupported":
+            return self("This server has no users for this token: it needs v0.13 or newer, and only the server's own token can manage users.",
+                        "این سرور برای این توکن کاربری ندارد: باید نسخه‌ی ۰.۱۳ یا جدیدتر باشد و فقط توکن خود سرور می‌تواند کاربرها را مدیریت کند.")
         case "share_failed":
             return self("The server could not make a user to share with. Check its log, or update it.",
                         "سرور نتوانست برای اشتراک کاربر بسازد. لاگ سرور را ببینید یا به‌روزش کنید.")

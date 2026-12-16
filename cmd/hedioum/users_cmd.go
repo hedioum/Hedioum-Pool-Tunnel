@@ -34,10 +34,10 @@ const usersHelp = `Users: people who connect with a key of their own (foreign on
 A user's token works in every Hedioum app, like the server's own token, but never
 changes how the server looks, and can be limited or removed alone. --quota counts
 both directions together (K, M, G, T; 1G = 1024 MiB). --expires names the last day
-the user works (UTC). --devices limits how many devices use the user at once; a
-device is an address, counted by its /24 (IPv4) or /64 (IPv6), and one that went
-quiet stops counting after a minute. Through a relay that forwards connections
-(L4), every device shows the relay's address: do not combine the two. The running server picks the changes up within
+the user works (UTC). --devices limits how many devices use the user at once. Apps
+of v0.13+ name their device, so devices behind one address (a relay, a home router)
+count apart; older apps are counted by address (/24 or /64). A device that went
+quiet stops counting after a minute. The running server picks the changes up within
 seconds, without a restart.
 `
 

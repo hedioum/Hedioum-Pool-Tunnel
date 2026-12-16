@@ -66,9 +66,9 @@ every Hedioum app, never changes how the server looks, and can be limited or rem
 
 - **Limits:** `--quota` counts both directions together (`500M`, `50G`, `none`); `--days` or
   `--expires LAST-DAY` sets the end; `--devices` limits how many devices use the user at once.
-  A device is an address, counted by its /24 (IPv4) or /64 (IPv6); one that goes quiet stops
-  counting after a minute. Through a relay that only forwards connections, every device has
-  the relay's address, so do not combine the two.
+  Apps of v0.13 or newer name their device, so two phones behind one address (a relay, a home
+  router) are two devices and one phone on Wi-Fi and mobile data is one. Older apps are counted
+  by address (its /24 or /64). A device that goes quiet stops counting after a minute.
 - A user over a limit still connects, and apps of v0.13 or newer say why ("traffic used up",
   "expired", "too many devices"); older apps show "the server does not answer". A removed
   user is a stranger to the server.
@@ -76,7 +76,11 @@ every Hedioum app, never changes how the server looks, and can be limited or rem
   traffic live in `/etc/hedioum/users/` (inside the Docker volume too).
 - **Share this server** in the apps makes a new user on a v0.13+ server, so the server's own
   token never leaves the owner's device. The new user is named `share-MMDD-xxxx`; limit it
-  with `users set`. Share needs the server reachable from the owner's device.
+  with `users set`. Share needs the server reachable from the owner's device. Share can also
+  hand on **your own token** (full access: no limits, and it can manage users) for someone
+  who runs the server with you.
+- **Users of this server** in the apps (v0.13+) lists, adds, limits, turns off and removes
+  users, and shows a user's token as text and QR code, without a terminal.
 - Hubs (server-to-server) keep using the server's own token.
 - **Shared before v0.13?** Anyone who got this server through Share in an older app holds the
   server's own token: they can connect without limits and manage users. If that is not
