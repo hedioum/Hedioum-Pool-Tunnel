@@ -317,10 +317,12 @@ func Uninstall() {
 
 	color.Yellow("[*] Removing Systemd service file...")
 	os.Remove(unitPath)
+	os.Remove(unitPath + ".bak") // left by a unit self-heal
 	exec.Command("systemctl", "daemon-reload").Run()
 
 	color.Yellow("[*] Removing binaries and configuration files...")
 	os.RemoveAll("/etc/hedioum")
+	os.RemoveAll("/var/lib/hedioum") // the replay journal and the legacy-hub record
 	os.Remove(binaryPath)
 	os.Remove(backupPath)
 
