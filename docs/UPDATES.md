@@ -55,10 +55,14 @@ clients.
 2. **The public key in the repository.** Commit `minisign.pub` as
    `packaging/minisign.pub`. The build scripts read its second line and embed it with
    `-ldflags "-X github.com/hedioum/Hedioum-Pool-Tunnel/internal/update.PublicKey=…"`:
-   - `apps/mobile/build-go.sh`, which `apps/mobile/build-apk.sh` and `android.yml` call
-   - `scripts/build-linux.sh`, which `linux.yml` calls
-   - `apps/macos/build.sh`, which `client.yml` calls
-   - the Windows build in `windows.yml`
+   - `apps/mobile/build-go.sh`, which `apps/mobile/build-apk.sh` calls
+   - `scripts/build-linux.sh`
+   - `apps/macos/build.sh`
+   - the Windows build step
+
+   The release is built by `release.yml` with these same scripts; the per-platform
+   workflows (`android.yml`, `linux.yml`, `client.yml`, `windows.yml`) use them only to
+   test pull requests.
 
    `HEDIOUM_UPDATE_KEY=RW…` in the environment overrides the file.
 
@@ -66,8 +70,9 @@ clients.
    - `MINISIGN_SECRET_KEY`: the whole content of `minisign.key`, both lines
    - `MINISIGN_PASSWORD`: its password; leave it out for a key made with `-W`
 
-   Optionally, put them in an environment with a required reviewer and add
-   `environment: <name>` to the job in `.github/workflows/sign-release.yml`.
+   `release.yml` uses them in its `publish` job, and `sign-release.yml` when you sign a
+   release again by hand. Optionally, put them in an environment with a required reviewer
+   and add `environment: <name>` to those jobs.
 
 4. **The offline backup.** Keep `minisign.key` and its password in two offline places,
    for example an encrypted USB stick in one place and the password on paper in another.
@@ -86,7 +91,8 @@ clients.
    keytool -genkeypair -v -keystore hedioum-release.jks -keyalg EC -groupname secp256r1 -validity 10000 -alias hedioum
    ```
 
-   Then add four GitHub secrets, which `.github/workflows/android.yml` uses:
+   Then add four GitHub secrets, which the `android` job of `release.yml` uses (and
+   `android.yml`, for signed test builds):
    - `ANDROID_KEYSTORE_BASE64`: the keystore file in base64, `base64 -w0 hedioum-release.jks`
    - `ANDROID_KEYSTORE_PASSWORD`: the keystore's password
    - `ANDROID_KEY_ALIAS`: the key's alias (`hedioum` above)
@@ -120,14 +126,16 @@ clients.
 
 ## Each release
 
-1. Use one version everywhere:
-   - `internal/client/helper.go` `Version`, which the macOS build and the default use
-   - `apps/mobile/pubspec.yaml` `version: X.Y.Z+N`; **N must go up every release**, because
-     Android refuses a lower version code
-   - `VERSION` for `scripts/build-linux.sh`
-   - the server's `AppVersion`
-2. Build the files. The names must stay as the build scripts make them, because
-   `scripts/sign-release.sh` maps them to platform keys:
+The full steps are in [RELEASING.md](RELEASING.md). In short:
+
+1. Run `scripts/set-version.sh X.Y.Z` and commit. It writes one version everywhere:
+   `VERSION`, the client's `Version`, the pubspec `version: X.Y.Z+N` (N goes up every
+   release, because Android refuses a lower version code) and the server's `AppVersion`.
+   `scripts/set-version.sh --check` shows any place that disagrees.
+2. Push the tag `vX.Y.Z`. `release.yml` builds every file, writes `SHA256SUMS`, writes
+   and signs the manifest, uploads all of it to a draft and publishes the draft last. The
+   names must stay as the build scripts make them, because `scripts/sign-release.sh` maps
+   them to platform keys:
 
    | file | platform key |
    |---|---|
@@ -138,14 +146,12 @@ clients.
    | `Hedioum-X.Y.Z.dmg` | `macos-universal` |
    | `hedioum-client-X.Y.Z-windows-x64-setup.exe` | `windows-x64` |
 
-3. Create the release `vX.Y.Z` as a **draft** and upload every file.
-4. Run the **Sign release** workflow (Actions → Sign release → Run workflow) with the tag.
-   Tick "critical" for a security fix. It adds the manifest and its signature to the
-   draft.
-5. Publish the release, and keep "Set as the latest release" on. `releases/latest` skips
-   pre-releases and drafts, so the apps see only the latest full release.
+3. For a security fix, run **Sign release** (Actions → Sign release → Run workflow) with
+   the tag and tick "critical". It replaces the manifest and its signature. The same
+   workflow signs a release again if ever needed.
 
-Locally the same is `scripts/sign-release.sh DIR X.Y.Z minisign.key packaging/minisign.pub`.
+`releases/latest` skips pre-releases and drafts, so the apps see only the latest full
+release. Locally the signing step is `scripts/sign-release.sh DIR X.Y.Z minisign.key packaging/minisign.pub`.
 To check a release by hand:
 
 ```
@@ -158,5 +164,7 @@ Notes:
   before this system have none, so the first update offers no way back.
 - While the latest release has no manifest (all releases until the first signed one),
   the apps report "current" and log it.
-- The server program that the apps install or update over SSH is pinned separately, by
-  `serverVersion` and `serverAssets` in `internal/client/provision.go`.
+- An app installs or updates a server with the server program of its own release,
+  checked with that release's signed manifest. The pin in `internal/client/provision.go`
+  (`serverVersion`, `serverAssets`) is only a fallback for a build without the release key
+  or a version that was never released; it needs no change at a release.
