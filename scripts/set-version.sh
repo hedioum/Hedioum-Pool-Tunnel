@@ -13,6 +13,13 @@
 #                                 versionCode, one higher at each new version
 #   - cmd/hedioum/main.go         the server's AppVersion ("v" + version), which the
 #                                 server's self-update compares with the latest release
+#   - README.md, README.fa.md,    the download buttons and per-file download counts: every
+#     README.ru.md, README.zh.md  line with a /releases/download/vX.Y.Z/ link names the
+#                                 release and its files. Only a release (no -pre part)
+#                                 moves them: during a pre-release they keep pointing at
+#                                 the last release, so the buttons always work. Push the
+#                                 tag soon after the commit: until the release is
+#                                 published, the new links do not exist yet.
 #
 # The server's version only ever goes up: servers on v0.11.1 never "update" to a lower
 # number. A version below the server's current one is written for the clients only, with
@@ -33,6 +40,12 @@ helper_version() { sed -n 's/^var Version = "\(.*\)"$/\1/p' "$HELPER"; }
 pubspec_version() { sed -n 's/^version: \([^+]*\)+[0-9]*$/\1/p' "$PUBSPEC"; }
 pubspec_build() { sed -n 's/^version: [^+]*+\([0-9]*\)$/\1/p' "$PUBSPEC"; }
 server_version() { sed -n 's/^const AppVersion = "v\(.*\)"$/\1/p' "$SERVER"; }
+READMES="README.md README.fa.md README.ru.md README.zh.md"
+DOWNLOADS='/releases/download/v|/Hedioum-Pool-Tunnel/v[0-9]'
+# readme_versions: every X.Y.Z on the READMEs' download lines (the tag and the file
+# names), one per line; one line when they all agree.
+# shellcheck disable=SC2086 # READMES is a list of names without spaces
+readme_versions() { grep -hE "$DOWNLOADS" $READMES | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -u; }
 
 # newer A B: whether A is a higher version than B (semver precedence, numeric parts
 # compared as numbers; a pre-release is below its release).
@@ -75,6 +88,18 @@ check() {
 	[ "$(pubspec_version)" = "$v" ] || { echo "$PUBSPEC: $(pubspec_version), VERSION: $v" >&2; bad=1; }
 	local b; b=$(pubspec_build)
 	[[ $b =~ ^[0-9]+$ ]] && ((b >= 1 && b < 1000)) || { echo "$PUBSPEC: build number $b must be 1..999" >&2; bad=1; }
+	local r; r=$(readme_versions)
+	if [ -z "$r" ] || [ "$(printf '%s\n' "$r" | wc -l)" -ne 1 ]; then
+		echo "READMEs: the download links name more than one version (or none): $(echo $r)" >&2
+		bad=1
+	elif [ "$r" != "$v" ]; then
+		if [ "${v%%-*}" != "$v" ]; then
+			echo "note: the READMEs' downloads stay at $r until a release (no -pre part)" >&2
+		else
+			echo "READMEs: downloads for $r, VERSION: $v" >&2
+			bad=1
+		fi
+	fi
 	local s; s=$(server_version)
 	if [ "$s" != "$v" ]; then
 		if newer "$v" "$s"; then
@@ -119,6 +144,16 @@ if [ "$s" = "$V" ] || newer "$V" "$s"; then
 	rewrite "$SERVER" "s/^const AppVersion = \"v.*\"$/const AppVersion = \"v$V\"/"
 else
 	echo "warning: $V is below the server's v$s; the server keeps v$s (servers would never update to $V)" >&2
+fi
+r=$(readme_versions)
+if [ "${V%%-*}" = "$V" ] && [ "$r" != "$V" ]; then
+	[ -n "$r" ] && [ "$(printf '%s\n' "$r" | wc -l)" -eq 1 ] || {
+		echo "READMEs: the download links name more than one version (or none): $(echo $r)" >&2
+		exit 1
+	}
+	for f in $READMES; do
+		rewrite "$f" "/\/releases\/download\/v/s/${r//./\\.}/$V/g;/\/Hedioum-Pool-Tunnel\/v[0-9]/s/${r//./\\.}/$V/g"
+	done
 fi
 printf '%s\n' "$V" >VERSION # last: a failure above leaves the old version as the source
 check
