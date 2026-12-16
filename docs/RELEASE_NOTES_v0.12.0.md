@@ -4,17 +4,26 @@ One release, one version number, for the server and every client app. The apps f
 macOS, Android, Linux and Windows are new; the server gets a full security audit and a
 reworked connection pool.
 
-<!-- screenshot: the four apps side by side, connected -->
+<p>
+  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/android-connected-en.png" width="200" alt="Android, connected">
+  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/macos-menubar-en.png" width="200" alt="macOS menu bar">
+  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/linux-connected-en.png" width="200" alt="Linux, connected">
+  <img src="https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/v0.12.0/docs/screenshots/windows-details-en.png" width="200" alt="Windows, connection details">
+</p>
 
 ## Highlights
 
 ### New client apps
 
 You no longer need a separate SOCKS or VPN app. Every app does the same things:
-- connect to a Hedioum server from a token or a QR code;
+- connect straight to your foreign server; no Iran hub is needed. Paste the foreign's
+  pairing token (`sudo hedioum-tunnel pairing-token`, or the dashboard's Advanced
+  Settings → "Pairing token for the hub"), or scan the QR code that another Hedioum app
+  shows under "Share this server";
 - set up a new server over SSH for you, or update an old one;
 - block the internet while the tunnel is down (kill switch);
-- update itself from signed releases.
+- check for updates daily and update in one click from signed releases. Automatic
+  install is optional and off by default; Android hands the file to the system installer.
 
 | App | Runs on | File |
 |---|---|---|
@@ -132,6 +141,9 @@ You no longer need a separate SOCKS or VPN app. Every app does the same things:
   - Once every hub is updated you can set `edit-foreign --legacy-hubs off`. SSH and mail
     probes are then answered at once.
   - See [docs/MIMICS.md](https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/MIMICS.md).
+- **Connecting an app to an older foreign.** A v0.11.1 foreign has no `pairing-token`
+  command. Update it first with `sudo hedioum-tunnel update`, or give the app its
+  32-character Auth Token together with the server's address.
 - **Default pool.** New hubs start with a minimum pool of 6 pipes. A hub whose
   configuration already names its own value keeps it.
 - **Android test builds: uninstall once.** The release APKs are signed with the new
@@ -174,8 +186,8 @@ RWQ9xQzRP028etQEpQc3qVFyVs9TtGWJKOTGtd6aChCXNi7zeXGhqOr2
    grep '"Hedioum-0.12.0.dmg"' hedioum-manifest.json   # its line shows the sha256
    ```
 
-   On Windows: `Get-FileHash .\hedioum-client-0.12.0-windows-x64-setup.exe`. The two
-   SHA-256 values must be the same.
+   On Windows: `Get-FileHash .\hedioum-client-0.12.0-windows-x64-setup.exe`. It prints
+   the SHA-256 in capitals; the two values must be the same, ignoring case.
 
    `sha256sum -c SHA256SUMS --ignore-missing` is a quick check against download errors.
    Only the manifest is signed.
