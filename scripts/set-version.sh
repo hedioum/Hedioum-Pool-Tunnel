@@ -45,7 +45,7 @@ DOWNLOADS='/releases/download/v|/Hedioum-Pool-Tunnel/v[0-9]'
 # readme_versions: every X.Y.Z on the READMEs' download lines (the tag and the file
 # names), one per line; one line when they all agree.
 # shellcheck disable=SC2086 # READMES is a list of names without spaces
-readme_versions() { grep -hE "$DOWNLOADS" $READMES | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -u; }
+readme_versions() { grep -hE "$DOWNLOADS" $READMES | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -u || true; }
 
 # newer A B: whether A is a higher version than B (semver precedence, numeric parts
 # compared as numbers; a pre-release is below its release).
@@ -88,7 +88,11 @@ check() {
 	[ "$(pubspec_version)" = "$v" ] || { echo "$PUBSPEC: $(pubspec_version), VERSION: $v" >&2; bad=1; }
 	local b; b=$(pubspec_build)
 	[[ $b =~ ^[0-9]+$ ]] && ((b >= 1 && b < 1000)) || { echo "$PUBSPEC: build number $b must be 1..999" >&2; bad=1; }
-	local r; r=$(readme_versions)
+	local f r
+	for f in $READMES; do
+		grep -qE "$DOWNLOADS" "$f" || { echo "$f: no download links" >&2; bad=1; }
+	done
+	r=$(readme_versions)
 	if [ -z "$r" ] || [ "$(printf '%s\n' "$r" | wc -l)" -ne 1 ]; then
 		echo "READMEs: the download links name more than one version (or none): $(echo $r)" >&2
 		bad=1

@@ -128,7 +128,7 @@
       <a class="card" href="#download"><div class="ic">📱</div><b>Apps</b><small>Android · Windows · macOS · Linux. Connect a phone or computer to your server.</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md"><div class="ic">🖥</div><b>Server</b><small>One-line install, CLI and dashboard. Set up the foreign server, and a hub if you want one.</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/MIKROTIK.md"><div class="ic">📡</div><b>MikroTik</b><small>A RouterOS container that sends a whole LAN through the tunnel.</small></a>
-      <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md#docker"><div class="ic">🐳</div><b>Docker</b><small>Run the server or hub in a container: <code>ghcr.io/hedioum/pool-tunnel</code>.</small></a>
+      <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md#docker"><div class="ic">🐳</div><b>Docker</b><small>Run the hub in a container: <code>ghcr.io/hedioum/pool-tunnel</code>.</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md#build"><div class="ic">🔧</div><b>Build from source</b><small>Compile the binary yourself.</small></a>
     </div>
   </div>
@@ -180,7 +180,7 @@
     <h2>Quick start</h2>
     <ol class="steps">
       <li><b>Install the server</b> on a VPS outside the censored network, as root:
-        <div class="code"><code id="cmd2">bash &lt;(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)</code><button class="copy" data-copy="cmd2">Copy</button></div></li>
+        <div class="code"><code id="cmd2">bash &lt;(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)</code><button class="copy" data-copy="cmd2">Copy</button></div>Then choose <b>Foreign Egress Node (Target)</b> in the setup that follows.</li>
       <li><b>Get the pairing token</b> on that server:
         <div class="code"><code id="cmd3">sudo hedioum-tunnel pairing-token</code><button class="copy" data-copy="cmd3">Copy</button></div></li>
       <li><b>Add it in the app:</b> paste the token (or scan the QR code from another Hedioum app) and press the big button. No server yet? Choose “No server yet? Set one up” in the app: it installs and sets up the server for you over SSH.</li>
