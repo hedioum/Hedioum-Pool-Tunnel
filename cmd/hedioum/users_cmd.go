@@ -65,11 +65,11 @@ func cmdUsers(args []string) {
 	case "list", "ls":
 		listUsers(book)
 	case "add":
-		name, fs, lim, pub, _ := userFlags("add", args)
+		name, fs, lim, pub, noQR := userFlags("add", args)
 		u, err := book.Add(name, lim.limits(fs))
 		saveBook(book, err)
 		color.Green("[✓] User %s added.", u.Name)
-		printUserToken(cfg, u, *pub, true)
+		printUserToken(cfg, u, *pub, !*noQR)
 	case "show":
 		name, _, _, pub, noQR := userFlags("show", args)
 		i := config.UserIndex(book.Users, name)
@@ -87,11 +87,11 @@ func cmdUsers(args []string) {
 		saveBook(book, book.Remove(name))
 		color.Green("[✓] User %s removed; their token no longer works.", name)
 	case "reset-key":
-		name, _, _, pub, _ := userFlags("reset-key", args)
+		name, _, _, pub, noQR := userFlags("reset-key", args)
 		u, err := book.ResetKey(name)
 		saveBook(book, err)
 		color.Green("[✓] User %s has a new key; the old token no longer works.", u.Name)
-		printUserToken(cfg, u, *pub, true)
+		printUserToken(cfg, u, *pub, !*noQR)
 	case "reset-usage":
 		name, _, _, _, _ := userFlags("reset-usage", args)
 		_, err := book.ResetUsage(name)
