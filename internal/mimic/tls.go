@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -256,6 +257,7 @@ type TLSClient struct {
 	ServerName string    // SNI
 	Pin        *[32]byte // if set, warn on mismatch
 	SavePin    func([32]byte)
+	Seen       func([]*x509.Certificate) // if set, gets the chain the server presented
 	// Profile picks the ClientHello: the client a real user of that port
 	// would run. Empty is a browser (web ports and panels).
 	Profile HelloProfile
@@ -327,6 +329,9 @@ func (c *TLSClient) Dial(conn net.Conn) (net.Conn, error) {
 		return nil, fmt.Errorf("tls: server presented no certificate")
 	}
 	certFP := sha256.Sum256(state.PeerCertificates[0].Raw)
+	if c.Seen != nil {
+		c.Seen(state.PeerCertificates)
+	}
 
 	if c.Pin != nil && *c.Pin != certFP {
 		slog.Warn("TLS cert fingerprint changed (possible MITM); token auth still applies", "server", c.ServerName)

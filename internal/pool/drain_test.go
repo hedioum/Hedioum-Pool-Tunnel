@@ -88,12 +88,7 @@ func TestReplenishNotBlockedByDrainers(t *testing.T) {
 
 	np.evaluateHealthAndScale() // should replenish active pipes despite the 3 drainers
 
-	active := 0
-	for _, s := range np.sessions {
-		if s.IsActive() {
-			active++
-		}
-	}
+	active := settled(t, np)
 	if active < np.minConnections {
 		t.Fatalf("pool starved: only %d active pipes after replenish (want >= %d); draining pipes blocked scale-up", active, np.minConnections)
 	}
@@ -130,16 +125,27 @@ func TestReplenishEvictsDrainersAtCap(t *testing.T) {
 
 	np.evaluateHealthAndScale()
 
-	active, total := 0, len(np.sessions)
-	for _, s := range np.sessions {
-		if s.IsActive() {
-			active++
-		}
-	}
+	active := settled(t, np)
+	np.mu.RLock()
+	total := len(np.sessions)
+	np.mu.RUnlock()
 	if active < np.minConnections {
 		t.Fatalf("eviction failed: only %d active pipes (want >= %d)", active, np.minConnections)
 	}
 	if total > cap {
 		t.Fatalf("total sessions %d exceeded the cap %d", total, cap)
 	}
+}
+
+// settled waits for the pool's dials to end and counts its active pipes.
+func settled(t *testing.T, np *NodePool) int {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); np.dialing.Load() > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the dials did not end")
+		}
+	}
+	np.mu.RLock()
+	defer np.mu.RUnlock()
+	return np.activeCountLocked()
 }

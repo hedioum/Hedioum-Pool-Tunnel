@@ -1,0 +1,183 @@
+package client
+
+import (
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+)
+
+// Server is one saved foreign server.
+type Server struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Token string `json:"token"`
+	Setup bool   `json:"setup,omitempty"` // this app installed Hedioum on it
+	// What the server last said about itself, to warn before the next connection.
+	Seen *ServerVer `json:"seen,omitempty"`
+}
+
+// ip is the server's address, or "" when the token names it by a host name.
+func (s Server) ip() string {
+	node, err := ParseToken(s.Token)
+	if err != nil || net.ParseIP(node.TargetIP) == nil {
+		return ""
+	}
+	return node.TargetIP
+}
+
+// serverDomain is the name the server presents itself with, or "".
+func serverDomain(n config.ForeignNode) string {
+	for _, ep := range n.Endpoints {
+		if ep.ServerName != "" && net.ParseIP(ep.ServerName) == nil {
+			return ep.ServerName
+		}
+	}
+	return ""
+}
+
+// Store is the helper's persistent state. It holds pairing secrets, so the file is
+// readable by root only; a token leaves the helper only when its owner shares the server.
+type Store struct {
+	path     string
+	aead     cipher.AEAD // seals the file; nil keeps it plain
+	OwnerUID int         `json:"owner_uid"`
+	OwnerSID string      `json:"owner_sid,omitempty"` // on Windows
+	Active   string      `json:"active"`
+	Servers  []Server    `json:"servers"`
+	Settings Settings    `json:"settings"`
+}
+
+// OpenStore loads dir/state.json, or starts empty when it does not exist.
+func OpenStore(dir string) (*Store, error) { return openStore(dir, nil) }
+
+func openStore(dir string, aead cipher.AEAD) (*Store, error) {
+	s := &Store{path: filepath.Join(dir, "state.json"), aead: aead, Settings: DefaultSettings(), Servers: []Server{}}
+	b, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if aead != nil {
+		n := min(aead.NonceSize(), len(b))
+		if b, err = aead.Open(nil, b[:n:n], b[n:], nil); err != nil {
+			return nil, fmt.Errorf("damaged state file %s: %w", s.path, err)
+		}
+	}
+	if err := json.Unmarshal(b, s); err != nil {
+		return nil, fmt.Errorf("damaged state file %s: %w", s.path, err)
+	}
+	if s.Settings.Validate() != nil {
+		s.Settings = DefaultSettings()
+	}
+	return s, nil
+}
+
+// Save writes the state atomically.
+func (s *Store) Save() error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	if s.aead != nil {
+		nonce := make([]byte, s.aead.NonceSize(), s.aead.NonceSize()+len(b)+s.aead.Overhead())
+		if _, err := rand.Read(nonce); err != nil {
+			return err
+		}
+		b = s.aead.Seal(nonce, nonce, b, nil)
+	}
+	return writeFileAtomic(s.path, b, 0o600)
+}
+
+// Add validates and stores a token, making it the active server. Adding a token for a
+// server already in the list replaces that entry.
+func (s *Store) Add(name, token string) (Server, error) {
+	token = strings.Join(strings.Fields(token), "")
+	node, err := ParseToken(token)
+	if err != nil {
+		return Server{}, err
+	}
+	name = strings.TrimSpace(name)
+	if r := []rune(name); len(r) > 40 {
+		name = string(r[:40])
+	}
+	if name == "" {
+		name = node.TargetIP
+	}
+	var id [4]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return Server{}, err
+	}
+	srv := Server{ID: hex.EncodeToString(id[:]), Name: name, Token: token}
+	replaced := false
+	for i, old := range s.Servers {
+		if o, err := ParseToken(old.Token); err == nil && o.TargetIP == node.TargetIP {
+			srv.ID, srv.Setup = old.ID, old.Setup
+			s.Servers[i] = srv
+			replaced = true
+		}
+	}
+	if !replaced {
+		s.Servers = append(s.Servers, srv)
+	}
+	s.Active = srv.ID
+	return srv, nil
+}
+
+// MarkSetup records that this app installed Hedioum on server id.
+func (s *Store) MarkSetup(id string) {
+	for i := range s.Servers {
+		if s.Servers[i].ID == id {
+			s.Servers[i].Setup = true
+		}
+	}
+}
+
+// Remove deletes a server; another one, if any, becomes active.
+func (s *Store) Remove(id string) bool {
+	for i, srv := range s.Servers {
+		if srv.ID != id {
+			continue
+		}
+		s.Servers = append(s.Servers[:i], s.Servers[i+1:]...)
+		if s.Active == id {
+			s.Active = ""
+			if len(s.Servers) > 0 {
+				s.Active = s.Servers[0].ID
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// Use selects the active server.
+func (s *Store) Use(id string) bool {
+	for _, srv := range s.Servers {
+		if srv.ID == id {
+			s.Active = id
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) active() (Server, config.ForeignNode, bool) {
+	for _, srv := range s.Servers {
+		if srv.ID == s.Active {
+			node, err := ParseToken(srv.Token)
+			return srv, node, err == nil
+		}
+	}
+	return Server{}, config.ForeignNode{}, false
+}

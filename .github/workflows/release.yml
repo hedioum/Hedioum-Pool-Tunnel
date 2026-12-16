@@ -1,0 +1,266 @@
+name: Release
+
+# One tag, one release: the server binaries and every client, SHA256SUMS, and the signed
+# update manifest. Push a tag vX.Y.Z[-pre] that equals VERSION (scripts/set-version.sh).
+# The release is built as a draft and published only when everything is in it, so
+# releases/latest never points at a half-filled release. A tag with "-pre" becomes a
+# pre-release, which releases/latest (install.sh, the servers' self-update, the apps'
+# updates) skips. See docs/RELEASING.md.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER: '3.47.6'
+  WINTUN_URL: https://www.wintun.net/builds/wintun-0.14.1.zip
+  WINTUN_SHA256: 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        name: The tag is VERSION, and every place agrees
+        env: {TAG: '${{ github.ref_name }}'}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::bad tag: $TAG"; exit 1; }
+          v=$(tr -d '[:space:]' <VERSION)
+          [ "v$v" = "$TAG" ] || { echo "::error::the tag $TAG is not VERSION ($v)"; exit 1; }
+          scripts/set-version.sh --check
+          # The server reports and compares this version; a release must carry its own.
+          grep -q "^const AppVersion = \"$TAG\"$" cmd/hedioum/main.go || { echo "::error::cmd/hedioum/main.go AppVersion is not $TAG (the version must be above the last server release)"; exit 1; }
+          test -s packaging/minisign.pub
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+
+  server:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: go test -race -count=1 ./...
+      - name: Build
+        run: |
+          flags="-s -w -X main.Commit=$(git rev-parse --short HEAD) -X main.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p out
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$flags" -o out/hedioum-tunnel ./cmd/hedioum
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$flags" -o out/hedioum-tunnel-arm64 ./cmd/hedioum
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="$flags" -o out/hedioum-tunnel-armv7 ./cmd/hedioum
+          out/hedioum-tunnel version
+      - uses: actions/upload-artifact@v5
+        with: {name: release-server, path: out/*, if-no-files-found: error}
+
+  android:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17'}
+      - name: Flutter
+        run: |
+          git clone -q --depth 1 -b "$FLUTTER" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - name: Release key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          # A release must never carry a debug signature: phones could not update it.
+          if [ -z "$KEYSTORE" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::The Android release key secrets are missing (docs/UPDATES.md)."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 -d >"$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >>"$GITHUB_ENV"
+      - name: Build
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          (cd apps/mobile && flutter pub get --enforce-lockfile)
+          ./apps/mobile/build-apk.sh
+      - name: Signature
+        run: |
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          for apk in out/*.apk; do
+            certs=$("$signer" verify --print-certs "$apk")
+            echo "$certs" | grep -E 'DN|SHA-256'
+            if grep -q 'CN=Android Debug' <<<"$certs"; then echo "::error::$apk has a debug signature"; exit 1; fi
+          done
+      - name: Remove the release key
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/release.jks" ]; then shred -u "$RUNNER_TEMP/release.jks"; fi
+      - uses: actions/upload-artifact@v5
+        with: {name: release-android, path: out/*.apk, if-no-files-found: error}
+
+  linux:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, os: ubuntu-22.04}
+          - {arch: arm64, os: ubuntu-22.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: Flutter
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev
+          git clone -q --depth 1 -b "$FLUTTER" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - run: |
+          (cd apps/mobile && flutter pub get --enforce-lockfile)
+          GOTOOLCHAIN=auto ./scripts/build-linux.sh
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            out/hedioum-client-*.deb
+            out/hedioum-client-*.rpm
+            out/hedioum-client-*.tar.gz
+
+  macos:
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - run: ./apps/macos/build.sh
+      - uses: actions/upload-artifact@v5
+        with: {name: release-macos, path: out/*.dmg, if-no-files-found: error}
+
+  windows:
+    needs: check
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run: {shell: pwsh}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: Wintun
+        run: |
+          Invoke-WebRequest $env:WINTUN_URL -OutFile "$env:RUNNER_TEMP\wintun.zip"
+          $sum = (Get-FileHash -Algorithm SHA256 "$env:RUNNER_TEMP\wintun.zip").Hash.ToLower()
+          if ($sum -ne $env:WINTUN_SHA256) { throw "wintun.zip is $sum" }
+          Expand-Archive "$env:RUNNER_TEMP\wintun.zip" "$env:RUNNER_TEMP\wintun"
+          New-Item -ItemType Directory -Force out\package | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\wintun\wintun\bin\amd64\wintun.dll" out\package\
+          Copy-Item "$env:RUNNER_TEMP\wintun\wintun\LICENSE.txt" out\package\wintun-LICENSE.txt
+      - name: Program
+        env: {CGO_ENABLED: '0'}
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          $key = (Get-Content packaging\minisign.pub)[1].Trim()
+          if ($key -notmatch '^[A-Za-z0-9+/=]{56}$') { throw "packaging/minisign.pub: no key on line 2" }
+          go build -trimpath -ldflags "-s -w -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/client.Version=$v -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/update.PublicKey=$key" -o out\package\hedioum-client.exe ./cmd/hedioum-client
+      - name: Flutter
+        run: |
+          git clone -q --depth 1 -b $env:FLUTTER https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
+          $env:PATH = "$env:RUNNER_TEMP\flutter\bin;$env:PATH"
+          cd apps/mobile
+          flutter pub get --enforce-lockfile
+          flutter build windows --release
+          Copy-Item -Recurse build\windows\x64\runner\Release ..\..\out\package\window
+      - name: Installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $v = (Get-Content VERSION -Raw).Trim()
+          $n = ($v -split '-')[0]
+          & $iscc /Q "/DAppVersion=$v" "/DNumericVersion=$n" "/DSource=$PWD\out\package" "/DOutput=$PWD\out\setup" packaging\windows\hedioum.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v5
+        with: {name: release-windows, path: out/setup/*.exe, if-no-files-found: error}
+
+  # The only job with write access and the signing key. It runs after every build.
+  publish:
+    needs: [check, server, android, linux, macos, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with: {pattern: release-*, path: assets, merge-multiple: true}
+      - name: Install minisign
+        run: sudo apt-get update -q && sudo apt-get install -qy minisign
+      - name: Files, sums and the signed manifest
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cd assets
+          # The names install.sh, the servers and the manifest script look for.
+          for f in hedioum-tunnel hedioum-tunnel-arm64 hedioum-tunnel-armv7 \
+            "hedioum-$VERSION-android-arm64.apk" "hedioum-$VERSION-android-armv7.apk" \
+            "hedioum-client-$VERSION-linux-amd64.deb" "hedioum-client-$VERSION-linux-arm64.deb" \
+            "hedioum-client-$VERSION-linux-amd64.rpm" "hedioum-client-$VERSION-linux-arm64.rpm" \
+            "hedioum-client-$VERSION-linux-amd64.tar.gz" "hedioum-client-$VERSION-linux-arm64.tar.gz" \
+            "Hedioum-$VERSION.dmg" "hedioum-client-$VERSION-windows-x64-setup.exe"; do
+            test -s "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          sha256sum -- * >../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+          [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::the MINISIGN_SECRET_KEY secret is missing"; exit 1; }
+          umask 077
+          key=$(mktemp)
+          trap 'shred -u "$key" 2>/dev/null || rm -f "$key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
+          cd ..
+          ./scripts/sign-release.sh assets "$VERSION" "$key" packaging/minisign.pub
+          ls -l assets
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=()
+          latest=(--latest)
+          if [[ $TAG == *-* ]]; then pre=(--prerelease); latest=(--latest=false); fi
+          # The body: docs/RELEASE_NOTES_<tag>.md when it exists, else GitHub's list of changes.
+          notes=(--generate-notes)
+          if [ -s "docs/RELEASE_NOTES_$TAG.md" ]; then notes=(--notes-file "docs/RELEASE_NOTES_$TAG.md"); fi
+          # A draft first: releases/latest moves only when every file is in place. A draft
+          # left by an earlier run of this tag gets the files again; a published one stays.
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "::error::$TAG is already published"; exit 1; }
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber assets/*
+            if [ "${notes[0]}" = --notes-file ]; then gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${notes[@]}"; fi
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$TAG" "${notes[@]}" "${pre[@]}" assets/*
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${latest[@]}"

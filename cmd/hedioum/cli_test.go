@@ -67,11 +67,11 @@ func TestExpandMimics(t *testing.T) {
 
 func TestSpeedProfile(t *testing.T) {
 	hMin, hMax, hBw, _ := speedProfile("high-speed")
-	if hMin <= 10 || hMax <= 20 || hBw <= 8 {
+	if hMin < 10 || hMax <= 20 || hBw <= 8 {
 		t.Fatalf("high-speed too low: %d/%d/%d", hMin, hMax, hBw)
 	}
 	bMin, bMax, bBw, bJit := speedProfile("balanced")
-	if bMin != 10 || bMax != 20 || bBw != 8 || bJit != 2 {
+	if bMin != 6 || bMax != 20 || bBw != 8 || bJit != 2 {
 		t.Fatalf("balanced = %d/%d/%d/%d", bMin, bMax, bBw, bJit)
 	}
 }

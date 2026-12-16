@@ -38,7 +38,7 @@ func TestKeepAliveClosesDeadPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { keepAlive(s, act); close(done) }()
+	go func() { keepAlive(s, act, func(time.Duration) {}); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -94,7 +94,7 @@ func TestKeepAliveKeepsSlowPipe(t *testing.T) {
 		}
 	}()
 	done := make(chan struct{})
-	go func() { keepAlive(client, act); close(done) }()
+	go func() { keepAlive(client, act, func(time.Duration) {}); close(done) }()
 	select {
 	case <-done:
 		t.Fatal("a slow pipe that still delivers data was closed")

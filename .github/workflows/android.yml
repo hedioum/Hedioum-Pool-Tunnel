@@ -1,0 +1,121 @@
+name: Android app
+
+# Builds the app as separate APKs for 64-bit and 32-bit phones. With the release key in
+# the repository's secrets they are signed with it (see docs/UPDATES.md); without it, as in
+# pull requests from forks, they carry this machine's throwaway debug signature and are
+# for testing only.
+
+on:
+  push:
+    branches: ['feature/android-client']
+  pull_request:
+    paths: ['apps/mobile/**', 'cmd/hedioum-android/**', 'internal/**', 'go.mod', 'scripts/android-shots.sh', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - uses: actions/setup-java@v5
+        # The Gradle cache spares Maven Central, which answers busy runners with 429.
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - name: Flutter
+        run: |
+          git clone -q --depth 1 -b 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - name: Checks
+        working-directory: apps/mobile
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test
+      - name: Engine on 32-bit phones
+        run: CGO_ENABLED=0 GOARCH=386 go test ./internal/...
+      - name: Release key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::warning::No release key in the secrets: the APKs carry a debug signature and cannot update a released app."
+            exit 0
+          fi
+          # Half a key would quietly fall back to the debug signature.
+          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is set, but ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS or ANDROID_KEY_PASSWORD is missing."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 -d >"$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >>"$GITHUB_ENV"
+      - name: Build
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./apps/mobile/build-apk.sh
+      - name: Signature
+        run: |
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          for apk in out/*.apk; do "$signer" verify --print-certs "$apk" | grep -E 'DN|SHA-256'; done
+      - name: Remove the release key
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/release.jks" ]; then shred -u "$RUNNER_TEMP/release.jks"; fi
+      - uses: actions/upload-artifact@v5
+        with:
+          name: hedioum-android
+          path: |
+            out/*.apk
+            out/*.apk.sha256
+
+  # Every screen from made-up data on an emulator, for the documentation. A build of its
+  # own for the emulator's x86_64, with the throwaway debug signature: never released.
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - name: Flutter
+        run: |
+          git clone -q --depth 1 -b 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - name: Build for the emulator
+        working-directory: apps/mobile
+        run: |
+          flutter pub get --enforce-lockfile
+          ./build-go.sh x86_64
+          flutter build apk --release --target-platform android-x64
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo chmod 666 /dev/kvm # the rule may apply only after the trigger settles
+          ls -l /dev/kvm && [ -w /dev/kvm ]
+      - name: Every screen
+        timeout-minutes: 40
+        run: ./scripts/android-shots.sh apps/mobile/build/app/outputs/flutter-apk/app-release.apk shots ${{ matrix.api }}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: {name: 'screenshots-android-api${{ matrix.api }}', path: shots, retention-days: 30}

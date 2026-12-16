@@ -1,0 +1,65 @@
+name: Sign release
+
+# Signs a release for the apps' updater: writes hedioum-manifest.json from the files of
+# the release, signs it with the release key and uploads both. Run it on the draft once
+# every file is uploaded, then publish the release. See docs/UPDATES.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v0.2.0 or v0.2.0-beta.1 (the release may be a draft)'
+        required: true
+      critical:
+        description: 'Mark the update as critical'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # to add the two files to the release
+
+concurrency:
+  group: sign-release
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the tag
+        env: {TAG: '${{ inputs.tag }}'}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "bad tag: $TAG" >&2; exit 1; }
+          test -s packaging/minisign.pub || { echo "packaging/minisign.pub is missing" >&2; exit 1; }
+      - name: Install minisign
+        run: sudo apt-get update -q && sudo apt-get install -qy minisign
+      - name: Download the release's files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets
+          rm -f assets/hedioum-manifest.json assets/hedioum-manifest.json.minisig
+          ls -l assets
+      - name: Sign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          CRITICAL: ${{ inputs.critical }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          trap 'shred -u "$key" 2>/dev/null || rm -f "$key"' EXIT
+          [ -n "$MINISIGN_SECRET_KEY" ] || { echo "the MINISIGN_SECRET_KEY secret is missing" >&2; exit 1; }
+          printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
+          ./scripts/sign-release.sh assets "${TAG#v}" "$key" packaging/minisign.pub
+          cat assets/hedioum-manifest.json
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" assets/hedioum-manifest.json assets/hedioum-manifest.json.minisig --clobber --repo "$GITHUB_REPOSITORY"

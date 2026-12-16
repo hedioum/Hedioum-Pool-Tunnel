@@ -1,0 +1,35 @@
+name: hedioum
+description: Hedioum for Android.
+publish_to: none
+version: 0.12.0+9
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - fonts/Vazirmatn-OFL.txt
+  fonts:
+    # One variable font. Each weight names the same file, so Flutter never makes a
+    # weight up by smearing the glyphs; tokens.dart sets the real weight on the axis.
+    - family: Vazirmatn
+      fonts:
+        - asset: fonts/Vazirmatn.ttf
+        - asset: fonts/Vazirmatn.ttf
+          weight: 500
+        - asset: fonts/Vazirmatn.ttf
+          weight: 600
+        - asset: fonts/Vazirmatn.ttf
+          weight: 700

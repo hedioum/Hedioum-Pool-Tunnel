@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -39,6 +40,10 @@ const tlsCertDir = "/etc/hedioum/tls"
 var (
 	egressMode   = egressIPv4
 	egressBindIP net.IP // optional source IP to bind
+
+	// dialControl, when set, adjusts outgoing sockets before they connect. Only the
+	// e2e build sets it (see dialcontrol_e2e.go); it is nil in every release.
+	dialControl func(network, address string, c syscall.RawConn) error
 )
 
 // replayJournalPath keeps the replay filter across restarts (systemd's
@@ -564,6 +569,8 @@ func handleLogicalStream(stream net.Conn) {
 		handleUDPStream(stream)
 	case tunproto.StreamSpeedtest:
 		handleSpeedtestStream(stream)
+	case tunproto.StreamVersion:
+		handleVersionStream(stream)
 	default:
 		// Unknown stream type: drop.
 	}
@@ -707,7 +714,7 @@ func safeDialTarget(target string) (net.Conn, error) {
 	if isV4 {
 		network = "tcp4"
 	}
-	d := net.Dialer{Timeout: dialTimeout, LocalAddr: bindAddrTCP(isV4)}
+	d := net.Dialer{Timeout: dialTimeout, LocalAddr: bindAddrTCP(isV4), Control: dialControl}
 	return d.Dial(network, net.JoinHostPort(ip.String(), port))
 }
 

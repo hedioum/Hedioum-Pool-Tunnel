@@ -37,7 +37,7 @@ import (
 // ip_forward), with a RouterOS-7.22 ip-rule-priority guard. Validated end-to-end on
 // a real RouterOS CHR and on a plain Linux router. Wire protocol UNCHANGED since
 // v0.8.0; gateway/TUN are hub-side only, so v0.11 hubs interoperate with v0.9 foreigns.
-const AppVersion = "v0.11.1"
+const AppVersion = "v0.12.0"
 
 func main() {
 	// Management subcommands (a non-flag first argument): install, setup-*, etc.
@@ -130,6 +130,7 @@ func runDaemon(cfg *config.AppConfig) {
 	}
 	switch cfg.Role {
 	case "foreign":
+		egress.Version = Version // told to clients that ask, inside the tunnel
 		if err := egress.StartForeignDaemon(cfg); err != nil {
 			// Exit non-zero so systemd (and the update health check) sees the
 			// failure instead of an "active" daemon with no listener.

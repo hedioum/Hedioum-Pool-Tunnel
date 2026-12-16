@@ -38,6 +38,9 @@ jobs:
             echo "gofmt needed on:"; echo "$unformatted"; exit 1
           fi
 
+      - name: One version everywhere
+        run: scripts/set-version.sh --check
+
       - name: Vet
         run: go vet ./...
 

@@ -1,6 +1,8 @@
 package ingress
 
 import (
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
@@ -12,6 +14,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 )
 
 // hubYamuxConfig tunes Yamux for high-latency, high-throughput WAN links.
@@ -43,32 +46,47 @@ func clientMimicFor(ep config.Endpoint, token string) mimic.ClientMimic {
 	}
 }
 
+// errHandshake: the port opened, but what answered (or cut us off) is not our server.
+var errHandshake = errors.New("mimic handshake failed")
+
 // DialEndpoint dials one endpoint: TCP connect, mimic handshake, Yamux client.
 // Shared by the pool dialer and the speedtest CLI.
 func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, error) {
-	s, _, err := dialEndpoint(ep, token, cfg)
+	return dialEndpoint(ep, token, cfg, nil)
+}
+
+func dialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*x509.Certificate)) (*yamux.Session, error) {
+	s, _, err := dialWire(ep, token, cfg, seen)
 	return s, err
 }
 
-// dialEndpoint is DialEndpoint that also returns the pipe's read-activity
-// tracker, for keepAlive.
-func dialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.Session, *netx.ActivityConn, error) {
-	conn, err := netx.Dialer(8*time.Second).Dial("tcp", ep.Target)
+// dialWire is dialEndpoint that also returns the connection below the session.
+func dialWire(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*x509.Certificate)) (*yamux.Session, *pool.WireConn, error) {
+	conn, err := dialPhysical(ep.Target, 8*time.Second)
 	if err != nil {
 		return nil, nil, err
 	}
-	secureConn, err := clientMimicFor(ep, token).Dial(conn)
+	m := clientMimicFor(ep, token)
+	switch c := m.(type) {
+	case *mimic.TLSClient:
+		c.Seen = seen
+	case *mimic.StartTLSClient:
+		c.TLS.Seen = seen
+	}
+	secureConn, err := m.Dial(conn)
 	if err != nil {
 		conn.Close()
-		return nil, nil, fmt.Errorf("%s mimic handshake failed: %w", ep.Mimic, err)
+		return nil, nil, fmt.Errorf("%s %w: %w", ep.Mimic, errHandshake, err)
 	}
-	act := netx.TrackActivity(secureConn)
-	session, err := yamux.Client(netx.CoalesceYamux(act), cfg)
+	// The coalescer joins each yamux header with its body on the way out; the WireConn
+	// notes when the server last sent anything. One watches writes, the other reads.
+	wire := pool.NewWireConn(netx.CoalesceYamux(secureConn))
+	session, err := yamux.Client(wire, cfg)
 	if err != nil {
 		secureConn.Close()
 		return nil, nil, err
 	}
-	return session, act, nil
+	return session, wire, nil
 }
 
 // ProbeEndpoint dials one endpoint end-to-end (TCP + mimic handshake + yamux) and
@@ -97,11 +115,15 @@ type endpointDialer struct {
 
 	mu     sync.Mutex
 	health map[string]*epHealth // keyed by endpoint.Target
+	cert   certState
 }
 
 type epHealth struct {
 	fails         int
 	cooldownUntil time.Time
+	worked        bool          // the last dial succeeded
+	reason        string        // why the last one did not, see failureReason
+	rtt           time.Duration // quickest heartbeat: a busy pipe answers late
 }
 
 const (
@@ -199,20 +221,35 @@ func (d *endpointDialer) weightedPick(cand []int) int {
 
 func (d *endpointDialer) recordSuccess(target string) {
 	d.mu.Lock()
-	if h := d.health[target]; h != nil {
-		h.fails, h.cooldownUntil = 0, time.Time{}
+	h := d.healthLocked(target)
+	h.fails, h.cooldownUntil = 0, time.Time{}
+	h.worked, h.reason = true, ""
+	d.mu.Unlock()
+}
+
+func (d *endpointDialer) recordRTT(target string, rtt time.Duration) {
+	d.mu.Lock()
+	if h := d.healthLocked(target); h.rtt == 0 || rtt < h.rtt {
+		h.rtt = rtt
 	}
 	d.mu.Unlock()
 }
 
-func (d *endpointDialer) recordFailure(target string) {
-	d.mu.Lock()
+// healthLocked returns the record of target, creating it. Caller holds d.mu.
+func (d *endpointDialer) healthLocked(target string) *epHealth {
 	h := d.health[target]
 	if h == nil {
 		h = &epHealth{}
 		d.health[target] = h
 	}
+	return h
+}
+
+func (d *endpointDialer) recordFailure(target string, err error) {
+	d.mu.Lock()
+	h := d.healthLocked(target)
 	h.fails++
+	h.worked, h.reason = false, failureReason(err)
 	if h.fails >= epFailThreshold {
 		back := epCooldownBase << uint(h.fails-epFailThreshold)
 		if back <= 0 || back > epCooldownMax {
@@ -229,16 +266,18 @@ func (d *endpointDialer) recordFailure(target string) {
 func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	var lastErr error
 	for _, ep := range d.attemptOrder() {
-		session, act, err := dialEndpoint(ep, d.node.AuthToken, d.cfg)
+		session, wire, err := dialWire(ep, d.node.AuthToken, d.cfg, d.certSeen(ep.ServerName))
 		if err != nil {
-			d.recordFailure(ep.Target)
+			d.recordFailure(ep.Target, err)
 			slog.Warn("pipe dial failed", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target, "err", err)
 			lastErr = err
 			continue
 		}
 		d.recordSuccess(ep.Target)
+		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
-		go keepAlive(session, act)
+		target := ep.Target
+		go keepAlive(session, wire, func(rtt time.Duration) { d.recordRTT(target, rtt) })
 		return session, ep.Mimic, nil
 	}
 	if lastErr == nil {
@@ -254,14 +293,18 @@ var pingWait = func() time.Duration { return time.Duration(mrand.IntN(26)+20) * 
 // arriving meanwhile, before the hub closes a pipe.
 const pingFailuresToClose = 3
 
+// lastReader tells when a pipe's connection last received data (pool.WireConn).
+type lastReader interface{ LastRead() time.Time }
+
 // keepAlive sends a randomized-interval Yamux ping to evade DPI periodicity
-// checks, and closes a pipe that is dead (black-holed, or dropped without a FIN)
-// so the pool stops using it before the kernel gives up on it. A ping can time
-// out on a throttled but working link (yamux waits 10 s), so a pipe is closed
-// only after pingFailuresToClose failed pings in a row with no byte received
-// since the first of them: any byte from the foreign counts as liveness. A dead
-// pipe is then closed after about 1-2.5 minutes.
-func keepAlive(s *yamux.Session, act *netx.ActivityConn) {
+// checks, reports each answered ping's round trip to measured, and closes a pipe
+// that is dead (black-holed, or dropped without a FIN) so the pool stops using it
+// before the kernel gives up on it. A ping can time out on a throttled but working
+// link (yamux waits 10 s), so a pipe is closed only after pingFailuresToClose
+// failed pings in a row with no byte received since the first of them: any byte
+// from the foreign counts as liveness. A dead pipe is then closed after about
+// 1-2.5 minutes. act may be nil: then only the pings count.
+func keepAlive(s *yamux.Session, act lastReader, measured func(time.Duration)) {
 	failures := 0
 	var since time.Time // when the run of failed pings started
 	for {
@@ -270,8 +313,10 @@ func keepAlive(s *yamux.Session, act *netx.ActivityConn) {
 		}
 		time.Sleep(pingWait())
 		start := time.Now()
-		if _, err := s.Ping(); err == nil {
+		rtt, err := s.Ping()
+		if err == nil {
 			failures = 0
+			measured(rtt)
 			continue
 		}
 		if act != nil && act.LastRead().After(start) {

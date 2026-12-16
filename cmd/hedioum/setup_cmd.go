@@ -62,32 +62,32 @@ func expandMimics(spec string) ([]string, error) {
 func speedProfile(name string) (min, max, bw, jitter int) {
 	switch name {
 	case "high-speed":
-		return 15, 40, 60, 15 // ~ up to ~40*60 Mbps aggregate
+		return 10, 40, 60, 15 // ~ up to ~40*60 Mbps aggregate; the pool grows under load
 	default: // "balanced" / ""
-		return 10, 20, 8, 2
+		return 6, 20, 8, 2
 	}
 }
 
 // cmdSetupForeign writes the foreign (egress) configuration non-interactively.
 func cmdSetupForeign(args []string) {
 	fs := flag.NewFlagSet("setup-foreign", flag.ExitOnError)
-	sshPort := fs.Int("listen-port", 22, "SSH mimic public port")
+	sshPort := fs.Int("listen-port", pairing.DefaultPorts["ssh"], "SSH mimic public port")
 	decoyPort := fs.Int("decoy-port", 2022, "local decoy sshd port")
-	tlsPort := fs.Int("tls-port", 443, "TLS mimic public port")
-	smtpPort := fs.Int("smtp-port", 587, "SMTP (STARTTLS) mimic public port")
-	imapPort := fs.Int("imap-port", 143, "IMAP (STARTTLS) mimic public port")
-	smtpsPort := fs.Int("smtps-port", 465, "SMTPS (implicit TLS) mimic public port")
-	imapsPort := fs.Int("imaps-port", 993, "IMAPS (implicit TLS) mimic public port")
-	daPort := fs.Int("directadmin-port", 2222, "DirectAdmin panel mimic port")
-	httpsAltPort := fs.Int("https-alt-port", 8443, "alt-HTTPS (implicit TLS) mimic port")
-	dockerPort := fs.Int("docker-port", 5000, "Docker Registry (implicit TLS) mimic port")
-	grafanaPort := fs.Int("grafana-port", 3000, "Grafana (implicit TLS) mimic port")
-	promPort := fs.Int("prometheus-port", 9090, "Prometheus (implicit TLS) mimic port")
-	cpanelPort := fs.Int("cpanel-port", 2083, "cPanel (implicit TLS) mimic port")
-	whmPort := fs.Int("whm-port", 2087, "WHM (implicit TLS) mimic port")
-	webmailPort := fs.Int("webmail-port", 2096, "Webmail (implicit TLS) mimic port")
-	pgPort := fs.Int("postgres-port", 5432, "PostgreSQL (STARTTLS) mimic port")
-	mysqlPort := fs.Int("mysql-port", 3306, "MySQL/MariaDB (STARTTLS) mimic port")
+	tlsPort := fs.Int("tls-port", pairing.DefaultPorts["tls"], "TLS mimic public port")
+	smtpPort := fs.Int("smtp-port", pairing.DefaultPorts["smtp"], "SMTP (STARTTLS) mimic public port")
+	imapPort := fs.Int("imap-port", pairing.DefaultPorts["imap"], "IMAP (STARTTLS) mimic public port")
+	smtpsPort := fs.Int("smtps-port", pairing.DefaultPorts["smtps"], "SMTPS (implicit TLS) mimic public port")
+	imapsPort := fs.Int("imaps-port", pairing.DefaultPorts["imaps"], "IMAPS (implicit TLS) mimic public port")
+	daPort := fs.Int("directadmin-port", pairing.DefaultPorts["directadmin"], "DirectAdmin panel mimic port")
+	httpsAltPort := fs.Int("https-alt-port", pairing.DefaultPorts["https-alt"], "alt-HTTPS (implicit TLS) mimic port")
+	dockerPort := fs.Int("docker-port", pairing.DefaultPorts["docker"], "Docker Registry (implicit TLS) mimic port")
+	grafanaPort := fs.Int("grafana-port", pairing.DefaultPorts["grafana"], "Grafana (implicit TLS) mimic port")
+	promPort := fs.Int("prometheus-port", pairing.DefaultPorts["prometheus"], "Prometheus (implicit TLS) mimic port")
+	cpanelPort := fs.Int("cpanel-port", pairing.DefaultPorts["cpanel"], "cPanel (implicit TLS) mimic port")
+	whmPort := fs.Int("whm-port", pairing.DefaultPorts["whm"], "WHM (implicit TLS) mimic port")
+	webmailPort := fs.Int("webmail-port", pairing.DefaultPorts["webmail"], "Webmail (implicit TLS) mimic port")
+	pgPort := fs.Int("postgres-port", pairing.DefaultPorts["postgres"], "PostgreSQL (STARTTLS) mimic port")
+	mysqlPort := fs.Int("mysql-port", pairing.DefaultPorts["mysql"], "MySQL/MariaDB (STARTTLS) mimic port")
 	tlsServerName := fs.String("tls-servername", "", "TLS SNI/CN (optional)")
 	personaFlag := fs.String("persona", "auto", "server persona: auto|cpanel|directadmin|devops (picks a coherent SSH+9 mimic set)")
 	mimics := fs.String("mimics", "", "explicit camouflage set (overrides --persona): comma list or 'all'")
@@ -299,15 +299,7 @@ func cmdSetupForeign(args []string) {
 		}
 	}
 	if exitIP != "" {
-		eps := make(map[string]int, len(mimicList))
-		for _, m := range mimicList {
-			eps[m.Type] = m.Port
-		}
-		sni := *tlsServerName
-		if sni == "" {
-			sni = *domain
-		}
-		pt := pairing.Encode(pairing.Token{ExitIP: exitIP, AuthKey: tok, Persona: chosenPersona, SNI: sni, Endpoints: eps})
+		pt := pairing.Encode(pairing.FromForeign(cfg, exitIP))
 		color.HiGreen("\n━━━ Hub onboarding ━━━")
 		color.HiGreen("Paste THIS pairing token into the hub — it already carries the exit IP, every")
 		color.HiGreen("port, and the persona, so the hub needs no --target-ip/--persona/--mimics:")
@@ -325,6 +317,30 @@ func cmdSetupForeign(args []string) {
 	restartDaemon()
 }
 
+// cmdShowToken prints the pairing token of the foreign node configured on this machine,
+// for adding one more hub or client later. It changes nothing.
+func cmdShowToken(args []string) {
+	fs := flag.NewFlagSet("show-token", flag.ExitOnError)
+	publicIP := fs.String("public-ip", "", "public IP to embed (auto-detected if empty)")
+	_ = fs.Parse(args)
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		fail("cannot read the configuration (run as root): %v", err)
+	}
+	if cfg.Role != "foreign" {
+		fail("this machine is not a foreign node")
+	}
+	ip := *publicIP
+	if ip == "" {
+		if ip, err = sysutil.GetPublicIPv4(); err != nil {
+			fail("public IP not detected; pass --public-ip <ip>")
+		}
+	} else if err := validIP(ip); err != nil {
+		fail("--public-ip: %v", err)
+	}
+	fmt.Println(pairing.Encode(pairing.FromForeign(cfg, ip)))
+}
+
 // cmdSetupIran writes the Iran (hub) config with its first node.
 func cmdSetupIran(args []string) { cmdAddNode(args) }
 
@@ -336,22 +352,22 @@ func cmdAddNode(args []string) {
 	target := fs.String("target", "", "single foreign HOST:PORT (legacy, SSH)")
 	personaFlag := fs.String("persona", "", "match the foreign's persona: auto|cpanel|directadmin|devops (derives the endpoint set from the token; needs --target-ip)")
 	mimics := fs.String("mimics", "", "explicit endpoint set (overrides --persona): comma list or 'all' (needs --target-ip)")
-	sshPort := fs.Int("ssh-port", 22, "foreign SSH mimic port")
-	tlsPort := fs.Int("tls-port", 443, "foreign TLS mimic port")
-	smtpPort := fs.Int("smtp-port", 587, "foreign SMTP (STARTTLS) mimic port")
-	imapPort := fs.Int("imap-port", 143, "foreign IMAP (STARTTLS) mimic port")
-	smtpsPort := fs.Int("smtps-port", 465, "foreign SMTPS (implicit TLS) mimic port")
-	imapsPort := fs.Int("imaps-port", 993, "foreign IMAPS (implicit TLS) mimic port")
-	daPort := fs.Int("directadmin-port", 2222, "foreign DirectAdmin panel mimic port")
-	httpsAltPort := fs.Int("https-alt-port", 8443, "foreign alt-HTTPS mimic port")
-	dockerPort := fs.Int("docker-port", 5000, "foreign Docker Registry mimic port")
-	grafanaPort := fs.Int("grafana-port", 3000, "foreign Grafana mimic port")
-	promPort := fs.Int("prometheus-port", 9090, "foreign Prometheus mimic port")
-	cpanelPort := fs.Int("cpanel-port", 2083, "foreign cPanel mimic port")
-	whmPort := fs.Int("whm-port", 2087, "foreign WHM mimic port")
-	webmailPort := fs.Int("webmail-port", 2096, "foreign Webmail mimic port")
-	pgPort := fs.Int("postgres-port", 5432, "foreign PostgreSQL (STARTTLS) mimic port")
-	mysqlPort := fs.Int("mysql-port", 3306, "foreign MySQL (STARTTLS) mimic port")
+	sshPort := fs.Int("ssh-port", pairing.DefaultPorts["ssh"], "foreign SSH mimic port")
+	tlsPort := fs.Int("tls-port", pairing.DefaultPorts["tls"], "foreign TLS mimic port")
+	smtpPort := fs.Int("smtp-port", pairing.DefaultPorts["smtp"], "foreign SMTP (STARTTLS) mimic port")
+	imapPort := fs.Int("imap-port", pairing.DefaultPorts["imap"], "foreign IMAP (STARTTLS) mimic port")
+	smtpsPort := fs.Int("smtps-port", pairing.DefaultPorts["smtps"], "foreign SMTPS (implicit TLS) mimic port")
+	imapsPort := fs.Int("imaps-port", pairing.DefaultPorts["imaps"], "foreign IMAPS (implicit TLS) mimic port")
+	daPort := fs.Int("directadmin-port", pairing.DefaultPorts["directadmin"], "foreign DirectAdmin panel mimic port")
+	httpsAltPort := fs.Int("https-alt-port", pairing.DefaultPorts["https-alt"], "foreign alt-HTTPS mimic port")
+	dockerPort := fs.Int("docker-port", pairing.DefaultPorts["docker"], "foreign Docker Registry mimic port")
+	grafanaPort := fs.Int("grafana-port", pairing.DefaultPorts["grafana"], "foreign Grafana mimic port")
+	promPort := fs.Int("prometheus-port", pairing.DefaultPorts["prometheus"], "foreign Prometheus mimic port")
+	cpanelPort := fs.Int("cpanel-port", pairing.DefaultPorts["cpanel"], "foreign cPanel mimic port")
+	whmPort := fs.Int("whm-port", pairing.DefaultPorts["whm"], "foreign WHM mimic port")
+	webmailPort := fs.Int("webmail-port", pairing.DefaultPorts["webmail"], "foreign Webmail mimic port")
+	pgPort := fs.Int("postgres-port", pairing.DefaultPorts["postgres"], "foreign PostgreSQL (STARTTLS) mimic port")
+	mysqlPort := fs.Int("mysql-port", pairing.DefaultPorts["mysql"], "foreign MySQL (STARTTLS) mimic port")
 	tlsServerName := fs.String("tls-servername", "", "TLS SNI (set to the foreign's domain for a real cert)")
 	socksPort := fs.Int("socks-port", 0, "local SOCKS5 bind port")
 	socksBind := fs.String("socks-bind", "127.0.0.1", "SOCKS5 bind address (use the container veth IP or 0.0.0.0 for LAN/router clients; only on a trusted network)")

@@ -1,0 +1,123 @@
+name: Linux client
+
+# Builds the packages on the oldest supported system and runs them for real in containers.
+
+on:
+  push:
+    branches: ['feature/linux-client']
+  pull_request:
+    paths: ['cmd/hedioum-client/**', 'internal/**', 'apps/mobile/lib/**', 'apps/mobile/linux/**', 'packaging/linux/**', 'scripts/*linux*', 'go.mod', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, os: ubuntu-22.04}
+          - {arch: arm64, os: ubuntu-22.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: Flutter
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev xvfb at-spi2-core dbus metacity xdotool imagemagick fonts-noto-color-emoji libgl1-mesa-dri libegl1
+          git clone -q --depth 1 -b 3.47.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >>"$GITHUB_PATH"
+      - run: go test ./internal/client ./cmd/hedioum-client
+      - working-directory: apps/mobile
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test
+      - run: GOTOOLCHAIN=auto ./scripts/build-linux.sh
+      - name: Open the window
+        timeout-minutes: 5
+        run: |
+          mkdir /tmp/p && tar -C /tmp/p --strip-components=1 -xzf out/*.tar.gz
+          dbus-run-session -- ./scripts/linux-window.sh /tmp/p/usr/lib/hedioum-app /tmp/p/usr/bin/hedioum-client shots
+      - uses: actions/upload-artifact@v5
+        with:
+          name: hedioum-linux-${{ matrix.arch }}
+          path: out/hedioum-client-*
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: {name: 'window-${{ matrix.arch }}', path: shots, retention-days: 1} # joined into screenshots-linux-…
+
+  # Every screen from made-up data, for the documentation (apps/mobile/lib/shots.dart),
+  # with the real window's pictures from the packages job: a job of its own, so the
+  # system tests do not wait for it.
+  screenshots:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, os: ubuntu-22.04}
+          - {arch: arm64, os: ubuntu-22.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with: {name: 'hedioum-linux-${{ matrix.arch }}', path: out}
+      - uses: actions/download-artifact@v6
+        with: {name: 'window-${{ matrix.arch }}', path: shots}
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy xvfb dbus libgtk-3-0 libegl1 libgles2 libgl1-mesa-dri fonts-noto-color-emoji
+          mkdir /tmp/p && tar -C /tmp/p --strip-components=1 -xzf out/*.tar.gz
+      - name: Every screen
+        timeout-minutes: 25
+        run: |
+          LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 dbus-run-session -- xvfb-run -a -s '-screen 0 900x900x24' \
+            /tmp/p/usr/lib/hedioum-app/hedioum --shots shots --shots-name linux-ubuntu-22.04-${{ matrix.arch }}
+          n=$(grep -c . shots/linux-ubuntu-22.04-${{ matrix.arch }}-index.txt)
+          echo "$n pictures"; [ "$n" -ge 200 ]
+      - name: Name the pictures
+        if: always()
+        run: ./scripts/shots-name.sh shots linux-ubuntu-22.04-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: {name: 'screenshots-linux-ubuntu-22.04-${{ matrix.arch }}', path: shots, retention-days: 30}
+
+  system:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:latest', 'archlinux:latest']
+        arch: [amd64]
+        include:
+          - {arch: arm64, image: 'ubuntu:24.04'}
+          - {arch: arm64, image: 'fedora:latest'}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - uses: actions/download-artifact@v6
+        with: {name: 'hedioum-linux-${{ matrix.arch }}', path: packages}
+      - run: CGO_ENABLED=0 go build -o /tmp/hedioum-tunnel ./cmd/hedioum
+      - run: ./scripts/linux-e2e.sh ${{ matrix.image }} packages /tmp/hedioum-tunnel shots
+      - name: Name the pictures
+        if: always()
+        run: |
+          os=$(echo '${{ matrix.image }}' | tr ':/' '--' | sed 's/-latest$//')-${{ matrix.arch }}
+          echo "SHOTS_OS=$os" >>"$GITHUB_ENV"
+          ./scripts/shots-name.sh shots "linux-$os"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: {name: 'screenshots-linux-${{ env.SHOTS_OS }}', path: shots, retention-days: 30}

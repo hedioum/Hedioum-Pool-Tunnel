@@ -279,7 +279,9 @@ func parseConfig(data []byte) (*AppConfig, error) {
 			}}
 		}
 		if cfg.ForeignNodes[i].MinConnections == 0 {
-			cfg.ForeignNodes[i].MinConnections = 10 // Default baseline: 10 connections
+			// A small warm pool: every pipe is one more long flow to the same server. The
+			// pool adds pipes under load, up to the maximum.
+			cfg.ForeignNodes[i].MinConnections = 6
 		}
 		if cfg.ForeignNodes[i].MaxConnections == 0 {
 			cfg.ForeignNodes[i].MaxConnections = 20 // Default max limit

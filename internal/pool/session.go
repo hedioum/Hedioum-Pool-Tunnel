@@ -25,8 +25,9 @@ type YamuxSession struct {
 	// Atomic counters for real-time bandwidth calculation (Bytes). bytesTransferred
 	// is reset every health interval for the Mbps gauge; cumulativeBytes is never
 	// reset and drives the lifecycle transfer budget.
-	bytesTransferred uint64
-	cumulativeBytes  uint64
+	// The atomic types keep them aligned on 32-bit phones and routers.
+	bytesTransferred atomic.Uint64
+	cumulativeBytes  atomic.Uint64
 
 	// Protocol-aware lifecycle (see lifecycle.go). A non-SSH pipe retires after
 	// retireAfter OR byteBudget, whichever comes first; SSH retires on the long
@@ -47,6 +48,20 @@ type YamuxSession struct {
 
 	lastActivity time.Time
 	mu           sync.RWMutex
+
+	// Adaptive mode (see adaptive.go).
+	quietSeen  uint64    // cumulativeBytes at the last health check; guarded by the pool's mu
+	quietSince time.Time // when bytes last moved, as the health checks saw it; likewise
+	loadKbps   atomic.Int64
+	askedAt    atomic.Int64
+	lastHeard  atomic.Int64
+	probing    atomic.Bool
+
+	// Stall watch (see stall.go): a number for the logs, and the log of a pool that
+	// watches its streams.
+	id      uint32
+	watched *stallLog
+	wire    *WireConn // the connection below, when its dialer tracks it (wire.go)
 }
 
 // NewYamuxSession initializes a monitored physical connection with a randomized
@@ -64,7 +79,13 @@ func NewYamuxSession(ys *yamux.Session, baseLimit, jitter int, mimicType string,
 		baseLimitMbps: baseLimit,
 		jitterMbps:    jitter,
 		lastActivity:  time.Now(),
+		id:            pipeNumbers.Add(1),
 	}
+	s.quietSince = s.bornAt
+	if w, ok := wires.LoadAndDelete(ys); ok {
+		s.wire = w.(*WireConn)
+	}
+	s.lastHeard.Store(time.Now().UnixNano())
 	s.UpdateChaosLimit() // Initialize the first fluctuating cap and token bucket
 	return s
 }
@@ -76,7 +97,7 @@ func (ys *YamuxSession) ShouldRetire() bool {
 	if ys.retireAfter > 0 && time.Since(ys.bornAt) >= ys.retireAfter {
 		return true
 	}
-	if ys.byteBudget > 0 && atomic.LoadUint64(&ys.cumulativeBytes) >= ys.byteBudget {
+	if ys.byteBudget > 0 && ys.cumulativeBytes.Load() >= ys.byteBudget {
 		return true
 	}
 	return false
@@ -88,6 +109,8 @@ type monitoredStream struct {
 	parent *YamuxSession
 	ctx    context.Context    // canceled when this stream closes
 	cancel context.CancelFunc // releases any in-flight rate-limit Wait
+
+	stallState // only used when the pool watches its streams (see stall.go)
 }
 
 // Close cancels the stream context so a goroutine blocked in the rate limiter's
@@ -98,10 +121,20 @@ func (m *monitoredStream) Close() error {
 }
 
 func (m *monitoredStream) Read(b []byte) (int, error) {
+	var began int64
+	if m.parent.watched != nil {
+		began = time.Now().UnixNano()
+	}
 	n, err := m.Conn.Read(b)
+	if n > 0 || farEnded(err) {
+		if began != 0 {
+			m.answered(began, n, len(b))
+		}
+		m.parent.heard() // a close from the far side came over the pipe too
+	}
 	if n > 0 {
-		atomic.AddUint64(&m.parent.bytesTransferred, uint64(n))
-		atomic.AddUint64(&m.parent.cumulativeBytes, uint64(n))
+		m.parent.bytesTransferred.Add(uint64(n))
+		m.parent.cumulativeBytes.Add(uint64(n))
 
 		// Enforce Hard Rate Limit (Token Bucket) AFTER reading.
 		// This forces the app to consume data slowly, filling up the OS socket buffer.
@@ -129,10 +162,14 @@ func (m *monitoredStream) Write(b []byte) (int, error) {
 		_ = m.parent.limiter.WaitN(m.ctx, toWait)
 	}
 
+	m.parent.asked()
+	if m.parent.watched != nil && len(b) > 0 {
+		m.asked()
+	}
 	n, err := m.Conn.Write(b)
 	if n > 0 {
-		atomic.AddUint64(&m.parent.bytesTransferred, uint64(n))
-		atomic.AddUint64(&m.parent.cumulativeBytes, uint64(n))
+		m.parent.bytesTransferred.Add(uint64(n))
+		m.parent.cumulativeBytes.Add(uint64(n))
 	}
 	return n, err
 }
@@ -153,14 +190,34 @@ func (ys *YamuxSession) OpenStream() (net.Conn, error) {
 
 // GetAndResetBytes atomically fetches the total transferred bytes since the last check, and resets the counter to 0.
 func (ys *YamuxSession) GetAndResetBytes() uint64 {
-	return atomic.SwapUint64(&ys.bytesTransferred, 0)
+	return ys.bytesTransferred.Swap(0)
 }
+
+// Unlimited as a node's BandwidthLimitMbps turns the per-pipe cap off. A cap of 0 or
+// less than 1 still means the 1 Mbit/s floor, so "no limit" is never reached by accident.
+const Unlimited = -1
+
+// bytesPerCapMbps is one "Mbit/s" of a pipe's cap in bytes per second, as the limiter
+// counts it (2^20 bits).
+const bytesPerCapMbps = 1024 * 1024 / 8
+
+// unlimitedScaleMbps is what a pipe without a cap must carry before the pool adds one.
+const unlimitedScaleMbps = 100
 
 // UpdateChaosLimit shifts the bandwidth cap randomly and updates the Hard Rate Limiter.
 func (ys *YamuxSession) UpdateChaosLimit() {
 	ys.mu.Lock()
 	defer ys.mu.Unlock()
 
+	if ys.baseLimitMbps < 0 { // Unlimited: no cap, so nothing to vary either
+		ys.currentCapMbps = 0
+		if ys.limiter == nil {
+			ys.limiter = rate.NewLimiter(rate.Inf, 2*1024*1024)
+		} else {
+			ys.limiter.SetLimit(rate.Inf)
+		}
+		return
+	}
 	if ys.jitterMbps == 0 {
 		ys.currentCapMbps = ys.baseLimitMbps
 	} else {
@@ -175,7 +232,7 @@ func (ys *YamuxSession) UpdateChaosLimit() {
 	}
 
 	// Convert Mbps to Bytes per Second (Bps)
-	bytesPerSec := float64(ys.currentCapMbps) * 1024 * 1024 / 8
+	bytesPerSec := float64(ys.currentCapMbps) * bytesPerCapMbps
 
 	// Update or Initialize the Token Bucket Limiter
 	// Burst size is set to 2MB to allow normal TCP window scaling, while strictly enforcing the sustained Bps rate.
@@ -186,7 +243,8 @@ func (ys *YamuxSession) UpdateChaosLimit() {
 	}
 }
 
-// CurrentCap returns the active fluctuating limit for this specific connection.
+// CurrentCap returns the active fluctuating limit for this specific connection; 0 when
+// it has none (Unlimited).
 func (ys *YamuxSession) CurrentCap() int {
 	ys.mu.RLock()
 	defer ys.mu.RUnlock()
@@ -253,7 +311,7 @@ func (ys *YamuxSession) Age() time.Duration {
 // CumulativeBytes reports total bytes moved over this connection's whole lifetime
 // (never reset), used for the transfer-budget retirement.
 func (ys *YamuxSession) CumulativeBytes() uint64 {
-	return atomic.LoadUint64(&ys.cumulativeBytes)
+	return ys.cumulativeBytes.Load()
 }
 
 func (ys *YamuxSession) IdleTime() time.Duration {

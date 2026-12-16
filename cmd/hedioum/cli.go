@@ -20,6 +20,8 @@ func runSubcommand(name string, args []string) {
 		printVersion()
 	case "setup-foreign":
 		cmdSetupForeign(args)
+	case "show-token":
+		cmdShowToken(args)
 	case "setup-iran":
 		cmdSetupIran(args)
 	case "add-node":
@@ -84,6 +86,7 @@ Usage:
 
   hedioum-tunnel edit-foreign [flags]    Edit the foreign config in place (only the
       flags you pass change; token kept unless --token/--rotate-token)
+  hedioum-tunnel show-token              Print this foreign node's pairing token again
   hedioum-tunnel setup-iran   [flags]    Write the Iran (hub) config with one node
   hedioum-tunnel add-node     [flags]    Append a foreign node to the hub config
       --alias NAME  --target HOST:PORT  --socks-port N  --token HEX

@@ -3,6 +3,7 @@ package pool
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"math/rand"
 	"net"
 	"sync"
@@ -14,15 +15,16 @@ import (
 )
 
 const (
-	defaultMaxConns = 15
-	defaultMinConns = 10
-	staggerDelay    = 500 * time.Millisecond
+	// DefaultMinConns is a hub's warm pool when its configuration names none. Kept
+	// small: every pipe is one more long flow to the same server.
+	DefaultMinConns = 6
 	healthCheckFreq = 10 * time.Second
 
-	// Draining grace: an actively-transferring pipe (a live download/call) is never
-	// force-closed before the hard ceiling — new traffic already uses fresh pipes,
-	// so the retiring pipe just finishes its existing streams. Only an empty or idle
-	// pipe closes quickly; the hard ceiling is a final backstop against a stream that
+	// Draining grace: a pipe whose streams still move data (a download, a call, a chat
+	// socket that sends now and then) is never force-closed before the hard ceiling —
+	// new traffic already uses fresh pipes, so the retiring pipe just finishes its
+	// existing streams. Only an empty pipe, or one on which no byte moved for this
+	// long, closes early; the hard ceiling is a final backstop against a stream that
 	// lingers forever (which would otherwise leak file descriptors).
 	drainSoftGrace   = 90 * time.Second
 	drainHardCeiling = 30 * time.Minute
@@ -56,7 +58,7 @@ type DialFunc func() (*yamux.Session, string, error)
 type PoolStats struct {
 	ActiveConns   int
 	DrainingConns int
-	TotalMbps     int
+	TotalMbps     float64 // over the last health check, in the units of the per-pipe cap
 }
 
 // NodePool manages an auto-scaling pool of Yamux sessions to a single foreign server.
@@ -72,8 +74,14 @@ type NodePool struct {
 	lifecycle      LifecyclePolicy
 	sessions       []*YamuxSession
 	mu             sync.RWMutex
-	currentMbps    int32 // Atomic total bandwidth of this pool for dashboard monitoring
+	currentMbps    atomic.Uint64 // math.Float64bits of the pool's total, for the dashboard
 	shutdown       chan struct{}
+	gate           *dialGate    // shared with the server's other sub-pool (gate.go)
+	adaptive       bool         // see adaptive.go
+	dialing        atomic.Int32 // dials in flight
+	lost           func()       // adaptive mode: a pipe stopped answering
+	watch          *stallLog    // adaptive TCP pool: logs streams that stand still (stall.go)
+	evaluated      time.Time    // the last health check; only that check touches it
 }
 
 // UDP sub-pool sizing. UDP rides a SEPARATE set of (still SSH-masked TCP)
@@ -106,7 +114,7 @@ func NewHubManager() *HubManager {
 }
 
 // newNodePool builds and starts a monitored connection pool.
-func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, dialer DialFunc, lifecycle LifecyclePolicy) *NodePool {
+func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, dialer DialFunc, lifecycle LifecyclePolicy, gate *dialGate, lost func()) *NodePool {
 	pool := &NodePool{
 		Alias:          cfg.Alias,
 		label:          label,
@@ -119,6 +127,12 @@ func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, d
 		lifecycle:      lifecycle,
 		sessions:       make([]*YamuxSession, 0, maxConns),
 		shutdown:       make(chan struct{}),
+		gate:           gate,
+		adaptive:       lost != nil,
+		lost:           lost,
+	}
+	if pool.adaptive && label == "tcp" {
+		pool.watch = newStallLog(cfg.Alias, label)
 	}
 	go pool.monitorAndScale() // dedicated watchdog for this pool
 	return pool
@@ -131,7 +145,7 @@ func (hm *HubManager) RegisterNode(cfg config.ForeignNode, dialer DialFunc) {
 
 	minConns := cfg.MinConnections
 	if minConns < 1 {
-		minConns = defaultMinConns
+		minConns = DefaultMinConns
 	}
 	maxConns := cfg.MaxConnections
 	if maxConns < minConns {
@@ -141,10 +155,54 @@ func (hm *HubManager) RegisterNode(cfg config.ForeignNode, dialer DialFunc) {
 	// Per-server lifecycle personality, seeded from this node's secret auth token:
 	// each server churns with different aggregate statistics, unguessable from outside.
 	lifecycle := NewLifecyclePolicy(cfg.AuthToken)
+	gate := newDialGate(hubDialSlots, hubDialMaxWait)
 
 	hm.pools[cfg.Alias] = &nodePools{
-		tcp: newNodePool(cfg, "tcp", minConns, maxConns, dialer, lifecycle),
-		udp: newNodePool(cfg, "udp", udpMinConns, udpMaxConns, dialer, lifecycle),
+		tcp: newNodePool(cfg, "tcp", minConns, maxConns, dialer, lifecycle, gate, nil),
+		udp: newNodePool(cfg, "udp", udpMinConns, udpMaxConns, dialer, lifecycle, gate, nil),
+	}
+}
+
+// RegisterNodeSized is RegisterNode with an explicit UDP sub-pool size and adaptive
+// pools (see adaptive.go), for a client with a single user.
+func (hm *HubManager) RegisterNodeSized(cfg config.ForeignNode, dialer DialFunc, udpMin, udpMax int) {
+	lifecycle := NewLifecyclePolicy(cfg.AuthToken)
+	// The sub-pools share one server: an idle pipe of the other one would go on
+	// counting as a connection long after the server is gone.
+	lost := func() { hm.check(cfg.Alias, stallSuspect) }
+	gate := newDialGate(userDialSlots, userDialMaxWait)
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+	hm.pools[cfg.Alias] = &nodePools{
+		tcp: newNodePool(cfg, "tcp", cfg.MinConnections, cfg.MaxConnections, dialer, lifecycle, gate, lost),
+		udp: newNodePool(cfg, "udp", udpMin, udpMax, dialer, lifecycle, gate, lost),
+	}
+}
+
+// Close stops every pool and closes its connections. The manager is not reusable.
+func (hm *HubManager) Close() {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+	for alias, np := range hm.pools {
+		np.tcp.stop()
+		np.udp.stop()
+		delete(hm.pools, alias)
+	}
+}
+
+// stop closes the live connections at once and ends the watchdog. A dial already in
+// flight is closed when it completes (see dialOne).
+func (np *NodePool) stop() {
+	close(np.shutdown)
+	np.cleanup()
+}
+
+func (np *NodePool) stopped() bool {
+	select {
+	case <-np.shutdown:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -176,32 +234,34 @@ func (hm *HubManager) lookup(nodeAlias string) (*nodePools, error) {
 	return np, nil
 }
 
-// getStreamLeastLoaded routes the new logical stream to the active physical connection handling the fewest streams.
+// openTries bounds how many pipes one new stream tries.
+const openTries = 3
+
+// getStreamLeastLoaded routes the new logical stream to the active physical connection
+// that suits it best (see pick). The stream is opened outside the lock: a pipe whose
+// send buffer is full blocks there, and must not hold up streams on the other pipes. A
+// pipe that cannot open it (closed meanwhile, or at yamux's stream limit) is skipped and
+// the next best tried.
 func (np *NodePool) getStreamLeastLoaded() (net.Conn, error) {
-	np.mu.RLock()
-	defer np.mu.RUnlock()
-
-	var bestSession *YamuxSession
-	minStreams := int(^uint(0) >> 1) // Max Int value
-
-	for _, s := range np.sessions {
-		// Do not route new traffic to dead or draining connections
-		if s.IsClosed() || s.IsDraining() {
-			continue
+	var tried []*YamuxSession
+	for {
+		np.mu.RLock()
+		best := np.pick(tried)
+		np.mu.RUnlock()
+		if best == nil {
+			return nil, errors.New("no active connections available in the pool")
 		}
-
-		activeStreams := s.ActiveStreams()
-		if activeStreams < minStreams {
-			minStreams = activeStreams
-			bestSession = s
+		best.asked()
+		began := time.Now()
+		s, err := best.OpenStream()
+		np.streamOpened(best, began)
+		if err == nil {
+			return s, nil
+		}
+		if tried = append(tried, best); len(tried) >= openTries {
+			return nil, err
 		}
 	}
-
-	if bestSession == nil {
-		return nil, errors.New("no active connections available in the pool")
-	}
-
-	return bestSession.OpenStream()
 }
 
 // monitorAndScale is the core watchdog evaluating bandwidth, Chaos evasion, and scale dynamics.
@@ -209,8 +269,13 @@ func (np *NodePool) monitorAndScale() {
 	ticker := time.NewTicker(healthCheckFreq)
 	defer ticker.Stop()
 
-	// Initial warmup based on dynamic MinConnections
-	np.replenishPool(np.minConnections)
+	// Initial warmup based on dynamic MinConnections. Neither waits here: the dials run
+	// on their own, so the watchdog keeps its rhythm whatever the server does.
+	if np.adaptive {
+		go np.watchAdaptive()
+	} else {
+		np.spawnDials(np.minConnections)
+	}
 
 	for {
 		select {
@@ -229,9 +294,15 @@ func (np *NodePool) evaluateHealthAndScale() {
 	var retainedSessions []*YamuxSession
 
 	dynamicIdleLimit := time.Duration(rand.Intn(61)+60) * time.Second
+	now := time.Now()
+	interval := healthCheckFreq.Seconds()
+	if !np.evaluated.IsZero() {
+		interval = max(now.Sub(np.evaluated).Seconds(), 0.001)
+	}
+	np.evaluated = now
 	needsScaleUp := false
 	activeCount := 0
-	totalPoolMbps := 0
+	totalPoolMbps := 0.0
 
 	// 1. Analyze all sessions
 	for _, s := range np.sessions {
@@ -240,11 +311,25 @@ func (np *NodePool) evaluateHealthAndScale() {
 			continue
 		}
 
-		// Calculate bandwidth (Mbps) over the last check interval
-		bytesLastInterval := s.GetAndResetBytes()
-		intervalSeconds := uint64(healthCheckFreq.Seconds())
-		mbps := int((bytesLastInterval * 8) / (1024 * 1024 * intervalSeconds))
+		// The pipe's rate over the last check, in bytes and without rounding: a pipe
+		// carrying 900 kbit/s is not idle. mbps is in the cap's units (bytesPerCapMbps).
+		bps := float64(s.GetAndResetBytes()) / interval
+		mbps := bps / bytesPerCapMbps
 		totalPoolMbps += mbps
+		if !np.adaptive {
+			s.setLoad(bps * 8 / 1e6) // what pick weighs; adaptive pools measure it every second
+		}
+		// Whether the pipe is idle. A draining pipe closes only once no byte moved on it
+		// for the grace: a call, a slow video or a socket an app keeps open between two
+		// messages is not idle (see quietFor). An active one is scaled down when it moved
+		// almost nothing and got no new stream for a while; an adaptive pool waits for
+		// silence there too.
+		quiet := s.quietFor(now)
+		drainIdle := quiet > drainSoftGrace
+		scaleDownIdle := mbps < 1 && s.IdleTime() > dynamicIdleLimit
+		if np.adaptive {
+			scaleDownIdle = quiet > dynamicIdleLimit
+		}
 
 		// Randomize speed limits to evade pattern matching (and update Token Bucket)
 		s.UpdateChaosLimit()
@@ -267,12 +352,12 @@ func (np *NodePool) evaluateHealthAndScale() {
 					"mimic", s.mimicType, "age", s.Age().Round(time.Second), "mb", s.CumulativeBytes()/(1024*1024))
 			} else {
 				// Scale-Up trigger: If this connection is pushing beyond 80% of its Chaos Cap
-				if mbps >= int(float64(cap)*0.8) {
+				if nearCap(mbps, cap) {
 					needsScaleUp = true
 				}
 
 				// Scale-Down logic: Drop excess connections that are barely moving traffic
-				if activeCount > np.minConnections && mbps < 1 && s.IdleTime() > dynamicIdleLimit {
+				if activeCount > np.minConnections && scaleDownIdle {
 					s.SetDraining() // Shift to Draining (Wait for logical streams to drop to zero)
 					activeCount--
 					slog.Info("scaled down: connection draining (idle/low load)", "node", np.Alias, "pool", np.label)
@@ -284,7 +369,7 @@ func (np *NodePool) evaluateHealthAndScale() {
 			// finishes — we never cut a live download/call to satisfy retirement.
 			streams := s.ActiveStreams()
 			drainedFor := s.DrainingFor()
-			if shouldCloseDraining(streams, drainedFor, mbps < 1) {
+			if shouldCloseDraining(streams, drainedFor, drainIdle) {
 				s.Close()
 				slog.Info("draining complete: connection closed", "node", np.Alias, "pool", np.label,
 					"streams", streams, "drained_for", drainedFor.Round(time.Second))
@@ -296,28 +381,33 @@ func (np *NodePool) evaluateHealthAndScale() {
 	}
 
 	np.sessions = retainedSessions
-	atomic.StoreInt32(&np.currentMbps, int32(totalPoolMbps))
+	np.currentMbps.Store(math.Float64bits(totalPoolMbps))
 	np.mu.Unlock()
 
 	// 2. Execute Scale-Up if triggered by heavy load
-	if needsScaleUp {
-		np.executeScaleUp()
+	if np.adaptive {
+		return // watchAdaptive adds pipes
 	}
 
 	// 3. Guarantee baseline availability based on ACTIVE connections only. Draining
 	// pipes are "on their way out" and never block replenishment — this is what keeps
-	// the pool from starving when retiring pipes are slow to drain (issue #23).
+	// the pool from starving when retiring pipes are slow to drain (issue #23). Dials
+	// still under way count: a slow handshake must not make every tick add more.
 	np.mu.RLock()
 	currentActive := np.activeCountLocked()
 	np.mu.RUnlock()
+	dialing := int(np.dialing.Load())
 
 	// Watchdog: a node with zero active pipes is a starved pool — surface it and
-	// re-warm immediately (the replenish below does the actual healing).
+	// re-warm (the dials below do the actual healing, paced by the gate).
 	if currentActive == 0 {
 		slog.Warn("watchdog: pool has no active connections — re-warming", "node", np.Alias, "pool", np.label)
 	}
-	if currentActive < np.minConnections {
-		np.replenishPool(np.minConnections - currentActive)
+	switch {
+	case currentActive+dialing < np.minConnections:
+		np.spawnDials(np.minConnections - currentActive - dialing)
+	case needsScaleUp && dialing == 0:
+		np.executeScaleUp(currentActive)
 	}
 }
 
@@ -332,25 +422,32 @@ func (np *NodePool) activeCountLocked() int {
 	return n
 }
 
-// evictOldestDrainingLocked force-closes and removes the pipe that has been draining
-// the longest, to free a slot for a fresh active pipe at the total-session cap.
-// Returns false if there is no draining pipe to evict. Caller holds np.mu.
+// evictOldestDrainingLocked force-closes and removes a draining pipe to free a slot for
+// a fresh active pipe at the total-session cap: the one that cuts least, which is one
+// without streams, else the one quiet longest, else the one draining longest. Returns
+// false if there is no draining pipe to evict. Caller holds np.mu.
 func (np *NodePool) evictOldestDrainingLocked() bool {
 	idx := -1
-	var oldest time.Duration
+	var bestEmpty bool
+	var bestQuiet, oldest time.Duration
+	now := time.Now()
 	for i, s := range np.sessions {
-		if s.IsDraining() {
-			if d := s.DrainingFor(); idx == -1 || d > oldest {
-				idx, oldest = i, d
-			}
+		if !s.IsDraining() {
+			continue
+		}
+		empty, quiet, d := s.ActiveStreams() == 0, s.quietFor(now), s.DrainingFor()
+		better := idx == -1 || empty && !bestEmpty ||
+			empty == bestEmpty && (quiet > bestQuiet || quiet == bestQuiet && d > oldest)
+		if better {
+			idx, bestEmpty, bestQuiet, oldest = i, empty, quiet, d
 		}
 	}
 	if idx == -1 {
 		return false
 	}
 	np.sessions[idx].Close()
-	slog.Info("evicted oldest draining connection to free a slot", "node", np.Alias, "pool", np.label,
-		"drained_for", oldest.Round(time.Second))
+	slog.Info("evicted a draining connection to free a slot", "node", np.Alias, "pool", np.label,
+		"drained_for", oldest.Round(time.Second), "quiet_for", bestQuiet.Round(time.Second))
 	np.sessions = append(np.sessions[:idx], np.sessions[idx+1:]...)
 	return true
 }
@@ -360,50 +457,81 @@ func (np *NodePool) evictOldestDrainingLocked() bool {
 // pipe would just re-retire it (churn for nothing), and always dialing fresh keeps
 // the mimic mix rotating, which is the point. Gated on the ACTIVE count so draining
 // pipes never block scale-up.
-func (np *NodePool) executeScaleUp() {
-	np.mu.RLock()
-	activeConns := np.activeCountLocked()
-	np.mu.RUnlock()
-
+func (np *NodePool) executeScaleUp(activeConns int) {
 	if activeConns < np.maxConnections {
-		np.replenishPool(1)
+		np.spawnDials(1)
 	} else {
 		slog.Warn("max active connections reached", "node", np.Alias, "pool", np.label, "max", np.maxConnections)
 	}
 }
 
-func (np *NodePool) replenishPool(needed int) {
-	for i := 0; i < needed; i++ {
-		time.Sleep(staggerDelay)
-
-		rawYamuxSession, mimicType, err := np.dialer()
-		if err == nil && rawYamuxSession != nil {
-
-			// Initialize with our customized Chaos Wrapper (Token Bucket + protocol-aware
-			// retirement budget are rolled inside).
-			wrappedSession := NewYamuxSession(rawYamuxSession, np.baseLimitMbps, np.jitterMbps, mimicType, np.lifecycle)
-
-			np.mu.Lock()
-			// Admit a fresh ACTIVE pipe when we still need one. Gating on active count
-			// is the fix for issue #23. At the total-session cap, evict the oldest
-			// draining pipe (they are on their way out) to make room, so the pool can
-			// always reach maxConnections active pipes without ever exceeding the cap
-			// or starving.
-			switch {
-			case np.activeCountLocked() >= np.maxConnections:
-				wrappedSession.Close() // enough active pipes already
-			case len(np.sessions) >= maxTotalFactor*np.maxConnections && !np.evictOldestDrainingLocked():
-				wrappedSession.Close() // at the cap with nothing to evict (fail-safe; can't happen while active < max)
-			default:
-				np.sessions = append(np.sessions, wrappedSession)
-				slog.Info("scaled up: dialed new connection", "node", np.Alias, "pool", np.label,
-					"active", np.activeCountLocked(), "total", len(np.sessions), "max", np.maxConnections)
-			}
-			np.mu.Unlock()
-		} else {
-			slog.Warn("failed to dial new connection", "node", np.Alias, "pool", np.label, "err", err)
+// spawnDials starts n dials, each at its own random moment 0.3-2.5 s after the one
+// before (the first at once), so a warm-up is no burst of connections in a fixed
+// rhythm. The gate decides how many run at once and holds them back after failures.
+func (np *NodePool) spawnDials(n int) {
+	np.dialing.Add(int32(n))
+	var at time.Duration
+	for i := range n {
+		if i > 0 {
+			at += warmupGap()
 		}
+		go func(after time.Duration) {
+			defer np.dialing.Add(-1)
+			if sleepUnless(np.shutdown, after) {
+				np.gatedDial()
+			}
+		}(at)
 	}
+}
+
+func warmupGap() time.Duration {
+	return 300*time.Millisecond + time.Duration(rand.Int63n(int64(2200*time.Millisecond)))
+}
+
+// gatedDial dials one pipe when the gate lets it.
+func (np *NodePool) gatedDial() {
+	if np.gate.acquire(np.shutdown) {
+		np.gate.release(np.dialOne())
+	}
+}
+
+// dialOne dials one physical connection and admits it to the pool. It reports whether
+// the dial reached the server, whether or not the pool kept the pipe.
+func (np *NodePool) dialOne() bool {
+	if np.stopped() {
+		return true // not a failure: no backoff for the other sub-pool
+	}
+	rawYamuxSession, mimicType, err := np.dialer()
+	if err == nil && rawYamuxSession != nil {
+
+		// Initialize with our customized Chaos Wrapper (Token Bucket + protocol-aware
+		// retirement budget are rolled inside).
+		wrappedSession := NewYamuxSession(rawYamuxSession, np.baseLimitMbps, np.jitterMbps, mimicType, np.lifecycle)
+		wrappedSession.watched = np.watch // before any stream can open on it
+
+		np.mu.Lock()
+		// Admit a fresh ACTIVE pipe when we still need one. Gating on active count
+		// is the fix for issue #23. At the total-session cap, evict the oldest
+		// draining pipe (they are on their way out) to make room, so the pool can
+		// always reach maxConnections active pipes without ever exceeding the cap
+		// or starving.
+		switch {
+		case np.stopped():
+			wrappedSession.Close()
+		case np.activeCountLocked() >= np.maxConnections:
+			wrappedSession.Close() // enough active pipes already
+		case len(np.sessions) >= maxTotalFactor*np.maxConnections && !np.evictOldestDrainingLocked():
+			wrappedSession.Close() // at the cap with nothing to evict (fail-safe; can't happen while active < max)
+		default:
+			np.sessions = append(np.sessions, wrappedSession)
+			slog.Info("scaled up: dialed new connection", "node", np.Alias, "pool", np.label, "pipe", wrappedSession.id,
+				"mimic", mimicType, "active", np.activeCountLocked(), "total", len(np.sessions), "max", np.maxConnections)
+		}
+		np.mu.Unlock()
+		return true
+	}
+	slog.Warn("failed to dial new connection", "node", np.Alias, "pool", np.label, "err", err)
+	return false
 }
 
 // GetStats returns aggregated telemetry (TCP + UDP sub-pools) for the dashboard.
@@ -419,6 +547,74 @@ func (hm *HubManager) GetStats(nodeAlias string) PoolStats {
 		DrainingConns: tcp.DrainingConns + udp.DrainingConns,
 		TotalMbps:     tcp.TotalMbps + udp.TotalMbps,
 	}
+}
+
+// PipesByMimic counts a node's active pipes per mimic type, over both sub-pools.
+func (hm *HubManager) PipesByMimic(nodeAlias string) map[string]int {
+	out := map[string]int{}
+	np, err := hm.lookup(nodeAlias)
+	if err != nil {
+		return out
+	}
+	for _, p := range []*NodePool{np.tcp, np.udp} {
+		p.mu.RLock()
+		for _, s := range p.sessions {
+			if s.IsActive() {
+				out[s.mimicType]++
+			}
+		}
+		p.mu.RUnlock()
+	}
+	return out
+}
+
+// Check tests every pipe of an adaptive node now and drops those that do not answer. It
+// also ends any wait between dials: the network may have changed.
+func (hm *HubManager) Check(nodeAlias string) {
+	if np, err := hm.lookup(nodeAlias); err == nil {
+		np.tcp.gate.reset() // one gate for both sub-pools
+	}
+	hm.check(nodeAlias, 0)
+}
+
+// check tests the pipes that have been quiet for at least this long.
+func (hm *HubManager) check(nodeAlias string, quiet time.Duration) {
+	np, err := hm.lookup(nodeAlias)
+	if err != nil {
+		return
+	}
+	for _, p := range []*NodePool{np.tcp, np.udp} {
+		p.mu.RLock()
+		for _, s := range p.sessions {
+			if !s.IsClosed() && time.Since(time.Unix(0, s.heardAt())) >= quiet && s.probing.CompareAndSwap(false, true) {
+				go p.probePipe(s)
+			}
+		}
+		p.mu.RUnlock()
+	}
+}
+
+// Ping times a round trip to the node. The UDP sub-pool comes first: no download fills
+// its pipes, so nothing queues ahead of the ping.
+func (hm *HubManager) Ping(nodeAlias string) (time.Duration, error) {
+	np, err := hm.lookup(nodeAlias)
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range []*NodePool{np.udp, np.tcp} {
+		p.mu.RLock()
+		var s *YamuxSession
+		for _, x := range p.sessions {
+			if x.IsActive() && !x.IsClosed() && (s == nil || x.ActiveStreams() < s.ActiveStreams()) {
+				s = x
+			}
+		}
+		p.mu.RUnlock()
+		if s != nil {
+			return s.session.Ping()
+		}
+	}
+	return 0, errors.New("no active connections available in the pool")
 }
 
 // stats snapshots one pool's connection counts and bandwidth.
@@ -437,7 +633,7 @@ func (np *NodePool) stats() PoolStats {
 	return PoolStats{
 		ActiveConns:   active,
 		DrainingConns: draining,
-		TotalMbps:     int(atomic.LoadInt32(&np.currentMbps)),
+		TotalMbps:     math.Float64frombits(np.currentMbps.Load()),
 	}
 }
 
@@ -448,4 +644,13 @@ func (np *NodePool) cleanup() {
 		session.Close()
 	}
 	np.sessions = nil
+}
+
+// nearCap reports whether a pipe carrying mbps under cap is busy enough to add another.
+// A pipe without a cap (0) counts as busy from unlimitedScaleMbps on, never from 0.
+func nearCap(mbps float64, cap int) bool {
+	if cap <= 0 {
+		cap = unlimitedScaleMbps
+	}
+	return mbps >= float64(cap)*0.8
 }

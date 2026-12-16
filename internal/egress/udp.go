@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -228,7 +229,7 @@ func (a *udpAssoc) socketLocked(isV4 bool) (*net.UDPConn, error) {
 	if egressBindIP != nil && (egressBindIP.To4() != nil) == isV4 {
 		laddr = &net.UDPAddr{IP: egressBindIP}
 	}
-	c, err := net.ListenUDP(network, laddr)
+	c, err := listenUDP(network, laddr)
 	if err != nil {
 		return nil, err
 	}
@@ -389,4 +390,21 @@ func (a *udpAssoc) janitor(stop <-chan struct{}) {
 			a.mu.Unlock()
 		}
 	}
+}
+
+// listenUDP opens an association's socket. Only the e2e build sets dialControl, to keep
+// the server's own traffic off the interface of a client under test on the same machine.
+func listenUDP(network string, laddr *net.UDPAddr) (*net.UDPConn, error) {
+	if dialControl == nil {
+		return net.ListenUDP(network, laddr)
+	}
+	addr := ":0"
+	if laddr != nil {
+		addr = laddr.String()
+	}
+	pc, err := (&net.ListenConfig{Control: dialControl}).ListenPacket(context.Background(), network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return pc.(*net.UDPConn), nil
 }

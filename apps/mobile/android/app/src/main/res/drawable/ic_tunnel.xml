@@ -1,0 +1,8 @@
+<!-- The shield with the H cut out; each stroke of the H is 2 dp (48 of 580) so it reads at 24 dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="580" android:viewportHeight="580">
+    <group android:translateX="-222" android:translateY="-225">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M512,250 C448,297 378,324 297,330 C288,550 356,705 512,780 C668,705 736,550 727,330 C646,324 576,297 512,250 Z M410,398 H458 V486 H566 V398 H614 V622 H566 V534 H458 V622 H410 Z" />
+    </group>
+</vector>

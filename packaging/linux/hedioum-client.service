@@ -1,0 +1,29 @@
+[Unit]
+Description=Hedioum client
+Documentation=https://github.com/hedioum/Hedioum-Pool-Tunnel
+# Early, so that a kill switch from before a restart closes before the network is up.
+Before=network-pre.target
+Wants=network-pre.target
+After=dbus.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/hedioum-client helper
+Restart=always
+RestartSec=2
+StateDirectory=hedioum-client
+StateDirectoryMode=0700
+LogsDirectory=hedioum-client
+LogsDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+ProtectSystem=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
