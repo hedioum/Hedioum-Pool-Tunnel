@@ -28,7 +28,9 @@ hub and no separate SOCKS or VPN client. Download them from the
 2. **Install the app** for your device (below).
 3. **Add the server.** Paste the token. Or scan the QR code that another Hedioum app
    shows under "Share this server": with the camera on Android; the desktop apps read
-   the QR code from a picture.
+   the QR code from a picture. On a server of v0.13 or newer, Share makes a separate user
+   for the person you share with, so you can limit or remove them later
+   ([Users](SERVER.md#users)).
 4. **Press the big button.** The app connects and blocks the internet whenever the tunnel is
    down.
 

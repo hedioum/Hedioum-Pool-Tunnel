@@ -481,11 +481,16 @@ func validSNIKey(s string) bool {
 // are the public ports (front-proxied listeners keep theirs), so it is the same token
 // setup-foreign prints.
 func foreignPairingToken(cfg *config.AppConfig, exitIP string) string {
+	return foreignPairingTokenFor(cfg, exitIP, cfg.AuthToken)
+}
+
+// foreignPairingTokenFor is the pairing token with another auth key (a user's).
+func foreignPairingTokenFor(cfg *config.AppConfig, exitIP, key string) string {
 	eps := map[string]int{}
 	for _, m := range cfg.Mimics {
 		eps[m.Type] = m.Port
 	}
-	return pairing.Encode(pairing.Token{ExitIP: exitIP, AuthKey: cfg.AuthToken, Persona: cfg.Persona, SNI: foreignSNI(cfg), Endpoints: eps})
+	return pairing.Encode(pairing.Token{ExitIP: exitIP, AuthKey: key, Persona: cfg.Persona, SNI: foreignSNI(cfg), Endpoints: eps})
 }
 
 // cmdPairingToken prints the pairing token of the current foreign config.

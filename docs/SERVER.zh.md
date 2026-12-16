@@ -40,6 +40,31 @@
     hedioum-tunnel speedtest --node DE-01       # 真实的无整形出口吞吐（中枢）
     hedioum-tunnel check-ip                     # 出口 IP 信誉：CLEAN / LIKELY-FLAGGED（境外；在 hub 上经 --node 的隧道检测）
 
+<a id="users"></a>
+
+## 👥 用户（境外服务器，v0.13+）
+
+给每个人一把自己的密钥，而不是服务器自身的令牌。用户令牌可在所有 Hedioum 应用中使用，不会改变
+服务器的外观，并且可以单独限制或删除。
+
+    sudo hedioum-tunnel users add ali --quota 50G --days 30 --devices 2   # 打印 ali 的令牌和二维码
+    sudo hedioum-tunnel users                                             # 列表：状态、已用流量、限制
+    sudo hedioum-tunnel users show ali                                    # 再次显示令牌和二维码
+    sudo hedioum-tunnel users set ali --quota 100G --expires 2027-03-01   # 修改限制（--disable / --enable）
+    sudo hedioum-tunnel users reset-usage ali                             # 流量从零重新计算
+    sudo hedioum-tunnel users reset-key ali                               # 新令牌；旧令牌失效
+    sudo hedioum-tunnel users remove ali                                  # 令牌立即失效
+
+- **限制：** `--quota` 上下行合计（`500M`、`50G`、`none`）；`--days` 或 `--expires` 设定到期时间；
+  `--devices` 限制同时使用该用户的地址数。
+- 超出限制的用户仍能连接，应用会说明原因（“流量已用完”“已过期”“设备过多”）。已删除的用户对服务器
+  而言是陌生人。
+- 运行中的服务器几秒内即可读取更改，无需重启。用户及其流量保存在 `/etc/hedioum/users/`（Docker
+  中同样位于数据卷内）。
+- 应用中的 **Share this server** 在 v0.13+ 服务器上会创建新用户，因此服务器自身的令牌永远不会离开
+  所有者的设备。新用户名为 `share-MMDD-xxxx`；可用 `users set` 加以限制。
+- hub（服务器到服务器）仍使用服务器自身的令牌。
+
 <a id="dashboard"></a>
 
 ## ⚙️ 管理面板

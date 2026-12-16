@@ -14,7 +14,9 @@ import (
 // the securestream AEAD handshake. Unauthenticated peers are routed to a real
 // sshd decoy. It wraps the (battle-tested) PerformServerHandshake.
 type SSHMimic struct {
-	Token     string
+	Token string // the master key (legacy-hub grace and the default key set)
+	// Keys, if set, lists every key that opens the server, the master first (users).
+	Keys      func() []string
 	Filter    *securestream.ReplayFilter
 	DecoyAddr string
 	// Banner returns the SSH banner to present; it should mirror the real decoy
@@ -37,7 +39,11 @@ func (m *SSHMimic) Accept(conn net.Conn) (net.Conn, net.Conn, error) {
 	if m.Banner != nil {
 		banner = m.Banner()
 	}
-	return performServerHandshake(conn, m.Token, m.Filter, banner, m.Compat)
+	var keys []string
+	if m.Keys != nil {
+		keys = m.Keys()
+	}
+	return performServerHandshake(conn, m.Token, keys, m.Filter, banner, m.Compat)
 }
 
 // ProxyDecoy bridges an unauthorized peer to the real sshd. Because our mimic

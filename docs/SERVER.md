@@ -49,6 +49,32 @@ rollback-safe (`hedioum-tunnel update`, or `update --file <path>` when GitHub is
     hedioum-tunnel speedtest --node DE-01 --mimic tls     # real un-shaped egress throughput (hub)
     hedioum-tunnel check-ip                               # egress IP reputation: CLEAN / LIKELY-FLAGGED (foreign; on a hub, through --node's tunnel)
 
+<a id="users"></a>
+
+## 👥 Users (foreign, v0.13+)
+
+Give each person a key of their own instead of the server's token. A user's token works in
+every Hedioum app, never changes how the server looks, and can be limited or removed alone.
+
+    sudo hedioum-tunnel users add ali --quota 50G --days 30 --devices 2   # prints ali's token and QR code
+    sudo hedioum-tunnel users                                             # list: state, traffic used, limits
+    sudo hedioum-tunnel users show ali                                    # the token and QR code again
+    sudo hedioum-tunnel users set ali --quota 100G --expires 2027-03-01   # change limits (--disable / --enable)
+    sudo hedioum-tunnel users reset-usage ali                             # count from zero again
+    sudo hedioum-tunnel users reset-key ali                               # new token; the old one stops working
+    sudo hedioum-tunnel users remove ali                                  # the token stops working at once
+
+- **Limits:** `--quota` counts both directions together (`500M`, `50G`, `none`); `--days` or
+  `--expires` sets the end; `--devices` limits how many addresses use the user at once.
+- A user over a limit still connects, and the app says why ("traffic used up", "expired",
+  "too many devices"). A removed user is a stranger to the server.
+- The running server picks changes up within seconds, without a restart. Users and their
+  traffic live in `/etc/hedioum/users/` (inside the Docker volume too).
+- **Share this server** in the apps makes a new user on a v0.13+ server, so the server's own
+  token never leaves the owner's device. The new user is named `share-MMDD-xxxx`; limit it
+  with `users set`.
+- Hubs (server-to-server) keep using the server's own token.
+
 <a id="dashboard"></a>
 
 ## ⚙️ Management Dashboard

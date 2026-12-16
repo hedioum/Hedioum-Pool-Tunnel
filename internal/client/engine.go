@@ -173,6 +173,9 @@ type Event struct {
 	Cert string `json:"cert,omitempty"`
 	// What the server said about itself once connected; nil until it answered.
 	ServerVer *ServerVer `json:"server_version,omitempty"`
+	// What the server said about the key in use (traffic used, end date); nil until it
+	// answered, and always from a server older than v0.13.
+	Account *Account `json:"account,omitempty"`
 }
 
 const (
@@ -201,6 +204,8 @@ type engine struct {
 	pingGen   atomic.Int32 // counts reconnects
 	speed     speedTester
 	serverVer atomic.Pointer[ServerVer]
+	account   accountWatch
+	refused   chan error // the server refuses the key (expired, out of traffic, ...)
 }
 
 // placeOf is an exit address and, once known, where it is.
@@ -216,7 +221,7 @@ func RunEngine(ctx context.Context, cfg EngineConfig, emit func(Event)) (err err
 }
 
 func newEngine(cfg EngineConfig, emit func(Event)) *engine {
-	e := &engine{cfg: cfg, conf: cfg.System, emit: emit, physical: &Physical{}}
+	e := &engine{cfg: cfg, conf: cfg.System, emit: emit, physical: &Physical{}, refused: make(chan error, 1)}
 	if e.conf == nil {
 		e.conf = NewSystem(cfg.StateDir)
 	}
@@ -333,6 +338,7 @@ func (e *engine) set(ev Event) {
 	ev.Ping = e.ping.Load()
 	ev.Speed = e.speed.result.Load()
 	ev.ServerVer = e.serverVer.Load()
+	ev.Account = e.account.last.Load()
 	ev.Rx, ev.Tx = e.physical.Traffic()
 	e.last = ev
 	e.emit(ev)
@@ -470,6 +476,9 @@ func (e *engine) supervise(ctx context.Context) error {
 			check = true
 		case <-health.C:
 			check = true
+			e.account.ask(ctx, e.hub, e.refuse)
+		case err := <-e.refused:
+			return err
 		}
 		// Look at the clock whatever woke us: after a sleep every channel is ready at
 		// once, and the pipes are dead even if the network looks the same.
@@ -600,6 +609,14 @@ func (e *engine) tunnelClient() *http.Client {
 	}}
 }
 
+// refuse hands the server's refusal of the key to whoever waits for it.
+func (e *engine) refuse(err error) {
+	select {
+	case e.refused <- err:
+	default:
+	}
+}
+
 // waitForExit returns the public address seen through the tunnel, retrying until it
 // works. This is the proof that the token is right and the server really forwards.
 func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, error) {
@@ -619,12 +636,18 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 				return "", coded(CodeUnreachable, errors.New("the server accepts connections but does not forward traffic"))
 			}
 			return "", coded(CodeUnreachable, errors.New("the server did not answer on any port"))
+		case err := <-e.refused:
+			return "", err
 		case <-failed:
 			try.Reset(400 * time.Millisecond)
+			e.account.ask(ctx, e.hub, e.refuse) // a refused key looks like this from here
 		case <-try.C:
 			if e.hub.Stats().ActiveConns == 0 {
 				try.Reset(100 * time.Millisecond)
 				continue
+			}
+			if i == 0 {
+				e.account.ask(ctx, e.hub, e.refuse)
 			}
 			// A slow site must not hold up the connection: ask the next one meanwhile.
 			try.Reset(2500 * time.Millisecond)

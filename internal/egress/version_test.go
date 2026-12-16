@@ -13,7 +13,7 @@ func TestVersionStream(t *testing.T) {
 	defer func() { Version = "" }()
 	client, server := net.Pipe()
 	defer client.Close()
-	go handleLogicalStream(server)
+	go handleLogicalStream(server, nil)
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 	if err := tunproto.WriteVersionRequest(client, tunproto.Protocol); err != nil {
 		t.Fatal(err)
@@ -29,7 +29,7 @@ func TestVersionStream(t *testing.T) {
 func TestUnknownStreamClosed(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
-	go handleLogicalStream(server)
+	go handleLogicalStream(server, nil)
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := client.Write([]byte{0x7f}); err != nil {
 		t.Fatal(err)

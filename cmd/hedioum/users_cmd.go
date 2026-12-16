@@ -1,0 +1,346 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/fatih/color"
+	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/qrcode"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
+)
+
+const usersHelp = `Users: people who connect with a key of their own (foreign only).
+
+  hedioum-tunnel users [list]
+  hedioum-tunnel users add NAME [--quota 50G] [--days 30 | --expires 2027-01-31] [--devices 2] [--public-ip IP]
+  hedioum-tunnel users show NAME [--public-ip IP] [--no-qr]   print the user's pairing token and QR code
+  hedioum-tunnel users set NAME [--quota 50G|none] [--days N | --expires DATE|never] [--devices N] [--disable | --enable]
+  hedioum-tunnel users remove NAME            the user's token stops working at once
+  hedioum-tunnel users reset-key NAME         a new token; the old one stops working
+  hedioum-tunnel users reset-usage NAME       start counting the user's traffic from zero
+
+A user's token works in every Hedioum app, like the server's own token, but never
+changes how the server looks, and can be limited or removed alone. --quota counts
+both directions together (K, M, G, T; 1G = 1024 MiB). --devices limits how many
+addresses use the user at once. The running server picks the changes up within
+seconds, without a restart.
+`
+
+func cmdUsers(args []string) {
+	op := "list"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		op, args = args[0], args[1:]
+	}
+	if op == "help" || op == "-h" || op == "--help" {
+		fmt.Print(usersHelp)
+		return
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		fail("cannot read the configuration (run as root): %v", err)
+	}
+	if cfg.Role != "foreign" {
+		fail("users live on a foreign server; this machine is not one")
+	}
+	book, err := users.LoadBook(cfg.AuthToken)
+	if err != nil {
+		fail("%v", err)
+	}
+	switch op {
+	case "list", "ls":
+		listUsers(book)
+	case "add":
+		name, fs, lim, pub, _ := userFlags("add", args)
+		u, err := book.Add(name, lim.limits(fs))
+		saveBook(book, err)
+		color.Green("[✓] User %s added.", u.Name)
+		printUserToken(cfg, u, *pub, true)
+	case "show":
+		name, _, _, pub, noQR := userFlags("show", args)
+		i := config.UserIndex(book.Users, name)
+		if i < 0 {
+			fail("no user called %q", name)
+		}
+		printUserToken(cfg, book.Users[i], *pub, !*noQR)
+	case "set":
+		name, fs, lim, _, _ := userFlags("set", args)
+		u, err := book.Set(name, lim.limits(fs))
+		saveBook(book, err)
+		color.Green("[✓] User %s: %s.", u.Name, describeLimits(u))
+	case "remove", "rm", "delete":
+		name, _, _, _, _ := userFlags("remove", args)
+		saveBook(book, book.Remove(name))
+		color.Green("[✓] User %s removed; their token no longer works.", name)
+	case "reset-key":
+		name, _, _, pub, _ := userFlags("reset-key", args)
+		u, err := book.ResetKey(name)
+		saveBook(book, err)
+		color.Green("[✓] User %s has a new key; the old token no longer works.", u.Name)
+		printUserToken(cfg, u, *pub, true)
+	case "reset-usage":
+		name, _, _, _, _ := userFlags("reset-usage", args)
+		_, err := book.ResetUsage(name)
+		saveBook(book, err)
+		color.Green("[✓] The traffic of %s counts from zero again.", name)
+	default:
+		color.Red("[x] Unknown users command %q", op)
+		fmt.Print(usersHelp)
+		os.Exit(2)
+	}
+}
+
+func saveBook(book *users.Book, err error) {
+	if err == nil {
+		err = book.Save()
+	}
+	if err != nil {
+		fail("%v", err)
+	}
+}
+
+// limitFlags are the limit flags as typed; only the ones given change.
+type limitFlags struct {
+	quota, expires, days *string
+	devices              *int
+	disable, enable      *bool
+}
+
+func userFlags(op string, args []string) (name string, fs *flag.FlagSet, lim limitFlags, publicIP *string, noQR *bool) {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		fail("users %s needs a user name (see 'hedioum-tunnel users help')", op)
+	}
+	name, args = args[0], args[1:]
+	fs = flag.NewFlagSet("users "+op, flag.ExitOnError)
+	lim.quota = fs.String("quota", "", "traffic allowed, both ways together: 50G, 500M, none")
+	lim.days = fs.String("days", "", "days from now until the user stops working")
+	lim.expires = fs.String("expires", "", "date the user stops working (YYYY-MM-DD, UTC) or never")
+	lim.devices = fs.Int("devices", -1, "devices (addresses) at once; 0 = no limit")
+	lim.disable = fs.Bool("disable", false, "stop the user without removing them")
+	lim.enable = fs.Bool("enable", false, "let a disabled user in again")
+	publicIP = fs.String("public-ip", "", "this server's public IP for the token (auto-detected if empty)")
+	noQR = fs.Bool("no-qr", false, "print only the token")
+	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		fail("unexpected %q (flags go after the name)", strings.Join(fs.Args(), " "))
+	}
+	return name, fs, lim, publicIP, noQR
+}
+
+func (lf limitFlags) limits(fs *flag.FlagSet) users.Limits {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	var l users.Limits
+	if set["quota"] {
+		q, err := parseQuota(*lf.quota)
+		if err != nil {
+			fail("--quota: %v", err)
+		}
+		l.QuotaBytes = &q
+	}
+	if set["days"] && set["expires"] {
+		fail("give --days or --expires, not both")
+	}
+	if set["days"] {
+		d, err := strconv.Atoi(*lf.days)
+		if err != nil || d < 1 || d > 36500 {
+			fail("--days: a whole number of days, 1 or more")
+		}
+		t := time.Now().UTC().Add(time.Duration(d) * 24 * time.Hour).Truncate(time.Second)
+		l.Expires = &t
+	}
+	if set["expires"] {
+		var t time.Time
+		if v := strings.ToLower(*lf.expires); v != "never" && v != "none" {
+			var err error
+			if t, err = time.Parse("2006-01-02", *lf.expires); err != nil {
+				fail("--expires: a date like 2027-01-31, or never")
+			}
+		}
+		l.Expires = &t
+	}
+	if set["devices"] {
+		if *lf.devices < 0 {
+			fail("--devices cannot be negative")
+		}
+		l.MaxDevices = lf.devices
+	}
+	if *lf.disable && *lf.enable {
+		fail("give --disable or --enable, not both")
+	}
+	if *lf.disable || *lf.enable {
+		v := *lf.disable
+		l.Disabled = &v
+	}
+	return l
+}
+
+// parseQuota reads 50G, 500M, 1.5T, 0 or none (binary units).
+func parseQuota(s string) (int64, error) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if s == "" || s == "0" || s == "NONE" || s == "UNLIMITED" {
+		return 0, nil
+	}
+	s = strings.TrimSuffix(strings.TrimSuffix(s, "B"), "I")
+	mult := map[byte]float64{'K': 1 << 10, 'M': 1 << 20, 'G': 1 << 30, 'T': 1 << 40}
+	m, ok := mult[s[len(s)-1]]
+	if !ok {
+		return 0, errors.New("use a size like 500M, 50G or 1T, or none")
+	}
+	v, err := strconv.ParseFloat(s[:len(s)-1], 64)
+	if err != nil || v <= 0 || v*m > 1<<62 {
+		return 0, errors.New("use a size like 500M, 50G or 1T, or none")
+	}
+	return int64(v * m), nil
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit; v /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func describeLimits(u config.User) string {
+	var parts []string
+	if u.Disabled {
+		parts = append(parts, "disabled")
+	}
+	if u.QuotaBytes > 0 {
+		parts = append(parts, "quota "+humanBytes(u.QuotaBytes))
+	}
+	if !u.Expires.IsZero() {
+		parts = append(parts, "until "+u.Expires.UTC().Format("2006-01-02 15:04")+" UTC")
+	}
+	if u.MaxDevices > 0 {
+		parts = append(parts, fmt.Sprintf("%d device(s)", u.MaxDevices))
+	}
+	if len(parts) == 0 {
+		return "no limits"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// usageFile reads what the running server last saved (at most a minute old).
+func usageFile() map[string]struct {
+	Up       int64 `json:"up"`
+	Down     int64 `json:"down"`
+	LastSeen int64 `json:"last_seen"`
+} {
+	out := map[string]struct {
+		Up       int64 `json:"up"`
+		Down     int64 `json:"down"`
+		LastSeen int64 `json:"last_seen"`
+	}{}
+	if b, err := os.ReadFile(filepath.Join(config.UsersDir(), "usage.json")); err == nil {
+		_ = json.Unmarshal(b, &out)
+	}
+	return out
+}
+
+func listUsers(book *users.Book) {
+	if len(book.Users) == 0 {
+		fmt.Println("No users yet. Add one with: hedioum-tunnel users add NAME")
+		return
+	}
+	use := usageFile()
+	now := time.Now()
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tSTATE\tUSED\tQUOTA\tEXPIRES\tDEVICES\tLAST SEEN")
+	for _, u := range book.Users {
+		us := use[u.Name]
+		used := us.Up + us.Down
+		state := "ok"
+		switch {
+		case u.Disabled:
+			state = "disabled"
+		case !u.Expires.IsZero() && !now.Before(u.Expires):
+			state = "expired"
+		case u.QuotaBytes > 0 && used >= u.QuotaBytes:
+			state = "quota used up"
+		}
+		quota, expires, devices, seen := "-", "-", "-", "never"
+		if u.QuotaBytes > 0 {
+			quota = humanBytes(u.QuotaBytes)
+		}
+		if !u.Expires.IsZero() {
+			expires = u.Expires.UTC().Format("2006-01-02")
+		}
+		if u.MaxDevices > 0 {
+			devices = strconv.Itoa(u.MaxDevices)
+		}
+		if us.LastSeen > 0 {
+			seen = time.Unix(us.LastSeen, 0).UTC().Format("2006-01-02 15:04")
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, state, humanBytes(used), quota, expires, devices, seen)
+	}
+	_ = w.Flush()
+	fmt.Println("\nUsage is what the server saved last (at most a minute old).")
+}
+
+func printUserToken(cfg *config.AppConfig, u config.User, publicIP string, qr bool) {
+	ip := publicIP
+	if ip == "" {
+		detected, err := sysutil.GetPublicIPv4()
+		if err != nil {
+			fail("public IP not detected; pass --public-ip <ip>")
+		}
+		ip = detected
+	} else if err := validIP(ip); err != nil {
+		fail("--public-ip: %v", err)
+	}
+	token := foreignPairingTokenFor(cfg, ip, u.Key)
+	fmt.Printf("\nLimits: %s\n\nPairing token of %s (paste it in the app, or scan the QR code):\n\n%s\n", describeLimits(u), u.Name, token)
+	if qr {
+		if art, err := qrArt(token); err == nil {
+			fmt.Println()
+			fmt.Print(art)
+		}
+	}
+}
+
+// qrArt draws a QR code with half blocks, two rows of modules per line, dark on light.
+func qrArt(text string) (string, error) {
+	m, err := qrcode.NewQRCodeWriter().Encode(text, gozxing.BarcodeFormat_QR_CODE, 0, 0,
+		map[gozxing.EncodeHintType]any{gozxing.EncodeHintType_MARGIN: 2})
+	if err != nil {
+		return "", err
+	}
+	w, h := m.GetWidth(), m.GetHeight()
+	var b strings.Builder
+	for y := 0; y < h; y += 2 {
+		for x := 0; x < w; x++ {
+			top := m.Get(x, y)
+			bottom := y+1 < h && m.Get(x, y+1)
+			switch {
+			case top && bottom:
+				b.WriteRune(' ')
+			case top:
+				b.WriteRune('▄')
+			case bottom:
+				b.WriteRune('▀')
+			default:
+				b.WriteRune('█')
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
+}

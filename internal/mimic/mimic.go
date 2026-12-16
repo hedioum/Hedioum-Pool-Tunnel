@@ -42,3 +42,19 @@ type ClientMimic interface {
 	// Name is the mimic's protocol label.
 	Name() string
 }
+
+// KeyConn is an authenticated conn that knows which key the peer proved.
+type KeyConn struct {
+	net.Conn
+	Key string
+}
+
+func withKey(c net.Conn, key string) net.Conn { return &KeyConn{Conn: c, Key: key} }
+
+// KeyOf returns the key an authenticated conn from Accept was opened with, or "".
+func KeyOf(c net.Conn) string {
+	if k, ok := c.(*KeyConn); ok {
+		return k.Key
+	}
+	return ""
+}

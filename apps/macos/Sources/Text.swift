@@ -191,6 +191,18 @@ struct T {
                         "سرور جواب نمی‌دهد. روشن بودن سرور را بررسی کنید. اگر وای‌فای عمومی است، اول اینجا قطع کنید و وارد صفحه‌ی ورود وای‌فای شوید.")
         case "other_vpn": return self("Another VPN is on. Turn it off and try again.", "یک VPN دیگر روشن است. خاموشش کنید و دوباره امتحان کنید.")
         case "bad_token": return self("The pairing token is not valid.", "توکن اتصال معتبر نیست.")
+        case "account_disabled":
+            return self("The server's owner has turned this connection off. Ask them to turn it on again.",
+                        "صاحب سرور این اتصال را خاموش کرده است. از او بخواهید دوباره روشنش کند.")
+        case "account_expired":
+            return self("This connection has expired. Ask the server's owner to extend it.",
+                        "مهلت این اتصال تمام شده است. از صاحب سرور بخواهید تمدیدش کند.")
+        case "account_quota":
+            return self("The traffic of this connection is used up. Ask the server's owner for more.",
+                        "حجم این اتصال تمام شده است. از صاحب سرور بخواهید حجم بیشتری بدهد.")
+        case "account_devices":
+            return self("This connection is in use on as many devices as it allows. Disconnect one of them; this one tries again by itself.",
+                        "این اتصال روی حداکثر تعداد دستگاه مجاز در حال استفاده است. یکی را قطع کنید؛ این دستگاه خودش دوباره تلاش می‌کند.")
         case "permission": return self("macOS refused the network change. Save a report and send it to support.", "macOS اجازه‌ی تغییر شبکه را نداد. گزارش را ذخیره کنید و بفرستید.")
         default: return text
         }

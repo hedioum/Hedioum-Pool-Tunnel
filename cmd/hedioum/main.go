@@ -170,9 +170,15 @@ func handleOpenFirewall() {
 		return
 	}
 	// The sandboxed daemon can write only /etc/hedioum/tls (its certificate
-	// cache); create it here, where /etc/hedioum is still writable.
+	// cache) and /etc/hedioum/users; create them here, where /etc/hedioum is
+	// still writable.
 	if err := os.MkdirAll(tlsCacheDir, 0700); err != nil {
 		color.Yellow("[-] Could not create %s: %v", tlsCacheDir, err)
+	}
+	// ... and the users directory (the users file and their usage), which the
+	// daemon writes when the owner's app manages users through the tunnel.
+	if err := os.MkdirAll(config.UsersDir(), 0700); err != nil {
+		color.Yellow("[-] Could not create %s: %v", config.UsersDir(), err)
 	}
 
 	if usesLocalSSHDecoy(cfg) {

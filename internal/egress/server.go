@@ -23,6 +23,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tlscert"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
 )
 
 const (
@@ -154,6 +155,25 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	apacheVer, mysqlVer := mimic.DetectHost()
 	slog.Info("decoy software versions", "apache", apacheVer, "mysql", mysqlVer)
 
+	masterKey = cfg.AuthToken
+	userList, err := config.LoadUsers()
+	if err == nil {
+		err = config.ValidateUsers(masterKey, userList)
+	}
+	if err != nil {
+		// The owner and the hubs still get in; the users wait for a usable file.
+		slog.Error("the users file cannot be used; only the owner's key works until it is fixed", "path", config.UsersPath(), "err", err)
+		userList = nil
+	}
+	accounts = users.New(masterKey, userList, usagePath())
+	stopAccounts := make(chan struct{})
+	accountsDone := make(chan struct{})
+	go func() { accounts.Run(stopAccounts); close(accountsDone) }()
+	go watchUsers(config.UsersPath())
+	if len(userList) > 0 {
+		slog.Info("users with keys of their own", "count", len(userList))
+	}
+
 	compat = mimic.NewCompat(cfg.LegacyHubs, legacyHubPath)
 	slog.Info("grace for hubs of v0.11 and older", "legacy_hubs", cfg.LegacyHubs, "active", compat.Grace())
 
@@ -185,6 +205,8 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	}
 
 	sysutil.WaitForTerminationSignal() // block until terminated (see helper)
+	close(stopAccounts)
+	<-accountsDone // the usage of the last minute is saved
 	return nil
 }
 
@@ -332,6 +354,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 	tlsMimic := func(d func(net.Conn)) *mimic.TLSMimic {
 		return &mimic.TLSMimic{
 			Token:          cfg.AuthToken,
+			Keys:           accounts.Keys,
 			Filter:         filter,
 			GetCertificate: certMgr.GetCertificate,
 			NextProtos:     certMgr.NextProtos(),
@@ -399,7 +422,7 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 		// Mirror the real sshd banner so a genuine SSH client routed to the decoy
 		// completes key exchange; kept fresh across boot races / sshd upgrades.
 		banner := newDecoyBannerMirror(sshDecoy)
-		return &mimic.SSHMimic{Token: cfg.AuthToken, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: compat,
+		return &mimic.SSHMimic{Token: cfg.AuthToken, Keys: accounts.Keys, Filter: filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: compat,
 			Penalty: sshPenaltyFor(sshDecoy)}, nil
 	}
 }
@@ -483,6 +506,22 @@ func handleIncomingConnection(conn, raw net.Conn, m mimic.ServerMimic, label str
 		return
 	}
 	release()
+	// Whose pipe this is. A key removed between the handshake and now is a stranger.
+	var session *yamux.Session
+	var closing sync.Mutex
+	acct := accounts.Open(mimic.KeyOf(secureConn), clientIP, func() {
+		closing.Lock()
+		defer closing.Unlock()
+		if session != nil {
+			session.Close()
+		} else {
+			secureConn.Close()
+		}
+	})
+	if acct == nil {
+		secureConn.Close()
+		return
+	}
 	authedSources.Add(netx.SourceKey(clientIP))
 	netx.SetKeepAlive(raw) // a hub's pipe: the tunnel's keep-alive from now on
 
@@ -492,21 +531,28 @@ func handleIncomingConnection(conn, raw net.Conn, m mimic.ServerMimic, label str
 	yamuxCfg.MaxStreamWindowSize = 4 * 1024 * 1024
 	yamuxCfg.StreamCloseTimeout = 3 * time.Minute
 
-	session, err := yamux.Server(netx.CoalesceYamux(netx.IdleTimeout(secureConn, pipeIdleTimeout)), yamuxCfg)
+	closing.Lock()
+	s, err := yamux.Server(netx.CoalesceYamux(netx.IdleTimeout(acct.Conn(secureConn), pipeIdleTimeout)), yamuxCfg)
+	session = s
+	closing.Unlock()
 	if err != nil {
+		acct.Close()
 		secureConn.Close()
 		return
 	}
 	go keepTrusted(session, netx.SourceKey(clientIP))
 
-	slog.Debug("authentic hub connection established", "client_ip", clientIP, "mimic", label)
+	slog.Debug("authentic hub connection established", "client_ip", clientIP, "mimic", label, "user", acct.User())
 
 	// 3. Accept logical streams from the Hub and route them to the open internet
-	go handleYamuxSession(session)
+	go func() {
+		handleYamuxSession(session, acct)
+		acct.Close()
+	}()
 }
 
 // handleYamuxSession accepts individual user streams multiplexed over the single physical link.
-func handleYamuxSession(session *yamux.Session) {
+func handleYamuxSession(session *yamux.Session, acct *users.Session) {
 	// Bound the streams one session may hold open: each can buffer up to the
 	// receive window, so an unbounded count is unbounded memory.
 	slots := make(chan struct{}, maxStreamsPerSession)
@@ -526,7 +572,7 @@ func handleYamuxSession(session *yamux.Session) {
 		}
 		go func() {
 			defer func() { <-slots }()
-			handleLogicalStream(stream)
+			handleLogicalStream(stream, acct)
 		}()
 	}
 }
@@ -545,12 +591,35 @@ const streamHeaderTimeout = 30 * time.Second
 
 // handleLogicalStream dispatches a logical stream on its leading type byte:
 // TCP CONNECT is piped to the internet; UDP ASSOCIATE is relayed as datagrams.
-func handleLogicalStream(stream net.Conn) {
+//
+// acct is the pipe's user (nil = the owner). A user who may not use the server right
+// now (expired, out of traffic, ...) gets every stream closed except the questions
+// about the server and about the account, so the app can say why.
+func handleLogicalStream(stream net.Conn, acct *users.Session) {
 	defer stream.Close()
 
 	_ = stream.SetReadDeadline(time.Now().Add(streamHeaderTimeout))
 	streamType, err := tunproto.ReadStreamType(stream)
 	if err != nil {
+		return
+	}
+	switch streamType {
+	case tunproto.StreamVersion:
+		_ = stream.SetReadDeadline(time.Time{})
+		handleVersionStream(stream)
+		return
+	case tunproto.StreamAccount:
+		_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
+		_ = tunproto.WriteJSON(stream, acct.Account())
+		return
+	case tunproto.StreamAdmin:
+		if acct.Owner() {
+			handleAdminStream(stream)
+		}
+		return
+	}
+	if st := acct.Allow(); st != users.OK {
+		slog.Debug("stream refused", "user", acct.User(), "reason", st)
 		return
 	}
 	if streamType == tunproto.StreamTCP {
@@ -569,8 +638,6 @@ func handleLogicalStream(stream net.Conn) {
 		handleUDPStream(stream)
 	case tunproto.StreamSpeedtest:
 		handleSpeedtestStream(stream)
-	case tunproto.StreamVersion:
-		handleVersionStream(stream)
 	default:
 		// Unknown stream type: drop.
 	}

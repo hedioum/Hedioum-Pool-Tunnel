@@ -261,15 +261,31 @@ func (h *Helper) handle(req Request) Response {
 		}
 		h.mu.Unlock()
 	case "share":
-		// The one way a token leaves the service: its owner hands the server on.
+		// The one way a token leaves the service: its owner hands the server on. A
+		// server that keeps users makes a new one for it (ShareToken).
 		h.mu.Lock()
 		err = errors.New("unknown server")
+		var pending *SharedUser
 		for _, s := range h.store.Servers {
 			if s.ID == req.ID {
-				text, err = s.Token, nil
+				text, pending, err = s.Token, s.Shared, nil
 			}
 		}
 		h.mu.Unlock()
+		if err == nil {
+			var made *SharedUser
+			text, made, err = makeShareToken(context.Background(), text, req.Name, pending)
+			if err == nil && made != nil && made != pending {
+				_ = h.change(false, func(st *Store) error {
+					for i := range st.Servers {
+						if st.Servers[i].ID == req.ID {
+							st.Servers[i].Shared = made
+						}
+					}
+					return nil
+				})
+			}
+		}
 	case jobCheck, jobInstall, jobRollback: // run on; the status follows them
 		err = h.upd.start(req.Cmd)
 	case "diag":
@@ -447,7 +463,8 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 			state = StateReconnecting
 		}
 		switch ErrorCode(err) {
-		case CodeBadToken, CodeOtherVPN, CodePermission: // retrying cannot help
+		case CodeBadToken, CodeOtherVPN, CodePermission, // retrying cannot help
+			CodeAccountDisabled, CodeAccountExpired, CodeAccountQuota: // until the owner changes the user
 			h.publish(Event{State: StateError, Code: ErrorCode(err), Error: err.Error()})
 			<-ctx.Done()
 			return

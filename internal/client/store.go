@@ -23,6 +23,8 @@ type Server struct {
 	Setup bool   `json:"setup,omitempty"` // this app installed Hedioum on it
 	// What the server last said about itself, to warn before the next connection.
 	Seen *ServerVer `json:"seen,omitempty"`
+	// The user the last Share made on this server (servers that keep users).
+	Shared *SharedUser `json:"shared,omitempty"`
 }
 
 // ip is the server's address, or "" when the token names it by a host name.
