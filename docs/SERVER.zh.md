@@ -1,0 +1,88 @@
+🌐 **[🇬🇧 English](SERVER.md)** · **[🇮🇷 فارسی](SERVER.fa.md)** · **[🇷🇺 Русский](SERVER.ru.md)** · **🇨🇳 中文** · **[↩ 返回 README](../README.zh.md)**
+
+# 🖥 服务器：安装、管理与 Docker
+
+<a id="install"></a>
+
+## 🚀 安装与更新
+
+二进制文件自给自足：它自行安装 systemd 服务、打开防火墙并管理配置——因此 `install.sh` 只是一个轻量引导程序（检测架构 → 下载 → 运行二进制）。
+
+先安装**境外（出口）节点**以生成境内节点所需的令牌。完整指南见 **[docs/DEPLOY.md](DEPLOY.md)**。
+
+### 一键安装（GitHub 可达时）
+在每台 VPS 以 root 运行（先境外）：
+
+    bash <(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)
+
+### 手动安装（GitHub 被封时）
+把对应架构的二进制（`hedioum-tunnel` / `hedioum-tunnel-arm64`）复制到服务器，然后：
+
+    chmod +x hedioum-tunnel && ./hedioum-tunnel install && hedioum-tunnel
+
+### 非交互式（自动化）
+
+    hedioum-tunnel install
+    hedioum-tunnel setup-foreign --persona auto --move-ssh --domain vpn.example.com   # 境外；打印配对令牌
+    hedioum-tunnel setup-iran   --alias DE-01 --token <PAIRING_TOKEN> --socks-port 40001   # 粘贴令牌；加 --tun --dns 可暴露 TUN 接口
+    systemctl start hedioum.service
+
+`--persona auto|cpanel|directadmin|devops` 选择一个一致的身份（SSH + 9 个伪装）；`--mimics all`（或逗号分隔列表）仍可用于显式集合。`setup-foreign` 打印自包含的**配对令牌**——把它粘贴到 `setup-iran`，出口 IP、端口与人格便会自动配置好（无需 `--target-ip`/`--mimics`）。`--domain` 可选（真实 Let's Encrypt 证书）。在中枢上加 `--tun`（与 `--dns`）以暴露一个 TUN 接口 + 无泄漏的 `:53` 解析器。更新可安全回滚（`hedioum-tunnel update`，GitHub 被封时用 `update --file <path>`）。
+
+**就地编辑节点**（仅改你传入的字段；令牌保持不变，除非 `--token`/`--rotate-token`）：
+
+    hedioum-tunnel edit-foreign --tls-port 2087 --decoy-style directadmin   # 境外
+    hedioum-tunnel edit-node --alias DE-01 --bw 12                          # 境内中枢
+
+### 诊断
+
+    hedioum-tunnel probe     --node DE-01       # 每种伪装的可达性（中枢）
+    hedioum-tunnel speedtest --node DE-01       # 真实的无整形出口吞吐（中枢）
+    hedioum-tunnel check-ip                     # 出口 IP 信誉：CLEAN / LIKELY-FLAGGED（境外；在 hub 上经 --node 的隧道检测）
+
+<a id="dashboard"></a>
+
+## ⚙️ 管理面板
+
+随时从终端运行交互式面板：
+
+    hedioum-tunnel
+
+**面板功能：**
+- 查看活动出口连接池、每个节点的端点（伪装 → 目标）以及实时的抗 DPI 动态（限速与抖动）。
+- 实时监控守护进程日志中的 Scale-Up/Down 事件与带宽用量。
+- 动态添加、**编辑**或删除境外节点（编辑时每个字段预填当前值——回车即保留），并可就地**编辑境外节点配置**。
+- 直接从菜单运行 **Speedtest**、**Probe**（每种伪装的可达性）和 **check-ip**（出口 IP 信誉）。
+- 安全自更新（获取最新 GitHub 版本）。
+- 彻底卸载并清除守护进程。
+
+<a id="docker"></a>
+
+## 🐳 Docker 与 MikroTik
+
+Hedioum 以极小的多架构（`amd64/arm64/armv7`）`FROM scratch` 镜像（~17 MB）发布于
+`ghcr.io/hedioum/pool-tunnel`。在容器中运行中枢：
+
+    docker run -d --name hedioum --restart unless-stopped \
+      --cap-add NET_ADMIN --device /dev/net/tun \
+      -v /etc/hedioum:/etc/hedioum ghcr.io/hedioum/pool-tunnel:latest
+
+（仅 SOCKS 模式既不需要该 cap 也不需要该 device。）先用一次性运行写入配置，例如
+`docker run --rm -v /etc/hedioum:/etc/hedioum ghcr.io/hedioum/pool-tunnel:latest setup-iran
+--alias FR --token <PAIRING_TOKEN> --socks-port 40001 --tun --dns`。镜像没有 shell，但你仍可
+通过 `docker exec hedioum hedioum-tunnel test --node FR` 运行任意子命令（speedtest、probe、
+edit-node……）；改配置后用 `docker restart hedioum` 生效。
+
+**在 MikroTik/RouterOS 上**，同一镜像运行于 RouterOS 容器中——TUN 与**网关模式**均可用。开启
+`--gateway`，然后在路由器上只需把流量 `mark` 并 `route` 到容器的 veth IP，即可让**整段局域网**
+走隧道（无需改动任何设备）。从一台全新路由器开始的完整分步指南：**[docs/MIKROTIK.zh.md](MIKROTIK.zh.md)**。
+
+<a id="build"></a>
+
+## 🛠 从源码构建
+
+如需手动编译静态二进制：
+
+    git clone https://github.com/hedioum/Hedioum-Pool-Tunnel.git
+    cd Hedioum-Pool-Tunnel
+    make all        # linux amd64 + arm64
