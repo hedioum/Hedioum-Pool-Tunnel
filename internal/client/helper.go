@@ -296,6 +296,9 @@ func (h *Helper) handle(req Request) Response {
 	resp := Response{OK: err == nil, Text: text}
 	if err != nil {
 		resp.Error = err.Error()
+		if c := (*CodedError)(nil); errors.As(err, &c) {
+			resp.Code = c.Code
+		}
 	}
 	st := h.status()
 	resp.Status = &st

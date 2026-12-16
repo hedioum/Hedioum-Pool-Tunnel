@@ -65,15 +65,23 @@ every Hedioum app, never changes how the server looks, and can be limited or rem
     sudo hedioum-tunnel users remove ali                                  # the token stops working at once
 
 - **Limits:** `--quota` counts both directions together (`500M`, `50G`, `none`); `--days` or
-  `--expires` sets the end; `--devices` limits how many addresses use the user at once.
-- A user over a limit still connects, and the app says why ("traffic used up", "expired",
-  "too many devices"). A removed user is a stranger to the server.
+  `--expires LAST-DAY` sets the end; `--devices` limits how many devices use the user at once.
+  A device is an address, counted by its /24 (IPv4) or /64 (IPv6); one that goes quiet stops
+  counting after a minute. Through a relay that only forwards connections, every device has
+  the relay's address, so do not combine the two.
+- A user over a limit still connects, and apps of v0.13 or newer say why ("traffic used up",
+  "expired", "too many devices"); older apps show "the server does not answer". A removed
+  user is a stranger to the server.
 - The running server picks changes up within seconds, without a restart. Users and their
   traffic live in `/etc/hedioum/users/` (inside the Docker volume too).
 - **Share this server** in the apps makes a new user on a v0.13+ server, so the server's own
   token never leaves the owner's device. The new user is named `share-MMDD-xxxx`; limit it
-  with `users set`.
+  with `users set`. Share needs the server reachable from the owner's device.
 - Hubs (server-to-server) keep using the server's own token.
+- **Shared before v0.13?** Anyone who got this server through Share in an older app holds the
+  server's own token: they can connect without limits and manage users. If that is not
+  someone you trust, change the token (`edit-foreign --rotate-token`): the server's look
+  changes with it, and hubs and your own apps need the new token.
 
 <a id="dashboard"></a>
 

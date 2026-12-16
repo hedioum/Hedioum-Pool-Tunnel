@@ -14,6 +14,13 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
 )
 
+// CodeShareFailed: the server answered but could not make a user to share with.
+const CodeShareFailed = "share_failed"
+
+// CodeShareUnreachable: Share needs the server, to make a user there, and it did not
+// answer from here.
+const CodeShareUnreachable = "share_unreachable"
+
 // shareTimeout bounds asking the server for a new user; the service answers a
 // request within 30 s.
 const shareTimeout = 25 * time.Second
@@ -46,7 +53,7 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 	ctx, cancel := context.WithTimeout(ctx, shareTimeout)
 	defer cancel()
 	if err := resolveTargets(ctx, node.Endpoints); err != nil {
-		return "", nil, coded(CodeUnreachable, err)
+		return "", nil, coded(CodeShareUnreachable, err)
 	}
 	node.MinConnections, node.MaxConnections = 1, 1
 	hub := ingress.StartLocalHub(node, 0, 0, nil)
@@ -54,7 +61,7 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 	for hub.Stats().ActiveConns == 0 {
 		select {
 		case <-ctx.Done():
-			return "", nil, coded(CodeUnreachable, errors.New("the server did not answer; a new user could not be made"))
+			return "", nil, coded(CodeShareUnreachable, errors.New("the server did not answer; a new user could not be made"))
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -64,7 +71,7 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 		return token, nil, nil
 	}
 	if err != nil {
-		return "", nil, fmt.Errorf("the server could not list its users: %w", err)
+		return "", nil, coded(CodeShareFailed, fmt.Errorf("the server could not list its users: %w", err))
 	}
 	if pending != nil && name == "" {
 		for _, u := range list.Users {
@@ -79,10 +86,10 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 	}
 	r, err := hub.Admin(ctx, users.AdminRequest{Op: "add", Name: name})
 	if err != nil {
-		return "", nil, fmt.Errorf("the server could not make a new user: %w", err)
+		return "", nil, coded(CodeShareFailed, fmt.Errorf("the server could not make a new user: %w", err))
 	}
 	if r.User == nil || len(r.User.Key) != 32 {
-		return "", nil, errors.New("the server answered without a key")
+		return "", nil, coded(CodeShareFailed, errors.New("the server answered without a key"))
 	}
 	slog.Info("made a new user to share the server with", "user", r.User.Name)
 	t.AuthKey = r.User.Key

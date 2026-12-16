@@ -201,6 +201,14 @@ class T {
       'This connection is in use on as many devices as it allows. Disconnect one of them; this one tries again by itself.',
       'این اتصال روی حداکثر تعداد دستگاه مجاز در حال استفاده است. یکی را قطع کنید؛ این دستگاه خودش دوباره تلاش می‌کند.',
     ),
+    'share_unreachable' => this(
+      'Sharing makes a separate user on the server, and the server does not answer from here. Try again when it is reachable.',
+      'اشتراک یک کاربر جدا روی سرور می‌سازد و سرور از اینجا جواب نمی‌دهد. وقتی سرور در دسترس بود دوباره امتحان کنید.',
+    ),
+    'share_failed' => this(
+      'The server could not make a user to share with. Check its log, or update it.',
+      'سرور نتوانست برای اشتراک کاربر بسازد. لاگ سرور را ببینید یا به‌روزش کنید.',
+    ),
     'bad_code' => this('The code does not open this text. Check both.', 'این کد، این متن را باز نمی‌کند. هر دو را بررسی کنید.'),
     'permission' => this(
       'Android did not allow the VPN. Another VPN may be set to “Always-on” in the phone\'s settings.',

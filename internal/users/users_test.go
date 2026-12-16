@@ -85,10 +85,10 @@ func TestEnforceClosesOnce(t *testing.T) {
 func TestDevices(t *testing.T) {
 	const k = "44444444444444444444444444444444"
 	m := New(master, []config.User{{Name: "two", Key: k, MaxDevices: 2}}, "")
-	a1 := m.Open(k, "10.0.0.1", nil)
-	a2 := m.Open(k, "10.0.0.1", nil) // the same device, a second pipe
-	b := m.Open(k, "10.0.0.2", nil)
-	c := m.Open(k, "10.0.0.3", nil)
+	a1 := m.Open(k, "10.0.1.1", nil)
+	a2 := m.Open(k, "10.0.1.77", nil) // the same phone, another address of its carrier's pool
+	b := m.Open(k, "10.0.2.1", nil)
+	c := m.Open(k, "10.0.3.1", nil)
 	for i, s := range []*Session{a1, a2, b} {
 		if st := s.Allow(); st != OK {
 			t.Fatalf("pipe %d: %s", i, st)
@@ -103,7 +103,7 @@ func TestDevices(t *testing.T) {
 		t.Fatalf("after a device left: %s", st)
 	}
 	// A device that went quiet (no ping for longer than the window) frees its slot.
-	d := m.Open(k, "10.0.0.4", nil)
+	d := m.Open(k, "10.0.4.1", nil)
 	if d.Allow() != Devices {
 		t.Fatal("a fourth device while two are active")
 	}
@@ -113,9 +113,12 @@ func TestDevices(t *testing.T) {
 		t.Fatalf("after the first device went quiet: %s", st)
 	}
 	// Asking about the account does not take a slot.
-	e := m.Open(k, "10.0.0.5", nil)
+	e := m.Open(k, "2001:db8:5::1", nil)
 	if e.Account().State != Devices || e.admitted.Load() {
 		t.Fatal("the account question took a device slot")
+	}
+	if deviceOf("2001:db8:5::1") != deviceOf("2001:db8:5::9:1") || deviceOf("2001:db8:5::1") == deviceOf("2001:db8:6::1") {
+		t.Fatal("IPv6 devices are not counted by /64")
 	}
 }
 

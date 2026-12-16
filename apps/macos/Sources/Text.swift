@@ -203,6 +203,12 @@ struct T {
         case "account_devices":
             return self("This connection is in use on as many devices as it allows. Disconnect one of them; this one tries again by itself.",
                         "این اتصال روی حداکثر تعداد دستگاه مجاز در حال استفاده است. یکی را قطع کنید؛ این دستگاه خودش دوباره تلاش می‌کند.")
+        case "share_unreachable":
+            return self("Sharing makes a separate user on the server, and the server does not answer from here. Try again when it is reachable.",
+                        "اشتراک یک کاربر جدا روی سرور می‌سازد و سرور از اینجا جواب نمی‌دهد. وقتی سرور در دسترس بود دوباره امتحان کنید.")
+        case "share_failed":
+            return self("The server could not make a user to share with. Check its log, or update it.",
+                        "سرور نتوانست برای اشتراک کاربر بسازد. لاگ سرور را ببینید یا به‌روزش کنید.")
         case "permission": return self("macOS refused the network change. Save a report and send it to support.", "macOS اجازه‌ی تغییر شبکه را نداد. گزارش را ذخیره کنید و بفرستید.")
         default: return text
         }

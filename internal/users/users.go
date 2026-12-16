@@ -126,10 +126,15 @@ func (m *Manager) Update(list []config.User) {
 			u = &user{sessions: map[*Session]struct{}{}, state: OK}
 		}
 		u.cfg = cu
-		u.usage = m.usage[cu.Name]
-		if u.usage == nil {
-			u.usage = &counter{}
-			m.usage[cu.Name] = u.usage
+		c := m.usage[cu.Name]
+		if c == nil {
+			c = &counter{}
+			m.usage[cu.Name] = c
+		}
+		if u.usage != c {
+			// Only a user seen for the first time gets here (the name and key of an
+			// existing user stay with one counter), so no open session reads it.
+			u.usage = c
 		}
 		if r := cu.UsageReset.Unix(); !cu.UsageReset.IsZero() && r > u.usage.Reset.Load() {
 			u.usage.Up.Store(0)
@@ -169,8 +174,11 @@ func (m *Manager) Update(list []config.User) {
 // Session is one authenticated pipe.
 type Session struct {
 	m        *Manager
-	u        *user // nil for the master key
+	u        *user    // nil for the master key; its cfg is read under m.mu only
+	name     string   // the user's name when the pipe opened
+	usage    *counter // the user's counter (the same one across reloads)
 	ip       string
+	device   string // what counts as one device: the address, by /24 or /64
 	close    func()
 	active   atomic.Int64 // unix nanoseconds of the last read
 	admitted atomic.Bool  // served a stream: this device holds a device slot
@@ -184,7 +192,7 @@ func (m *Manager) Open(key, ip string, close func()) *Session {
 	if m == nil { // no user book (tests): every pipe is the owner's
 		return &Session{ip: ip, close: close}
 	}
-	s := &Session{m: m, ip: ip, close: close}
+	s := &Session{m: m, ip: ip, device: deviceOf(ip), close: close}
 	s.active.Store(time.Now().UnixNano())
 	if key == m.master {
 		return s
@@ -195,7 +203,7 @@ func (m *Manager) Open(key, ip string, close func()) *Session {
 	if u == nil {
 		return nil
 	}
-	s.u = u
+	s.u, s.name, s.usage = u, u.cfg.Name, u.usage
 	u.sessions[s] = struct{}{}
 	u.usage.Seen.Store(time.Now().Unix())
 	m.dirty = true
@@ -207,10 +215,10 @@ func (s *Session) Owner() bool { return s == nil || s.u == nil }
 
 // User is the session's user name ("" for the owner).
 func (s *Session) User() string {
-	if s == nil || s.u == nil {
+	if s == nil {
 		return ""
 	}
-	return s.u.cfg.Name
+	return s.name
 }
 
 // Close unregisters the session (the pipe is gone).
@@ -249,8 +257,8 @@ func (c *countConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
 		c.s.active.Store(time.Now().UnixNano())
-		if c.s.u != nil {
-			c.s.u.usage.Up.Add(int64(n))
+		if c.s.usage != nil {
+			c.s.usage.Up.Add(int64(n))
 		}
 	}
 	return n, err
@@ -258,8 +266,8 @@ func (c *countConn) Read(p []byte) (int, error) {
 
 func (c *countConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	if n > 0 && c.s.u != nil {
-		c.s.u.usage.Down.Add(int64(n))
+	if n > 0 && c.s.usage != nil {
+		c.s.usage.Down.Add(int64(n))
 	}
 	return n, err
 }
@@ -293,13 +301,28 @@ func (s *Session) check(admit bool) Status {
 // of s's user and are in use.
 func (m *Manager) otherDevicesLocked(s *Session) int {
 	cutoff := time.Now().Add(-activeWindow).UnixNano()
-	ips := map[string]bool{}
+	devs := map[string]bool{}
 	for o := range s.u.sessions {
-		if o.ip != s.ip && o.admitted.Load() && o.active.Load() >= cutoff {
-			ips[o.ip] = true
+		if o.device != s.device && o.admitted.Load() && o.active.Load() >= cutoff {
+			devs[o.device] = true
 		}
 	}
-	return len(ips)
+	return len(devs)
+}
+
+// deviceOf is what counts as one device: the address, widened to its /24 (IPv4) or
+// /64 (IPv6). A phone behind a carrier NAT may show a few addresses of one pool for
+// its pipes, and must not count as several devices; two homes rarely share a /24.
+func deviceOf(ip string) string {
+	a := net.ParseIP(ip)
+	switch {
+	case a == nil:
+		return ip
+	case a.To4() != nil:
+		return a.Mask(net.CIDRMask(24, 32)).String()
+	default:
+		return a.Mask(net.CIDRMask(64, 128)).String()
+	}
 }
 
 func (m *Manager) stateLocked(u *user, now time.Time) Status {
@@ -409,13 +432,13 @@ func (m *Manager) UsageOf(name string) Usage {
 		if u.cfg.Name != name {
 			continue
 		}
-		ips := map[string]bool{}
+		devs := map[string]bool{}
 		for s := range u.sessions {
 			if s.active.Load() >= cutoff {
-				ips[s.ip] = true
+				devs[s.device] = true
 			}
 		}
-		out.Online = len(ips)
+		out.Online = len(devs)
 	}
 	return out
 }
@@ -440,7 +463,7 @@ func (s *Session) Account() Account {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 	c := s.u.cfg
-	return Account{User: c.Name, State: st, Used: s.u.usage.Up.Load() + s.u.usage.Down.Load(),
+	return Account{User: c.Name, State: st, Used: s.usage.Up.Load() + s.usage.Down.Load(),
 		QuotaBytes: c.QuotaBytes, Expires: c.Expires, MaxDevices: c.MaxDevices}
 }
 

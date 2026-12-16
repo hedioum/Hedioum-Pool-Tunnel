@@ -26,15 +26,18 @@ const usersHelp = `Users: people who connect with a key of their own (foreign on
   hedioum-tunnel users [list]
   hedioum-tunnel users add NAME [--quota 50G] [--days 30 | --expires 2027-01-31] [--devices 2] [--public-ip IP]
   hedioum-tunnel users show NAME [--public-ip IP] [--no-qr]   print the user's pairing token and QR code
-  hedioum-tunnel users set NAME [--quota 50G|none] [--days N | --expires DATE|never] [--devices N] [--disable | --enable]
+  hedioum-tunnel users set NAME [--quota 50G|none] [--days N | --expires LAST-DAY|never] [--devices N] [--disable | --enable]
   hedioum-tunnel users remove NAME            the user's token stops working at once
   hedioum-tunnel users reset-key NAME         a new token; the old one stops working
   hedioum-tunnel users reset-usage NAME       start counting the user's traffic from zero
 
 A user's token works in every Hedioum app, like the server's own token, but never
 changes how the server looks, and can be limited or removed alone. --quota counts
-both directions together (K, M, G, T; 1G = 1024 MiB). --devices limits how many
-addresses use the user at once. The running server picks the changes up within
+both directions together (K, M, G, T; 1G = 1024 MiB). --expires names the last day
+the user works (UTC). --devices limits how many devices use the user at once; a
+device is an address, counted by its /24 (IPv4) or /64 (IPv6), and one that went
+quiet stops counting after a minute. Through a relay that forwards connections
+(L4), every device shows the relay's address: do not combine the two. The running server picks the changes up within
 seconds, without a restart.
 `
 
@@ -125,7 +128,7 @@ func userFlags(op string, args []string) (name string, fs *flag.FlagSet, lim lim
 	fs = flag.NewFlagSet("users "+op, flag.ExitOnError)
 	lim.quota = fs.String("quota", "", "traffic allowed, both ways together: 50G, 500M, none")
 	lim.days = fs.String("days", "", "days from now until the user stops working")
-	lim.expires = fs.String("expires", "", "date the user stops working (YYYY-MM-DD, UTC) or never")
+	lim.expires = fs.String("expires", "", "last day the user works (YYYY-MM-DD, UTC), or never")
 	lim.devices = fs.Int("devices", -1, "devices (addresses) at once; 0 = no limit")
 	lim.disable = fs.Bool("disable", false, "stop the user without removing them")
 	lim.enable = fs.Bool("enable", false, "let a disabled user in again")
@@ -167,6 +170,7 @@ func (lf limitFlags) limits(fs *flag.FlagSet) users.Limits {
 			if t, err = time.Parse("2006-01-02", *lf.expires); err != nil {
 				fail("--expires: a date like 2027-01-31, or never")
 			}
+			t = t.Add(24 * time.Hour) // the user works through that whole day (UTC)
 		}
 		l.Expires = &t
 	}
@@ -281,7 +285,7 @@ func listUsers(book *users.Book) {
 			quota = humanBytes(u.QuotaBytes)
 		}
 		if !u.Expires.IsZero() {
-			expires = u.Expires.UTC().Format("2006-01-02")
+			expires = u.Expires.UTC().Format("2006-01-02 15:04")
 		}
 		if u.MaxDevices > 0 {
 			devices = strconv.Itoa(u.MaxDevices)
