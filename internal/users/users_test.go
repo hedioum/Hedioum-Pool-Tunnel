@@ -1,6 +1,7 @@
 package users
 
 import (
+	"encoding/hex"
 	"net"
 	"path/filepath"
 	"sync/atomic"
@@ -119,6 +120,36 @@ func TestDevices(t *testing.T) {
 	}
 	if deviceOf("2001:db8:5::1") != deviceOf("2001:db8:5::9:1") || deviceOf("2001:db8:5::1") == deviceOf("2001:db8:6::1") {
 		t.Fatal("IPv6 devices are not counted by /64")
+	}
+}
+
+// Apps that name their device are counted by that name, not by address: two phones
+// behind one address are two devices, one phone on two networks is one.
+func TestNamedDevices(t *testing.T) {
+	const k = "66666666666666666666666666666666"
+	m := New(master, []config.User{{Name: "one", Key: k, MaxDevices: 1}}, "")
+	phoneA := m.Open(k, "10.0.1.1", nil)
+	phoneA.SetDevice([]byte("phone-a"))
+	if st := phoneA.Allow(); st != OK {
+		t.Fatal(st)
+	}
+	phoneB := m.Open(k, "10.0.1.1", nil) // the same address: a relay, or a home router
+	phoneB.SetDevice([]byte("phone-b"))
+	if st := phoneB.Allow(); st != Devices {
+		t.Fatalf("a second device behind the same address got in: %s", st)
+	}
+	phoneAOnData := m.Open(k, "10.9.9.9", nil)
+	phoneAOnData.SetDevice([]byte("phone-a"))
+	if st := phoneAOnData.Allow(); st != OK {
+		t.Fatalf("one device on two networks was counted twice: %s", st)
+	}
+	// The name is said once, before the pipe is used.
+	phoneAOnData.SetDevice([]byte("phone-c"))
+	if phoneAOnData.device != "id:"+hex.EncodeToString([]byte("phone-a")) {
+		t.Fatal("a pipe changed its device")
+	}
+	if u := m.UsageOf("one"); u.Online != 1 {
+		t.Fatalf("online devices: %d", u.Online)
 	}
 }
 

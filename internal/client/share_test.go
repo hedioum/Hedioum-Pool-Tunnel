@@ -108,4 +108,11 @@ func TestHelperRemembersSharedUser(t *testing.T) {
 	if r := h.handle(Request{Cmd: "share", ID: id}); r.OK || r.Code != CodeShareUnreachable {
 		t.Fatalf("the code did not reach the app: %+v", r)
 	}
+	// Sharing the server's own token asks the server nothing.
+	if r := h.handle(Request{Cmd: "share", ID: id, Owner: true}); !r.OK || r.Text != token || r.Shared != "" {
+		t.Fatalf("own token: %+v", r)
+	}
+	if len(h2.store.Device) != 64 || h2.store.Device != h.store.Device {
+		t.Fatal("the device secret is not kept across a restart")
+	}
 }

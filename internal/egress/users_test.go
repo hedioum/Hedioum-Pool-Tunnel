@@ -169,6 +169,72 @@ func (nopConn) Write(p []byte) (int, error) { return len(p), nil }
 
 // Share in the apps makes a new user on a server that keeps users, and hands a user's
 // own token on as it is.
+// A device id from the app decides what one device is: two installs from the same
+// address are two devices, and a pipe of an app with no id is counted by address.
+func TestDeviceIDEndToEnd(t *testing.T) {
+	const (
+		owner = "00112233445566778899aabbccddeeff"
+		one   = "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+	)
+	dir := t.TempDir()
+	defer config.OverridePath(filepath.Join(dir, "hedioum.json"))()
+	list := []config.User{{Name: "one", Key: one, MaxDevices: 1}}
+	masterKey = owner
+	accounts = users.New(owner, list, usagePath())
+	defer func() { accounts = nil }()
+	defer ingress.SetDeviceSecret(nil)
+	cert, err := tlscert.LoadOrCreate(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	m := &mimic.TLSMimic{Token: owner, Keys: accounts.Keys, Filter: securestream.NewReplayFilter(0),
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handleIncomingConnection(c, c, m, "tls", func() {})
+		}
+	}()
+	install := func(secret string) *ingress.LocalHub {
+		ingress.SetDeviceSecret([]byte(secret))
+		node := config.ForeignNode{Alias: "server", TargetIP: "127.0.0.1", AuthToken: one, MinConnections: 1, MaxConnections: 1,
+			Endpoints: []config.Endpoint{{Target: ln.Addr().String(), Mimic: "tls"}}}
+		hub := ingress.StartLocalHub(node, 0, 0, nil)
+		for end := time.Now().Add(15 * time.Second); hub.Stats().ActiveConns < 1; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("no pipe")
+			}
+		}
+		return hub
+	}
+	a := install("install-a")
+	defer a.Close()
+	if !speedStreamWorks(a) {
+		t.Fatal("the first device was refused")
+	}
+	b := install("install-b") // the same address (loopback), another install
+	defer b.Close()
+	if speedStreamWorks(b) {
+		t.Fatal("a second device behind the same address got in")
+	}
+	if acc, err := b.Account(context.Background()); err != nil || acc.State != users.Devices {
+		t.Fatalf("the second device was not told why: %+v %v", acc, err)
+	}
+	a2 := install("install-a") // the first device again, on another pipe
+	defer a2.Close()
+	if !speedStreamWorks(a2) {
+		t.Fatal("the first device's second pipe was counted as another device")
+	}
+}
+
 func TestShareMakesUser(t *testing.T) {
 	const owner = "00112233445566778899aabbccddeeff"
 	dir := t.TempDir()
@@ -227,5 +293,29 @@ func TestShareMakesUser(t *testing.T) {
 	fwd, none, err := client.ShareToken(context.Background(), shared, "", nil)
 	if err != nil || fwd != shared || none != nil {
 		t.Fatalf("re-share: %v (changed: %v)", err, fwd != shared)
+	}
+
+	// The apps manage users without ever seeing a key, and get a user's token
+	// through share.
+	ctx := context.Background()
+	q, dev := int64(5<<30), 2
+	list, one, err := client.ManageUsers(ctx, token, users.AdminRequest{Op: "add", Name: "sara", Limits: users.Limits{QuotaBytes: &q, MaxDevices: &dev}})
+	if err != nil || one == nil || one.Name != "sara" || one.QuotaBytes != q || list != nil {
+		t.Fatalf("add: %+v %+v %v", list, one, err)
+	}
+	list, _, err = client.ManageUsers(ctx, token, users.AdminRequest{Op: "list"})
+	if err != nil || len(list) != 3 || list[2].Name != "sara" || list[2].MaxDevices != 2 {
+		t.Fatalf("list: %+v %v", list, err)
+	}
+	sara, err := client.UserToken(ctx, token, "sara")
+	if st, _, _ := pairing.Decode(sara); err != nil || st == nil || st.AuthKey == owner || len(st.AuthKey) != 32 {
+		t.Fatalf("sara's token: %v", err)
+	}
+	if _, err := client.UserToken(ctx, token, "nobody"); err == nil {
+		t.Fatal("a token for a user that does not exist")
+	}
+	// A user's token cannot manage users.
+	if _, _, err := client.ManageUsers(ctx, sara, users.AdminRequest{Op: "list"}); client.ErrorCode(err) != client.CodeUsersUnsupported {
+		t.Fatalf("a user managed users: %v", err)
 	}
 }

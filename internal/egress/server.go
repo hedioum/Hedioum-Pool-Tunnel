@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -556,12 +557,37 @@ func handleYamuxSession(session *yamux.Session, acct *users.Session) {
 	// Bound the streams one session may hold open: each can buffer up to the
 	// receive window, so an unbounded count is unbounded memory.
 	slots := make(chan struct{}, maxStreamsPerSession)
-	for {
+	for first := true; ; first = false {
 		stream, err := session.AcceptStream()
 		if err != nil {
 			// Physical connection died or closed
 			session.Close()
 			return
+		}
+		if first {
+			// Apps of v0.13+ name their device on the first stream. It is read here,
+			// before any other stream is served, so the device is known when the
+			// limits are checked; a stream of another type goes on as usual.
+			_ = stream.SetReadDeadline(time.Now().Add(streamHeaderTimeout))
+			streamType, err := tunproto.ReadStreamType(stream)
+			if err != nil {
+				stream.Close()
+				continue
+			}
+			if streamType == tunproto.StreamDevice {
+				id := make([]byte, tunproto.DeviceIDLen)
+				if _, err := io.ReadFull(stream, id); err == nil {
+					acct.SetDevice(id)
+				}
+				stream.Close()
+				continue
+			}
+			slots <- struct{}{}
+			go func() {
+				defer func() { <-slots }()
+				serveStream(stream, streamType, acct)
+			}()
+			continue
 		}
 		select {
 		case slots <- struct{}{}:
@@ -603,6 +629,13 @@ func handleLogicalStream(stream net.Conn, acct *users.Session) {
 	if err != nil {
 		return
 	}
+	serveStream(stream, streamType, acct)
+}
+
+// serveStream serves a logical stream whose type byte has been read; the header
+// deadline is still set.
+func serveStream(stream net.Conn, streamType byte, acct *users.Session) {
+	defer stream.Close()
 	switch streamType {
 	case tunproto.StreamVersion:
 		_ = stream.SetReadDeadline(time.Time{})

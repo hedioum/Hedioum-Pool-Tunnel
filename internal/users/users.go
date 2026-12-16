@@ -7,6 +7,7 @@
 package users
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -178,7 +179,8 @@ type Session struct {
 	name     string   // the user's name when the pipe opened
 	usage    *counter // the user's counter (the same one across reloads)
 	ip       string
-	device   string // what counts as one device: the address, by /24 or /64
+	device   string // what counts as one device: the id the app gave, or the address by /24 or /64; under m.mu
+	named    bool   // the device was named by the app
 	close    func()
 	active   atomic.Int64 // unix nanoseconds of the last read
 	admitted atomic.Bool  // served a stream: this device holds a device slot
@@ -208,6 +210,20 @@ func (m *Manager) Open(key, ip string, close func()) *Session {
 	u.usage.Seen.Store(time.Now().Unix())
 	m.dirty = true
 	return s
+}
+
+// SetDevice counts the session as the device id names instead of by its address.
+// It is said once, before the pipe carries anything; later calls are ignored.
+func (s *Session) SetDevice(id []byte) {
+	if s == nil || s.m == nil || len(id) == 0 {
+		return
+	}
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	if s.named || s.admitted.Load() {
+		return
+	}
+	s.device, s.named = "id:"+hex.EncodeToString(id), true
 }
 
 // Owner reports whether the session uses the master key.
@@ -434,7 +450,7 @@ func (m *Manager) UsageOf(name string) Usage {
 		}
 		devs := map[string]bool{}
 		for s := range u.sessions {
-			if s.active.Load() >= cutoff {
+			if s.admitted.Load() && s.active.Load() >= cutoff { // a refused device is not online
 				devs[s.device] = true
 			}
 		}

@@ -36,7 +36,15 @@ const (
 	// StreamAdmin manages the server's users; only the owner's key may use it
 	// (v0.13+): [0x08][u16 len][JSON request] -> [u16 len][JSON reply].
 	StreamAdmin byte = 0x08
+	// StreamDevice names the device a pipe belongs to, so the server counts a
+	// user's devices by what they are rather than by address (v0.13+). It is the
+	// first stream of a pipe and gets no answer: [0x09][16-byte id]. Older servers
+	// drop it.
+	StreamDevice byte = 0x09
 )
+
+// DeviceIDLen is the length of the id a StreamDevice carries.
+const DeviceIDLen = 16
 
 // maxJSONFrame bounds one JSON frame of the account and admin streams.
 const maxJSONFrame = 64 << 10

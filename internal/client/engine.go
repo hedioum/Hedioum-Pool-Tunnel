@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -141,6 +142,7 @@ type EngineConfig struct {
 	StateDir string   `json:"state_dir"`
 	IranList string   `json:"iran_list,omitempty"` // updated list; empty = the embedded one
 	Server   string   `json:"server,omitempty"`    // known address; under the lock a name cannot be looked up
+	Device   string   `json:"device,omitempty"`    // the installation's secret, hex (Store.Device)
 
 	System System `json:"-"` // nil: this Mac, with a local proxy port
 
@@ -235,6 +237,9 @@ func (e *engine) run(ctx context.Context) (err error) {
 	node, err := ParseToken(e.cfg.Token)
 	if err != nil {
 		return coded(CodeBadToken, err)
+	}
+	if secret, err := hex.DecodeString(e.cfg.Device); err == nil {
+		ingress.SetDeviceSecret(secret)
 	}
 	if e.cfg.System != nil {
 		node.MinConnections = phoneMinPipes
@@ -445,6 +450,9 @@ func (w *wakeClock) slept(now time.Time) bool {
 	return gap > wakeGap
 }
 
+// lookDelay is how long after connecting the ports nobody has tried yet are visited.
+const lookDelay = 2 * time.Second
+
 // supervise reports status and recovers from network changes and sleep.
 func (e *engine) supervise(ctx context.Context) error {
 	routes := make(chan struct{}, 1)
@@ -456,11 +464,15 @@ func (e *engine) supervise(ctx context.Context) error {
 	clock := wakeClock{time.Now().Round(0)}
 	alive := time.Now()
 	defer e.speed.cancel()
+	look := time.NewTimer(lookDelay) // fill in the list of ports once per connection
+	defer look.Stop()
 	for {
 		check := false
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-look.C:
+			go e.hub.Look()
 		case <-status.C:
 		case <-e.cfg.Probe:
 			go e.hub.Probe()

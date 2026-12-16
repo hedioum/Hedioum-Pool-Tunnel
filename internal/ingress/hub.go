@@ -23,6 +23,7 @@ import (
 // running "active" without the port its clients use.
 func StartIranHub(cfg *config.AppConfig) error {
 	hubManager := pool.NewHubManager()
+	SetDeviceSecret(MachineDeviceSecret()) // a hub is one device to each server it uses
 
 	// Bind every SOCKS port first, so a conflict stops the start before any pipe
 	// is dialed.

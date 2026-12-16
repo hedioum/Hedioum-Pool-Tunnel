@@ -77,21 +77,43 @@ func (h *LocalHub) Ports() ([]PortStatus, bool) {
 }
 
 // Probe tries every port that carries no pipe, twice when the first try fails. It runs
-// only when the user asks: opening all ports at once is not what a visitor does.
-func (h *LocalHub) Probe() {
+// when the user asks.
+func (h *LocalHub) Probe() { h.probe(false) }
+
+// Look tries, once each and one after another with a pause of 1-3 s, the ports that
+// carry no pipe and have not been tried yet, so the list of ports is filled in after
+// connecting. It costs a short visit to each of those ports per connection, spread out
+// so it does not look like a scan; ports already known are left alone.
+func (h *LocalHub) Look() { h.probe(true) }
+
+var lookPause = func() time.Duration { return time.Duration(1000+mrand.IntN(2000)) * time.Millisecond }
+
+func (h *LocalHub) probe(gentle bool) {
 	if !h.probing.CompareAndSwap(false, true) {
 		return
 	}
 	defer h.probing.Store(false)
 	cur := h.cur.Load()
 	pipes := cur.mgr.PipesByMimic(h.node.Alias)
+	tries := epFailThreshold
+	if gentle {
+		tries = 1
+	}
 	var wg sync.WaitGroup
 	for _, ep := range h.node.Endpoints {
 		if pipes[ep.Mimic] > 0 {
 			continue
 		}
-		wg.Go(func() {
-			for range epFailThreshold {
+		if gentle {
+			cur.dialer.mu.Lock()
+			known := cur.dialer.health[ep.Target] != nil
+			cur.dialer.mu.Unlock()
+			if known {
+				continue
+			}
+		}
+		try := func() {
+			for range tries {
 				rtt, err := ProbeEndpoint(ep, h.node.AuthToken)
 				if err == nil {
 					cur.dialer.recordSuccess(ep.Target)
@@ -100,7 +122,13 @@ func (h *LocalHub) Probe() {
 				}
 				cur.dialer.recordFailure(ep.Target, err)
 			}
-		})
+		}
+		if gentle {
+			try()
+			time.Sleep(lookPause())
+			continue
+		}
+		wg.Go(try)
 		time.Sleep(time.Duration(100+mrand.IntN(300)) * time.Millisecond)
 	}
 	wg.Wait()
