@@ -1,0 +1,44 @@
+🌐 **[🇬🇧 English](ARCHITECTURE.md)** · **[🇮🇷 فارسی](ARCHITECTURE.fa.md)** · **[🇷🇺 Русский](ARCHITECTURE.ru.md)** · **🇨🇳 中文** · **[↩ 返回 README](../README.zh.md)**
+
+# 🏗 工作原理：架构与特性
+
+Hedioum 是一款高性能、企业级的连接多路复用隧道，用于**绕过严格的深度包检测（DPI）与网络审查（翻墙 / 科学上网）**，并在高负载下避免 TCP 雪崩。它把加密的 VLESS/Trojan 流量包裹进动态伸缩的连接池中，这些连接佩戴一个**由 16 种伪装组成的军火库**——**SSH、TLS/HTTPS、邮件（SMTP/IMAP/SMTPS/IMAPS）、数据库（PostgreSQL/MySQL），以及托管/运维面板（cPanel、WHM、Webmail、DirectAdmin、Docker Registry、Grafana、Prometheus）**——并组装成一致的服务器**人格（persona）**，运行在现代认证加密之上。它还提供可选的操作系统级 **TUN 接口**与**透明网关模式**，并可**运行在 MikroTik/RouterOS 与 Docker** 中——无需改动任何设备即可把整段局域网经由伪装隧道路由出去。
+
+> 架构：客户端 → Xray 面板（境内）→ **Hedioum 中枢（境内）** → 伪装隧道 → **境外出口节点** → 自由互联网。
+> 出口节点生成令牌；先安装出口节点，再安装境内节点。
+
+<a id="features"></a>
+
+## 🌟 主要特性
+
+- **Chaos Mesh 动态均衡：** 用「最少负载」算法取代简单轮询，按实时带宽（Mbps）而非仅连接数来扩缩物理连接。
+- **抗 DPI（浮动限速）：** 每条物理连接在随机浮动的带宽上限下运行，打破静态特征，使流量看起来像普通、嘈杂的互联网流量。
+- **零中断连接排空（Draining）：** 缩容时空闲连接进入 `Draining` 状态，等待其上逻辑流自然结束再关闭，用户无掉线、无卡顿。
+- **完整的生命周期管理：** 交互式 TUI 面板，带 Blue-Green 安全自更新（失败时自动回滚）和不留任何残余文件的干净卸载。
+- **认证加密（ChaCha20-Poly1305）：** 传输层由 HKDF 从你的令牌派生密钥的现代 AEAD 流保护。**令牌从不在链路上发送**，同时用作密钥，被动观察者只能看到随机盐 + 密文。
+- **真实证书（Let's Encrypt）或 DirectAdmin 伪装：** 为节点指定域名（`--domain`）即可获得**自动续期的真实 Let's Encrypt 证书**（ACME，带 DNS A/AAAA 预检、自愈续期、以及安全的自签名回退）；无域名时使用自签名。节点还可佩戴 **DirectAdmin 控制面板伪装**：在 **2222 端口**提供像素级还原的 DirectAdmin *Evolution* 登录页（明/暗主题，资源内嵌于二进制），此处自签名证书是「正常」的。
+- **协议感知的连接生命周期：** 除原始流量外，最强的隧道特征是「协议 × 连接存活时间」。SSH 是长寿命的主干；每条非 SSH 伪装都是辅助连接，具有**随机的 5–60 分钟寿命 + 1–5 GB 传输额度**，随后排空并churn 到全新连接。每台服务器的时序由其密钥派生，彼此各不相同。
+- **完整 TCP + UDP：** 单个本地 SOCKS5 端口同时服务 TCP（CONNECT）与 UDP（ASSOCIATE），因此 QUIC/HTTP3、DNS、语音/视频通话可用。UDP 走独立子连接池，与 TCP 隔离；节点间从不出现裸 UDP——它被封装在伪装的 TCP 链路里。
+- **可选 IPv6：** 节点间链路与出口可用 IPv6（`egress_ip_mode`：`ipv4` 默认 / `ipv6` / `dual`），默认不泄露服务器的 IPv6 身份。
+- **可选 TUN 模式 + 无泄漏 DNS：** 除 SOCKS5 端口外，每个节点还可暴露一个操作系统级 **TUN 接口**（`--tun`），让隧道能当作普通网络接口使用；外加一个 **`:53` DNS 转发器**（`--dns`），通过隧道解析（无本地泄漏）。它是 per-node 的（各自的接口 + `/24`）、可选，且**永不成为主机默认路由**——因此中枢自身的出口与 SSH 保持直连。TUN 引擎（在节点 SOCKS 之上的 gVisor 用户态协议栈）不需要外部 `ip` 程序，因此在 `FROM scratch` 容器内也能工作。
+- **透明网关模式（路由整个局域网）：** 通过 `--gateway`，一个枢纽——尤其是 **MikroTik/RouterOS** 上或任意 Linux 路由器上的单个容器——变成透明的 L3 网关：局域网设备仍以路由器为网关，你把想走隧道的流量**打标 + 路由**到容器（正是 WireGuard/L2TP 模式），整段局域网便经由伪装隧道出口——**无需改动任何设备、无需外部代理**。基于 TUN 引擎；用 netlink 路由（`iif` 规则 + `ip_forward`）并带 RouterOS 7.22 防护。**已在真实 RouterOS CHR 和普通 Linux 路由器上端到端验证**（局域网客户端出口 IP = 境外节点，TCP+UDP，无 DNS 泄漏，不锁死访问）。
+- **运行于 MikroTik / Docker：** 以极小的多架构（`amd64/arm64/armv7`）`FROM scratch` 镜像（~17 MB）发布于 `ghcr.io/hedioum/pool-tunnel`，**已在 RouterOS 容器中验证运行，TUN 与网关模式均可用**——见分步 **[MikroTik 指南](MIKROTIK.zh.md)**。
+- **可插拔协议伪装——16 种军火库：** 一个节点同时监听多种伪装。**SSH**（逐字节镜像主机自身 `sshd` 的真实 SSH-2.0 banner）；**隐式 TLS** 于 **TLS/HTTPS**、**HTTPS-alt（:8443）**、**SMTPS/IMAPS（465/993）**、一个 **Docker Registry（:5000）**、**Grafana（:3000）**、**Prometheus（:9090）**，以及 **cPanel / WHM / Webmail** 面板（`:2083/2087/2096`，真实的 `cpsrvd` 服务器头与像素级还原的登录页）；**STARTTLS** 于 **SMTP/IMAP（587/143）**、**PostgreSQL（:5432）** 与 **MySQL（:3306）**（真实的协议序言——`SSLRequest`、MySQL v10 问候——在升级到 TLS 之前）；以及 **DirectAdmin** 面板（:2222）。中枢以**每台独特的浮动分布**在它们之间分散物理连接（Chaos Mesh v2）。未授权探测会被路由到与协议相符的诱饵——真实 `sshd`、真实面板登录页，或 `Server`/`ETag`/`Last-Modified` **每台唯一**的网页人格；**80 端口**也运行诱饵，让裸 IP 在信誉扫描器眼里像普通网站主机。
+- **一致的服务器人格（Persona）：** 节点可以佩戴一个**人格**而非随机伪装组合——一个真实管理员能认出的自洽身份：**`cpanel`**（TLS + cPanel/WHM/Webmail）、**`directadmin`**（TLS + DirectAdmin）或 **`devops`**（TLS + HTTPS-alt + Docker + Grafana + Prometheus）。每个人格是 **SSH + 9 个一致的伪装**，由节点令牌确定性地派生（因此中枢能从共享令牌推导出完全相同的集合），并有一致性规则确保不兼容的面板永不同时出现。用 `--persona cpanel|directadmin|devops` 选择，或 `--persona auto`。
+- **仅需粘贴的接入（v2 配对令牌）：** `setup-foreign` 打印一个自包含的**配对令牌**（base64url），已携带出口 IP、每个 伪装→端口 映射、人格与认证密钥——因此中枢只需粘贴一行即可接入：`setup-iran --token <PAIRING_TOKEN> --socks-port 40001`。无需手动 `--target-ip`/`--mimics`/`--persona`。
+- **多端口连接竞速（connect-race）：** 中枢以「无害优先」的加权竞速并结合每端点可达性记忆（冷却/退避）在一个节点的所有伪装端口上拨号；因此若某个端口（如 `:22`）在你的链路上被封或限速，隧道仍会经由其他端口建立并自动恢复。
+- **设计上不泄露 DNS：** SOCKS5 入口把**目标域名**（而非本地解析出的 IP）透传进隧道，DNS 在**境外节点**解析——客户端设为远程 DNS（`domainStrategy: AsIs`）即可。
+- **信道绑定令牌认证（无双重加密）：** TLS 伪装用绑定到服务器实时证书指纹的 HMAC 认证对端，**证明持有令牌却从不发送它**，同时只保留**单层**加密以获得统一高吞吐。客户端用 **uTLS**，按端口使用真实用户会用的客户端 ClientHello（Web 端口用 Chrome，邮件端口用邮件客户端，数据库端口用 Go 驱动）。
+- **吞吐工程：** 安装时启用 BBR + `fq`，Yamux 流窗口放宽到 16MB，内置 `speedtest` 与 `probe` 命令。
+- **与其他服务共用 443 端口：** 按 TLS SNI 分流，既可在 Hedioum 内部完成（`edit-foreign --sni-passthrough panel.example.com=127.0.0.1:2053`：列出的 SNI 原样转发给你的面板、xray 或网站），也可用 nginx / HAProxy 前置代理（`edit-foreign --front-proxy tls`，以及会打印配置的 `front-proxy`）。不带隧道 SNI 的探测仍会得到 Hedioum 的真实 TLS 与诱饵，除非你把它们转到别处。见 **[docs/FRONT_PROXY.md](FRONT_PROXY.md)**。
+- **把出站流量交给本地 SOCKS5 代理（3x-ui / Xray）：** 境外节点可以不自己直连，而把每个 TCP 流和 UDP 流交给 `127.0.0.1` 上的代理，由该代理决定哪些直连、哪些走 WARP。代理不可用时连接关闭（fail closed）；SSRF 防护仍在前面。`edit-foreign --egress-upstream 127.0.0.1:10808`，或 Advanced Settings。见 **[docs/EGRESS_UPSTREAM.md](EGRESS_UPSTREAM.md)**。
+
+<a id="topology"></a>
+
+## 🏗 架构拓扑
+
+1. **X-UI（伊朗）：** 认证用户，分流境内流量，并把国际流量转发给本地 SOCKS5 桥。
+2. **Hedioum 中枢（伊朗）：** 接收 SOCKS5 数据，评估连接池健康状况，并用 Chaos Mesh 算法经 HashiCorp Yamux 把流多路复用到经过认证、加密的物理连接池上。
+3. **Hedioum 出口（境外）：** 通过信道绑定握手认证中枢（未认证的探测会被导向与协议相符的诱饵——真实 `sshd`、Web 端口上的 Apache 风格站点、邮件和数据库端口上的邮件或数据库对话），执行 SSRF 防护（只解析一次，阻断私有/链路本地/CGNAT 地址），在此解析目标 DNS（境内无泄漏），并按 `egress_ip_mode` 经 IPv4/IPv6/dual 访问互联网。
+
+**设备 → 服务器（客户端应用）：** Android、macOS、Windows 和 Linux 应用取代了中枢：它们从手机或电脑直接向境外节点建立同样的伪装隧道，因此既不需要 X-UI 面板，也不需要伊朗境内的中枢。见 **[CLIENTS.zh.md](CLIENTS.zh.md)**。

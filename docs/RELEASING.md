@@ -17,8 +17,9 @@ One tag makes one GitHub release with the server and every client, at one versio
 2. Write `docs/RELEASE_NOTES_vX.Y.Z.md`. The release job uses it as the release's text;
    without it the text is GitHub's generated list of changes.
 3. `scripts/set-version.sh X.Y.Z`, then commit. It writes `VERSION`, the client's
-   default version, the pubspec version with the next Android build number, and the
-   server's `AppVersion`. `scripts/set-version.sh --check` (also run in CI) shows any
+   default version, the pubspec version with the next Android build number, the
+   server's `AppVersion` and, for a release without a `-pre` part, the download buttons
+   in the four READMEs (they link to this release's files, so push the tag soon). `scripts/set-version.sh --check` (also run in CI) shows any
    place that disagrees.
 4. Push the commit, then the tag `vX.Y.Z`. `.github/workflows/release.yml` then runs these
    jobs:

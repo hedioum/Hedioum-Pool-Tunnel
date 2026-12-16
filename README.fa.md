@@ -1,263 +1,122 @@
-# هدیوم — تونل استخر پویا (Chaos Mesh)
+# هدیوم — Hedioum Pool Tunnel
 
-[![Downloads](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/total?color=brightgreen&label=downloads)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases)
 [![Latest release](https://img.shields.io/github/v/release/hedioum/Hedioum-Pool-Tunnel?color=blue&label=release)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/total?color=brightgreen&label=downloads)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases)
+[![License: GPL-3.0](https://img.shields.io/github/license/hedioum/Hedioum-Pool-Tunnel?color=blue)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/hedioum/Hedioum-Pool-Tunnel/ci.yml?branch=main&label=CI)](https://github.com/hedioum/Hedioum-Pool-Tunnel/actions/workflows/ci.yml)
 [![Stars](https://img.shields.io/github/stars/hedioum/Hedioum-Pool-Tunnel?style=flat)](https://github.com/hedioum/Hedioum-Pool-Tunnel/stargazers)
 
-🌐 **[🇬🇧 English](README.md)** · **🇮🇷 فارسی** · **[🇷🇺 Русский](README.ru.md)** · **[🇨🇳 中文](README.zh.md)** · **[آخرین نسخه (Releases)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)**
+🌐 **[🇬🇧 English](README.md)** · **🇮🇷 فارسی** · **[🇷🇺 Русский](README.ru.md)** · **[🇨🇳 中文](README.zh.md)** · **[وب‌سایت](https://hedioum.github.io/Hedioum-Pool-Tunnel/)**
 
-هدیوم یک مالتی‌پلکسر اتصال پرسرعت و حرفه‌ای است که برای عبور از فیلترینگ سخت‌گیرانه‌ی DPI و جلوگیری از افت شدید TCP زیر بار سنگین طراحی شده. این ابزار مثل یک لایه‌ی شبکه‌ی سفارشی (SDN) عمل می‌کند و ترافیک رمزنگاری‌شده‌ی VLESS/Trojan را داخل استخری از اتصالات که یک **زرادخانه‌ی ۱۶‌تایی از استتارها** به تن دارند پنهان می‌کند — **SSH، TLS/HTTPS، میل (SMTP/IMAP/SMTPS/IMAPS)، دیتابیس (PostgreSQL/MySQL)، و پنل‌های هاستینگ/دِوآپس (cPanel، WHM، Webmail، DirectAdmin، Docker Registry، Grafana، Prometheus)** — که در قالبِ **شخصیت‌های (persona) منسجمِ سرور** چیده می‌شوند، روی یک لایه‌ی رمزنگاریِ احرازشده‌ی مدرن. همچنین یک **اینترفیس TUN** در سطحِ سیستم‌عامل (اختیاری) و یک **حالتِ Gatewayِ شفاف** عرضه می‌کند و **روی MikroTik/RouterOS و داخل Docker** اجرا می‌شود — روتِ کلِ یک LAN از دلِ تونل، بدونِ تغییرِ هیچ دستگاه.
+هدیوم ترافیک تو را از فیلترینگ مبتنی بر DPI پنهان می‌کند. تونل رمزشده‌اش شبیه ترافیک
+معمولی SSH، HTTPS، ایمیل، دیتابیس یا پنل هاستینگ دیده می‌شود. دو جور کار می‌کند:
 
-> معماری کلی: کاربر → پنل ایکسری (ایران) → **هاب هدیوم (ایران)** → تونل استتارشده → **نود خارج (Egress)** → اینترنت آزاد.
-> نود خارج توکن را می‌سازد؛ اول نود خارج را نصب کن، بعد نود ایران.
+- **سرور ↔ سرور:** یک هاب داخل شبکه‌ی فیلترشده به یک سرور خارج تونل می‌زند؛ برای کاربران
+  ایکس‌یوآی (X-UI) / SOCKS، یک اینترفیس TUN، کل یک LAN (حالت Gateway) یا روتر میکروتیک.
+- **دستگاه → سرور:** برنامه‌های اندروید، ویندوز، مک و لینوکس گوشی یا کامپیوتر را مستقیم
+  به سرور خارج وصل می‌کنند. هاب لازم نیست.
 
-## 🌟 ویژگی‌های کلیدی
+```text
+Server ↔ server   users ─▶ [ hub ] ══ disguised tunnel ══▶ [ foreign server ] ─▶ internet
+                  (X-UI, SOCKS, TUN, whole LAN, MikroTik)
+Device → server   [ Hedioum app ]  ══ disguised tunnel ══▶ [ foreign server ] ─▶ internet
+                  (Android, Windows, macOS, Linux)
+```
 
-- **توزیع پویا (Chaos Mesh):** به‌جای Round-Robin ساده، از الگوریتم هوشمند «کم‌بارترین» استفاده می‌کند. سیستم پهنای‌باند لحظه‌ای (Mbps) را می‌سنجد و تعداد اتصالات فیزیکی را بر اساس حجم واقعی ترافیک کم و زیاد می‌کند، نه صرفاً تعداد استریم‌ها.
-- **ضد DPI با سقف نوسانی:** هر اتصال فیزیکی زیر یک سقف پهنای‌باند تصادفی و نوسانی کار می‌کند (مثلاً ۸ ± ۲ مگابیت) تا الگوهای ثابت شکسته شوند و ترافیک شبیه ترافیک واقعی و پرنویز اینترنت به نظر برسد.
-- **قطع بدون افت (Draining):** موقع کم‌کردن اتصالات، اتصال بیکار به حالت Draining می‌رود و منتظر می‌ماند استریم‌های فعال طبیعی تمام شوند، بعد بسته می‌شود؛ یعنی صفر لگ و قطعی برای کاربر.
-- **مدیریت کامل چرخه‌ی عمر:** یک پنل تعاملی (TUI) با به‌روزرسان امن (Blue-Green) و بازگشت خودکار در صورت خطا، و حذف‌کننده‌ی تمیز که هیچ ردی باقی نمی‌گذارد.
-- **رمزنگاری احرازشده (ChaCha20-Poly1305):** انتقال داخل یک استریم AEAD مدرن است که کلیدش با HKDF از توکن تو ساخته می‌شود. ChaCha20 به AES-NI نیاز ندارد پس روی سرورهای ارزان/ARM هم سربار کم است. **توکن هیچ‌وقت روی سیم فرستاده نمی‌شود** و خودش کلید رمز هم هست، پس یک شنونده‌ی غیرفعال فقط نمک‌های تصادفی و سپس داده‌ی رمزشده می‌بیند.
-- **گواهی واقعی (Let's Encrypt) یا شخصیت DirectAdmin:** اگر یک دامنه به نود خارج اشاره بدهی (`--domain`)، استتار TLS یک **گواهی واقعیِ Let's Encrypt با تمدید خودکار** (ACME) سرو می‌کند — مثل هر سایت HTTPS واقعی در CT ثبت می‌شود، با پیش‌چکِ رکورد A/AAAA، حلقه‌ی خودترمیمِ گرفتن/تمدید، و بازگشت امن به self-signed تا یک مشکل گواهی هیچ‌وقت تونل را نشکند. بدون دامنه، گواهی self-signed استفاده می‌شود. به‌صورت اختیاری نود می‌تواند **شخصیت پنل DirectAdmin** به تن کند: صفحه‌ی لاگینِ پیکسل‌به‌پیکسلِ *Evolution* (حالت روشن + تیره، با assetهای واقعیِ جاسازی‌شده در باینری) روی **پورت ۲۲۲۲** که آن‌جا گواهی self-signed کاملاً طبیعی است — و پورت‌های وب دقیقاً مثل یک سرور واقعی DirectAdmin پاسخ می‌دهند.
-- **چرخه‌ی عمرِ پروتکل‌آگاهِ اتصال:** بعد از حجمِ خام، مهم‌ترین ردِّ واقعیِ یک تونل، «پروتکل × مدت‌زمان اتصال» است. SSH ستون‌فقراتِ بلندعمر و مورداعتماد است (با چرخشِ تصادفیِ چندساعته)؛ هر استتارِ غیرِ SSH کمکی است با **عمرِ تصادفیِ ۵ تا ۶۰ دقیقه + سقفِ انتقالِ ۱ تا ۵ گیگ**، بعد drain می‌شود و استخر به یک پایپِ تازه با استتارِ تصادفیِ جدید می‌چرخد. زمان‌بندیِ هر سرور از توکنِ مخفیِ خودش seed می‌شود، پس هیچ دو سروری مثل هم نمی‌چرخند.
-- **TCP و UDP کامل:** یک پورت SOCKS5 محلی هم TCP (CONNECT) و هم UDP (ASSOCIATE) را سرو می‌کند، پس QUIC/HTTP3، DNS و تماس صوتی/تصویری کار می‌کنند. UDP روی زیرـاستخر اختصاصی و همچنان استتارشده‌ی خودش می‌رود و از TCP جداست تا یک دانلود سنگین تماس را قطع نکند. UDP هیچ‌وقت به‌صورت خام بین دو نود روی سیم نمی‌رود — داخل همان لینک TCP استتارشده تونل می‌شود.
-- **IPv6 اختیاری:** لینک بین دو نود و همچنین خروجی به اینترنت می‌تواند از IPv6 استفاده کند (`egress_ip_mode`: مقدار `ipv4` پیش‌فرض / `ipv6` / `dual`)؛ اختیاری است تا هویت IPv6 سرور به‌صورت پیش‌فرض لو نرود.
-- **حالتِ TUN اختیاری + DNSِ بدونِ نشت:** علاوه بر پورتِ SOCKS5، هر نود می‌تواند یک **اینترفیس TUN** در سطحِ سیستم‌عامل عرضه کند (`--tun`) تا تونل مثل یک اینترفیسِ شبکه‌ی معمولی قابل‌استفاده باشد، به‌علاوه یک **forwarderِ DNS روی `:53`** (`--dns`) که از دلِ تونل resolve می‌کند (بدونِ نشتِ محلی). این per-node است (اینترفیس + `/24` مخصوصِ خودش)، اختیاری، و **هرگز default route هاست نمی‌شود** — پس خروجیِ خودِ هاب و SSH مستقیم می‌مانند. موتورِ TUN (یک استکِ فضای‌کاربرِ gVisor روی SOCKSِ نود) به باینریِ `ip` نیاز ندارد، پس داخلِ کانتینرِ `FROM scratch` هم کار می‌کند.
-- **حالتِ Gatewayِ شفاف (روتِ کلِ یک LAN):** با `--gateway`، یک هاب — به‌ویژه یک کانتینرِ واحد روی **MikroTik/RouterOS** یا هر روترِ لینوکسی — به یک گیت‌ویِ شفافِ L3 تبدیل می‌شود: دستگاه‌های LAN گیت‌وی‌شان همان روتر می‌ماند، تو ترافیکِ موردنظر را **mark + route** به کانتینر می‌کنی (دقیقاً الگوی WireGuard/L2TP) و کلِ یک LAN از دلِ تونلِ استتارشده می‌رود — **بدونِ تغییرِ هیچ دستگاه و بدونِ پراکسیِ بیرونی**. روی موتورِ TUN؛ روتینگ با netlink (قانونِ `iif` + `ip_forward`) و گاردِ RouterOS 7.22. **سرتاسری روی RouterOS CHRِ واقعی و یک روترِ لینوکسیِ ساده تست شده** (exitِ کلاینتِ LAN = فارین، TCP+UDP، بدونِ نشتِ DNS، بدونِ قفل).
-- **اجرا روی MikroTik / در Docker:** به‌صورتِ یک ایمیجِ کوچکِ چندمعماری (`amd64/arm64/armv7`) و `FROM scratch` (~۱۷MB) روی `ghcr.io/hedioum/pool-tunnel` عرضه می‌شود، و **اجرای موفقش داخلِ کانتینرِ RouterOS همراه با کارکردِ TUN و حالتِ gateway تأیید شده** — راهنمای گام‌به‌گام: **[راهنمای MikroTik](docs/MIKROTIK.fa.md)**.
-- **استتار چندگانه — زرادخانه‌ی ۱۶‌تایی:** یک نود هم‌زمان پشت چندین استتار گوش می‌دهد. **SSH** (بنر SSH-2.0 واقعی که بایت‌به‌بایت از `sshd` خود سرور آینه می‌شود)؛ **implicit-TLS** روی **TLS/HTTPS**، **HTTPS-alt (پورت ۸۴۴۳)**، **SMTPS/IMAPS (۴۶۵/۹۹۳)**، یک **Docker Registry (پورت ۵۰۰۰)**، **Grafana (۳۰۰۰)**، **Prometheus (۹۰۹۰)**، و پنل‌های **cPanel / WHM / Webmail** (`۲۰۸۳/۲۰۸۷/۲۰۹۶`، با هدرِ واقعیِ سرورِ `cpsrvd` و صفحاتِ لاگینِ پیکسل‌به‌پیکسل)؛ **STARTTLS** روی **SMTP/IMAP (۵۸۷/۱۴۳)**، **PostgreSQL (۵۴۳۲)** و **MySQL (۳۳۰۶)** (پیش‌گفتارِ واقعیِ پروتکل — `SSLRequest`، بنرِ MySQL v10 — پیش از ارتقا به TLS)؛ و پنلِ **DirectAdmin** (پورت ۲۲۲۲). هاب اتصالاتش را با یک **توزیع نوسانی و مخصوص هر نصب** بین این‌ها پخش می‌کند (Chaos Mesh v2)، پس دو سرور با نسخه‌ی یکسان هم امضای متفاوت و متغیری روی شبکه دارند. هر استتار پروب‌های غیرمجاز را به decoyِ مناسبِ همان پروتکل می‌فرستد — `sshd` واقعی، لاگینِ یک پنلِ واقعی، یا یک شخصیتِ وب که هدرهای `Server`/`ETag`/`Last-Modified`اش **برای هر نصب یکتاست** (از توکن seed می‌شود). یک decoy ساده روی **پورت `:80`** حتی خودِ IP را هم برای اسکنرهای شهرت مثل یک وب‌سرور معمولی نشان می‌دهد. راهنمای کامل: **[docs/MIMICS.md](docs/MIMICS.md)**.
-- **شخصیت‌های منسجمِ سرور (Persona):** به‌جای ترکیبِ تصادفیِ استتارها، یک نود می‌تواند یک **persona** به تن کند — یک هویتِ خودسازگار که هر ادمینِ واقعی می‌شناسدش: **`cpanel`** (TLS + cPanel/WHM/Webmail)، **`directadmin`** (TLS + DirectAdmin)، یا **`devops`** (TLS + HTTPS-alt + Docker + Grafana + Prometheus). هر persona **SSH + ۹ استتارِ منسجم** است که به‌صورتِ قطعی از توکنِ نود seed می‌شود (پس هاب می‌تواند دقیقاً همان مجموعه را از توکنِ مشترک بازتولید کند)، با قانونی که پنل‌های ناسازگار هرگز کنارِ هم ظاهر نشوند. با `--persona cpanel|directadmin|devops` انتخاب کن، یا `--persona auto`.
-- **آنبوردینگِ فقط-با-چسباندن (توکنِ pairing نسخهٔ ۲):** `setup-foreign` یک **توکنِ pairingِ** خودبسنده (base64url) چاپ می‌کند که خودش IP خروجی، نگاشتِ هر استتار→پورت، persona و کلیدِ احراز را دارد — پس هاب فقط با چسباندنِ یک رشته آنبورد می‌شود: `setup-iran --token <PAIRING_TOKEN> --socks-port 40001`. دیگر `--target-ip`/`--mimics`/`--persona` دستی لازم نیست.
-- **مسابقه‌ی اتصالِ چندپورته (connect-race):** هاب یک نود را روی همه‌ی پورت‌های استتارش با یک مسابقه‌ی وزن‌دارِ «بی‌خطر-اول» و حافظه‌ی دسترس‌پذیریِ هر endpoint (cooldown/backoff) شماره‌گیری می‌کند؛ پس اگر یک پورت (مثلاً `:22`) روی مسیرِ تو بسته یا throttle باشد، تونل باز هم از بقیه بالا می‌آید و خودکار ترمیم می‌شود.
-- **بدون نشتی DNS (طبق طراحی):** ورودی SOCKS5 خودِ **نام دامنه** را از داخل تونل رد می‌کند (نه IP که محلی resolve شده باشد)، پس DNS روی **نود خارج** resolve می‌شود. کافی است کلاینت را روی DNS ریموت تنظیم کنی (`domainStrategy: AsIs`) تا سرور ایران هیچ درخواست DNSی برای مقصدهای تونل‌شده نفرستد. روش تست در [docs/MIMICS.md](docs/MIMICS.md).
-- **مهندسی سرعت:** موقع نصب، کنترل ازدحام BBR و صف `fq` فعال می‌شود، پنجره‌ی استریم Yamux تا ۱۶ مگابایت باز می‌شود (برای لینک‌های پرتأخیر/پرظرفیت)، و یک دستور داخلی `speedtest` سرعت واقعی و بدون شکل‌دهی خروجی را per-endpoint می‌سنجد.
+<a id="quick-access"></a>
 
-## 🏗 معماری
+## 🧭 دسترسی سریع
 
-۱. **پنل ایکسری (ایران):** کاربر را احراز می‌کند، ترافیک داخلی را جدا می‌کند و ترافیک خارجی را به پل SOCKS5 محلی می‌دهد.
-۲. **هاب هدیوم (ایران):** داده‌ی SOCKS5 را می‌گیرد، سلامت استخر را می‌سنجد و استریم را (با Yamux) روی یک استخر اتصال فیزیکیِ احرازشده و رمزشده مالتی‌پلکس می‌کند (با الگوریتم Chaos Mesh).
-۳. **نود خارج (Egress):** هاب را با دست‌دادنِ channel-bound احراز می‌کند (پروب غیرمجاز به decoy مناسب هدایت می‌شود — `sshd` واقعی یا صفحه‌ی وب برای استتارهای TLS/میل)، محافظت SSRF را اعمال می‌کند (یک‌بار resolve، بلاک رنج‌های خصوصی/link-local/CGNAT)، DNS مقصد را همین‌جا resolve می‌کند (بدون نشتی در ایران)، و طبق `egress_ip_mode` روی IPv4/IPv6/dual به اینترنت وصل می‌شود.
+| چه می‌خواهی؟ | برای |
+|---|---|
+| 📱 **[برنامه‌ها](#download)** · اندروید · ویندوز · مک · لینوکس | وصل کردن گوشی یا کامپیوتر به سرورت |
+| 🖥 **[سرور](docs/SERVER.fa.md)** · نصب تک‌خطی، CLI، پنل | راه‌اندازی سرور خارج، و اگر خواستی یک هاب |
+| 📡 **[میکروتیک](docs/MIKROTIK.fa.md)** · کانتینر RouterOS | فرستادن کل یک LAN از دل تونل، از خود روتر |
+| 🐳 **[Docker](docs/SERVER.fa.md#docker)** · `ghcr.io/hedioum/pool-tunnel` | اجرای هاب داخل کانتینر |
+| 🔧 **[ساخت از منبع](docs/SERVER.fa.md#build)** | کامپایل باینری به دست خودت |
 
-## 🚀 نصب و به‌روزرسانی
+<a id="download"></a>
 
-باینری خودکفاست: خودش سرویس systemd را می‌سازد، فایروال را باز می‌کند و کانفیگ را مدیریت می‌کند — پس `install.sh` فقط یک لانچرِ نازک است (تشخیص معماری → دانلود → اجرای باینری). راهنمای کامل (شامل نصب غیرتعاملی و مسیر «گیت‌هاب بسته است») در **[docs/DEPLOY.md](docs/DEPLOY.md)**.
+## ⬇️ دانلود
 
-**ترتیب نصب:** اول نود **خارج (Egress)** را نصب کن تا توکن ساخته شود؛ نود ایران به این توکن نیاز دارد.
+| سیستم | دانلود (با تعداد دانلود) | پیش‌نیاز |
+|---|---|---|
+| 🤖 **اندروید** | [![arm64 APK](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-0.12.0-android-arm64.apk?displayAssetName=false&label=arm64%20APK&logo=android&color=3DDC84&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-0.12.0-android-arm64.apk) [![armv7 APK](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-0.12.0-android-armv7.apk?displayAssetName=false&label=armv7%20APK&logo=android&color=3DDC84&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-0.12.0-android-armv7.apk) | اندروید ۹ به بالا (armv7 برای گوشی‌های قدیمی) |
+| 🪟 **ویندوز** | [![x64 installer](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-windows-x64-setup.exe?displayAssetName=false&label=x64%20installer&color=0078D4&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-windows-x64-setup.exe) | ویندوز ۱۰ نسخه‌ی 1809 یا ۱۱، ۶۴ بیتی |
+| 🍎 **مک** | [![DMG](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/Hedioum-0.12.0.dmg?displayAssetName=false&label=universal%20DMG&logo=apple&color=555555&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/Hedioum-0.12.0.dmg) | مک‌اواس ۱۳ به بالا، سری M یا اینتل |
+| 🐧 **لینوکس amd64** | [![deb](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-amd64.deb?displayAssetName=false&label=deb&logo=debian&color=A81D33&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-amd64.deb) [![rpm](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-amd64.rpm?displayAssetName=false&label=rpm&logo=fedora&color=294172&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-amd64.rpm) [![tar.gz](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-amd64.tar.gz?displayAssetName=false&label=tar.gz&logo=linux&color=333333&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-amd64.tar.gz) | systemd؛ اوبونتو، دبیان، فدورا، آرچ |
+| 🐧 **لینوکس arm64** | [![deb](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-arm64.deb?displayAssetName=false&label=deb&logo=debian&color=A81D33&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-arm64.deb) [![rpm](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-arm64.rpm?displayAssetName=false&label=rpm&logo=fedora&color=294172&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-arm64.rpm) [![tar.gz](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-arm64.tar.gz?displayAssetName=false&label=tar.gz&logo=linux&color=333333&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-arm64.tar.gz) | systemd؛ اوبونتو، دبیان، فدورا، آرچ |
+| 🖥 **سرور** | `bash <(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)` <br> یا باینری: [![amd64](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-tunnel?displayAssetName=false&label=amd64&logo=linux&color=333333)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-tunnel) [![arm64](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-tunnel-arm64?displayAssetName=false&label=arm64&logo=linux&color=333333)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-tunnel-arm64) [![armv7](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-tunnel-armv7?displayAssetName=false&label=armv7&logo=linux&color=333333)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-tunnel-armv7) | سرور لینوکسی با systemd، با دسترسی root |
 
-### نصب تک‌خطی (وقتی گیت‌هاب در دسترس است)
-روی هر VPS به‌صورت root اجرا کن (اول خارج):
+نسخه‌های قدیمی‌تر و همه‌ی فایل‌ها: **[همه‌ی انتشارها](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases)** ·
+هر انتشار امضا شده است: **[بررسی درستی فایل](docs/CLIENTS.fa.md#verify)** ·
+راهنمای نصب برای هر سیستم: **[برنامه‌های کاربر](docs/CLIENTS.fa.md#install)**.
 
-    bash <(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)
+<a id="quick-start"></a>
 
-### نصب دستی (وقتی گیت‌هاب بسته است)
-باینریِ مطابق معماری (`hedioum-tunnel` برای x86 / `hedioum-tunnel-arm64` برای ARM) را روی سرور کپی کن، بعد:
+## 🚀 شروع سریع
 
-    chmod +x hedioum-tunnel && ./hedioum-tunnel install && hedioum-tunnel
+۱. **سرور را نصب کن**، روی یک VPS بیرون از شبکه‌ی فیلترشده، با دسترسی root:
 
-### نصب غیرتعاملی (برای اتوماسیون/اسکریپت)
+       bash <(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)
 
-    hedioum-tunnel install
-    hedioum-tunnel setup-foreign --persona auto --move-ssh --domain vpn.example.com   # خارج؛ توکنِ pairing چاپ می‌کند
-    hedioum-tunnel setup-iran   --alias DE-01 --token <PAIRING_TOKEN> --socks-port 40001   # توکن را بچسبان؛ برای اینترفیسِ TUN بزن --tun --dns
-    systemctl start hedioum.service
+   بعد در راه‌اندازی که باز می‌شود **Foreign Egress Node (Target)** را انتخاب کن.
 
-`--persona auto|cpanel|directadmin|devops` یک هویتِ منسجم انتخاب می‌کند (SSH + ۹ استتار)؛
-`--mimics all` (یا لیستِ کامادار) هم برای مجموعه‌ی صریح کار می‌کند. `setup-foreign` یک
-**توکنِ pairingِ** خودبسنده چاپ می‌کند — آن را در `setup-iran` بچسبان و IP خروجی، پورت‌ها و
-persona خودکار تنظیم می‌شوند (نیازی به `--target-ip`/`--mimics` نیست). `--domain` اختیاری است
-(با اشاره‌ی DNS گواهیِ واقعیِ Let's Encrypt؛ وگرنه self-signed). روی هاب `--tun` (و `--dns`) بزن
-تا یک اینترفیسِ TUN + resolverِ بدونِ نشتِ `:53` عرضه شود. به‌روزرسانی‌ها امن و با بازگشت خودکارند
-(`hedioum-tunnel update`، یا `update --file <path>` وقتی گیت‌هاب بسته است).
+۲. **توکن اتصال (pairing token) را بگیر**، روی همان سرور:
 
-**ویرایش نود در جا** (فقط فلگ‌هایی که می‌دهی عوض می‌شوند؛ توکن دست‌نخورده می‌ماند مگر
-`--token`/`--rotate-token`):
+       sudo hedioum-tunnel pairing-token
 
-    hedioum-tunnel edit-foreign --tls-port 2087 --decoy-style directadmin   # روی نود خارج
-    hedioum-tunnel edit-node --alias DE-01 --bw 12                          # روی هاب ایران
+۳. **در برنامه اضافه‌اش کن**: توکن را بچسبان (یا کد QR را از برنامه‌ی هدیوم دیگری اسکن کن)
+   و دکمه‌ی بزرگ را بزن. هنوز سرور نداری؟ در برنامه «هنوز سرور ندارید؟ بسازید» را بزن تا
+   سرور را از راه SSH برایت نصب و راه‌اندازی کند.
 
-### ابزار عیب‌یابی
+برای تونل سرور ↔ سرور (هاب، ایکس‌یوآی، حالت Gateway) **[راهنمای سرور](docs/SERVER.fa.md)** را ببین.
 
-    hedioum-tunnel probe     --node DE-01                 # دسترس‌پذیری هر استتار (روی هاب)
-    hedioum-tunnel speedtest --node DE-01 --mimic tls     # سرعت واقعیِ خروجی، بدون شکل‌دهی (روی هاب)
-    hedioum-tunnel check-ip                               # اعتبار آی‌پی خروجی: CLEAN / LIKELY-FLAGGED (روی خارج)
+<a id="features"></a>
 
-## ⚙️ پنل مدیریت
+## 🌟 ویژگی‌ها
 
-برای مدیریت سرورها، دیدن وضعیت زنده‌ی اتصال یا عملیات چرخه‌ی عمر، هر وقت خواستی پنل تعاملی را از ترمینال اجرا کن:
-
-    hedioum-tunnel
-
-**قابلیت‌های پنل:**
-- دیدن استخرهای فعال خروجی، endpointهای هر نود (استتار → مقصد)، و پویاییِ زنده‌ی ضد DPI (سقف و نوسان).
-- مانیتورِ لحظه‌ای لاگ‌ها برای رخدادهای Scale-Up/Down و مصرف پهنای‌باند.
-- افزودن، **ویرایش** یا حذف نود خارج به‌صورت پویا (ویرایش هر فیلد را با مقدارِ فعلی پیش‌پر می‌کند — Enter بزنی همان می‌ماند)، و **ویرایشِ کانفیگِ نود خارج** در جا.
-- اجرای **Speedtest** یا **Probe** (دسترس‌پذیری هر استتار)، و **بررسیِ اعتبارِ آی‌پیِ خروجی** مستقیم از منو.
-- به‌روزرسانی امن (دریافت آخرین ریلیز گیت‌هاب).
-- حذف کامل و پاک‌سازی دیمن.
-
-## 📱 برنامه‌های کاربر
-
-از نسخه‌ی v0.12.0 هدیوم برنامه‌های خودش را برای اندروید، مک، ویندوز و لینوکس دارد. این
-برنامه‌ها کل گوشی یا کامپیوتر را مستقیم به سرور **خارج** وصل می‌کنند؛ پس نه به هاب ایران
-نیاز هست و نه به کلاینت SOCKS یا VPN جداگانه. برنامه‌ها را از
-**[آخرین نسخه](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)** دانلود کن.
+- **۱۶ استتار در قالب شخصیت‌های منسجم:** SSH، HTTPS، ایمیل، دیتابیس و پنل‌های هاستینگ/دِوآپس
+  (cPanel، WHM، DirectAdmin، Grafana و…) که در قالب هویت‌هایی چیده می‌شوند که هر ادمین واقعی
+  می‌شناسد. پروب غیرمجاز به `sshd` واقعی، لاگین یک پنل یا یک decoyِ وبِ مخصوص هر نصب می‌رسد.
+- **گواهی واقعی:** با دامنه، گواهی Let's Encrypt با تمدید خودکار؛ بدون دامنه، گواهی
+  self-signed یا شخصیت پنل DirectAdmin.
+- **رمزنگاری مدرن:** ChaCha20-Poly1305 با کلیدی که با HKDF از توکنت ساخته می‌شود. توکن هیچ‌وقت
+  روی سیم نمی‌رود؛ احراز وابسته به کانال جلوی MITM را می‌گیرد.
+- **سخت برای شناسایی:** سقف پهنای‌باند نوسانی برای هر اتصال، عمر اتصالِ پروتکل‌آگاه و ترکیب
+  استتارِ مخصوص هر نصب؛ هیچ دو سروری شبیه هم نیستند.
+- **سریع و خودترمیم:** استخرهای Chaos Mesh بر اساس پهنای‌باند واقعی بزرگ و کوچک می‌شوند و بدون
+  قطعی drain می‌شوند؛ مسابقه‌ی اتصالِ چندپورته از پورتِ بسته عبور می‌کند؛ BBR پیش‌فرض روشن است.
+- **TCP و UDP کامل، بدون نشتی DNS:** QUIC/HTTP3 و تماس صوتی/تصویری کار می‌کنند، DNS روی سرور
+  خارج resolve می‌شود، IPv6 اختیاری است.
+- **کل شبکه:** اینترفیس TUN، حالت Gatewayِ شفاف، میکروتیک/RouterOS و یک ایمیج Docker
+  کوچک چندمعماری.
+- **برنامه‌ها با قطع اینترنت هنگام قطعی (kill switch):** اندروید، ویندوز، مک و لینوکس؛
+  به‌روزرسانی امضاشده با یک کلیک؛ برنامه حتی می‌تواند سرورت را از راه SSH راه بیندازد.
+- **مدیریت آسان:** نصب تک‌خطی، اتصال با چسباندن یک توکن، پنل ترمینالی، به‌روزرسانی امن با
+  بازگشت خودکار، speedtest/probe/بررسی اعتبار آی‌پی، اشتراک پورت ۴۴۳ با سرویسی دیگر، و سپردن
+  ترافیک به یک پراکسی محلی (3x-ui / WARP).
 
 <p>
-  <img src="docs/screenshots/android-add-server-fa.png" width="200" alt="افزودن سرور">
-  <img src="docs/screenshots/android-server-setup-fa.png" width="200" alt="ساخت سرور از راه SSH">
-  <img src="docs/screenshots/android-connected-fa.png" width="200" alt="وصل است">
-  <img src="docs/screenshots/android-speed-test-fa.png" width="200" alt="تست سرعت">
+  <img src="docs/screenshots/android-connected-fa.png" height="320" alt="اندروید: وصل است">
+  <img src="docs/screenshots/android-server-setup-fa.png" height="320" alt="اندروید: ساخت سرور از راه SSH">
+  <img src="docs/screenshots/macos-menubar-fa.png" height="320" alt="نوار منوی مک">
+  <img src="docs/screenshots/linux-connected-fa.png" height="320" alt="لینوکس: وصل است">
 </p>
 
-### شروع کار
+<a id="docs"></a>
 
-۱. **توکن اتصال را بگیر.** روی سرور خارج بزن:
+## 📚 مستندات
 
-       sudo hedioum-tunnel pairing-token            # add --public-ip IP if the detected address is wrong
+| صفحه | محتوا |
+|---|---|
+| 📱 **[برنامه‌های کاربر](docs/CLIENTS.fa.md)** | شروع کار، نصب روی هر سیستم، به‌روزرسانی، حذف، رفع اشکال، بررسی درستی فایل |
+| 🖥 **[سرور](docs/SERVER.fa.md)** | نصب و به‌روزرسانی (حتی وقتی گیت‌هاب بسته است)، نصب غیرتعاملی، عیب‌یابی، پنل، Docker، ساخت از منبع |
+| 🏗 **[چطور کار می‌کند](docs/ARCHITECTURE.fa.md)** | معماری، توپولوژی و همه‌ی ویژگی‌ها با جزئیات |
+| 📡 **[میکروتیک](docs/MIKROTIK.fa.md)** | Gateway برای کل LAN در کانتینر RouterOS، گام‌به‌گام |
+| 🚀 [Deployment](docs/DEPLOY.md) · [Disguises](docs/MIMICS.md) · [Port 443 / front proxy](docs/FRONT_PROXY.md) · [Local proxy egress](docs/EGRESS_UPSTREAM.md) · [CDN fronting](docs/CDN_FRONTING.md) · [Updates and signing](docs/UPDATES.md) | راهنماهای تفصیلی (انگلیسی) |
 
-   در پنل هم هست: Advanced Settings ← «Pairing token for the hub». سرور v0.11.1 این
-   دستور را ندارد: اول `sudo hedioum-tunnel update` را بزن، یا Auth Token قدیمی ۳۲ حرفی‌اش
-   را همراه آدرس سرور وارد کن.
-
-۲. **برنامه را نصب کن** (پایین‌تر).
-
-۳. **سرور را اضافه کن.** توکن را بچسبان. یا کد QR را که برنامه‌ی هدیوم دیگری در «اشتراک این
-   سرور» نشان می‌دهد اسکن کن: در اندروید با دوربین، و در برنامه‌های کامپیوتر از روی عکس.
-
-۴. **دکمه‌ی بزرگ را بزن.** برنامه وصل می‌شود و هر وقت تانل قطع باشد اینترنت را می‌بندد.
-
-**هنوز سرور نداری؟** «هنوز سرور ندارید؟ بسازید» را بزن. برنامه از راه SSH سرور را برایت نصب
-و راه‌اندازی می‌کند. یک سرور تازه‌ی اوبونتو یا دبیان در خارج از ایران و رمز root آن لازم
-است، و سرور باید به گیت‌هاب دسترسی داشته باشد تا برنامه‌ی سرور و فهرست امضاشده‌اش را
-دانلود کند.
-
-| سیستم | حداقل نسخه | فایل | نصب | قطع اینترنت هنگام قطعی · آیکون · به‌روزرسانی |
-|---|---|---|---|---|
-| **اندروید** | اندروید ۹ | `hedioum-X.Y.Z-android-arm64.apk` (برای گوشی‌های قدیمی `…-armv7.apk`) | باز کردن APK | سرویس VPN · اعلان + کاشی تنظیمات سریع · امضاشده؛ نصب با نصب‌کننده‌ی اندروید |
-| **مک** | مک‌اواس ۱۳، سری M یا اینتل | `Hedioum-X.Y.Z.dmg` | کشیدن به Applications | pf · نوار منو · امضاشده؛ بررسی روزانه، به‌روزرسانی با یک کلیک (خودکار اختیاری) |
-| **ویندوز** | ویندوز ۱۰ نسخه‌ی 1809 یا ۱۱، ۶۴ بیتی | `hedioum-client-X.Y.Z-windows-x64-setup.exe` | اجرای نصب‌کننده | WFP · کنار ساعت · امضاشده؛ بررسی روزانه، به‌روزرسانی با یک کلیک (خودکار اختیاری) |
-| **لینوکس** | amd64 یا arm64 با systemd | `hedioum-client-X.Y.Z-linux-<arch>.deb`، `.rpm` یا `.tar.gz` | مدیر بسته | nftables · کنار ساعت (اگر میزکار داشته باشد) · امضاشده؛ بررسی روزانه، به‌روزرسانی با یک کلیک (خودکار اختیاری) |
-
-وقتی تانل قطع است، همه‌ی برنامه‌ها عمداً اینترنت را می‌بندند. برای وصل شدن بدون تانل،
-برنامه را خاموش کن. همه‌ی برنامه‌ها آدرس خروجی و کشورش، پینگ، وضعیت هر پورت و تست سرعت را
-نشان می‌دهند. سرعت و میزان دیده‌شدن تانل را هم خودت انتخاب می‌کنی (محتاط / متعادل / سریع).
-
-### نصب
-
-**اندروید.** فایل `arm64` را نصب کن؛ اگر گوشی گفت سازگار نیست، `armv7` را بزن. اجازه‌ی
-نصب از برنامه‌ای را که فایل را با آن باز کرده‌ای بده. اگر Play Protect هشدار داد، اول
-More details و بعد Install anyway را بزن. هدیوم را باز کن، سرورت را اضافه کن، دکمه‌ی
-بزرگ را بزن و اجازه‌ی VPN را بده. در شیائومی، هوآوی، اوپو و ویوو Autostart را هم روشن
-کن.
-
-**مک.** فایل dmg را باز کن و هدیوم را به Applications بکش. بار اول مک اجازه نمی‌دهد، چون
-برنامه نزد اپل ثبت نشده است: به System Settings ← Privacy & Security برو و Open Anyway را
-بزن. روی سپر در نوار منو کلیک کن، **نصب** را بزن و سرورت را اضافه کن.
-
-<p><img src="docs/screenshots/macos-menubar-fa.png" width="240" alt="هدیوم در نوار منوی مک"></p>
-
-**ویندوز.** نصب‌کننده را اجرا کن و درخواست دسترسی مدیر را تأیید کن. اگر SmartScreen
-هشدار داد، More info و بعد Run anyway را بزن. هدیوم را از منوی Start باز کن و سرورت را
-اضافه کن.
-
-<p><img src="docs/screenshots/windows-details-fa.png" width="240" alt="هدیوم در ویندوز با جزئیات اتصال"></p>
-
-**لینوکس.** روی اوبونتو 22.04، 24.04 و 26.04، دبیان ۱۲ و ۱۳، فدورا و آرچ آزمایش شده است.
-
-    sudo apt install ./hedioum-client-X.Y.Z-linux-amd64.deb    # Debian, Ubuntu
-    sudo dnf install ./hedioum-client-X.Y.Z-linux-amd64.rpm    # Fedora
-    # Others, such as Arch: install nftables and gtk3 first
-    tar xzf hedioum-client-X.Y.Z-linux-amd64.tar.gz && cd hedioum-client-X.Y.Z-linux-amd64 && sudo ./install.sh
-
-بعد **Hedioum** را از فهرست برنامه‌ها باز کن. بستن پنجره اتصال را قطع نمی‌کند. بدون
-پنجره: `hedioum-client help`.
-
-<p><img src="docs/screenshots/linux-connected-fa.png" width="240" alt="هدیوم در لینوکس، وصل"></p>
-
-### به‌روزرسانی
-
-برنامه‌ها روزی یک بار نسخه‌ی تازه را بررسی می‌کنند (در تنظیمات: روزانه، هفتگی یا هرگز) و
-دکمه‌ی **به‌روزرسانی** را نشان می‌دهند. «به‌روزرسانی خودکار» خاموش است مگر خودت روشنش
-کنی. برنامه پیش از نصب، امضای انتشار و SHA-256 فایل را بررسی می‌کند و هیچ‌وقت نسخه‌ی
-قدیمی‌تر را نصب نمی‌کند.
-
-- **مک** فقط نسخه‌ای را که در `/Applications` است به‌روز می‌کند.
-- **ویندوز** فقط نسخه‌ای را که با نصب‌کننده نصب شده به‌روز می‌کند.
-- **اندروید** فایل را دانلود و بررسی می‌کند و تو در نصب‌کننده‌ی اندروید تأییدش می‌کنی.
-- **آزمایش‌کننده‌های نسخه‌ی بتای اندروید: یک بار حذف کنید.** کلید انتشار عوض شده و
-  اندروید نسخه‌ی بتا را درجا به‌روز نمی‌کند. با حذف، سرورهای ذخیره‌شده پاک می‌شوند و باید
-  دوباره اضافه‌شان کنی.
-
-یک نسخه برای همه: سرور و همه‌ی برنامه‌ها یک شماره‌ی نسخه دارند و در یک انتشار منتشر
-می‌شوند. برنامه وقتی سروری را راه می‌اندازد یا به‌روز می‌کند، برنامه‌ی سرورِ همان انتشارِ
-خودش را نصب می‌کند. اگر سرور قدیمی‌تر یا جدیدتر از برنامه باشد، برنامه به تو می‌گوید.
-
-### حذف
-
-- **اندروید:** مثل هر برنامه‌ی دیگری حذفش کن.
-- **مک:** تنظیمات ← «حذف کامل هدیوم…» (یا
-  `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client uninstall`). سرویس و
-  سرورهای ذخیره‌شده پاک می‌شوند. بعد هدیوم را از Applications به سطل زباله بکش.
-- **ویندوز:** Settings ← Apps ← Hedioum ← Uninstall. سرویس، درایور شبکه، قوانین فایروال
-  و سرورهای ذخیره‌شده پاک می‌شوند.
-- **لینوکس:** `sudo apt remove hedioum-client` سرورهای ذخیره‌شده را نگه می‌دارد و
-  `sudo apt purge hedioum-client` آن‌ها را هم پاک می‌کند. `sudo dnf remove hedioum-client`
-  آن‌ها را پاک می‌کند. برای tar.gz در پوشه‌ی بازشده `sudo ./uninstall.sh` را بزن (اگر
-  پاکش کرده‌ای، دوباره بازش کن).
-- **سرور:** `sudo hedioum-tunnel uninstall`.
-
-### رفع اشکال
-
-- **اینترنت بعد از یک خرابی یا بستن اجباری بسته مانده است:**
-  - لینوکس: `sudo hedioum-client repair`
-  - مک: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
-  - ویندوز، در ترمینالی که با دسترسی مدیر باز شده:
-    `& "C:\Program Files\Hedioum\hedioum-client.exe" repair`
-- **گزارش برای پشتیبانی:** تنظیمات ← «ذخیره‌ی گزارش»، یا `hedioum-client diag` (در مک و ویندوز با همان مسیر کامل بالا). در گزارش
-  هیچ توکن یا کلیدی نیست.
-
-### بررسی درستی فایل
-
-هر انتشار یک `SHA256SUMS` و فهرستی از همه‌ی فایل‌ها دارد که با minisign امضا شده است
-(`hedioum-manifest.json` و `.minisig`). امضا را با کلید پروژه بررسی کن و بعد SHA-256
-فایلت را با سطر آن در فهرست مقایسه کن:
-
-    minisign -V -P RWQ9xQzRP028etQEpQc3qVFyVs9TtGWJKOTGtd6aChCXNi7zeXGhqOr2 -m hedioum-manifest.json
-    sha256sum FILE && grep '"FILE"' hedioum-manifest.json     # macOS: shasum -a 256 FILE
-
-در ویندوز `Get-FileHash FILE` مقدار SHA-256 را با حروف بزرگ چاپ می‌کند؛ بدون توجه به
-کوچکی و بزرگی حروف مقایسه کن. برای اندروید، `apksigner verify --print-certs FILE.apk`
-گواهی انتشار را نشان می‌دهد. کلید در [packaging/minisign.pub](packaging/minisign.pub) هم
-هست. برنامه‌ها پیش از نصب هر به‌روزرسانی همین بررسی را انجام می‌دهند. جزئیات در
-**[docs/UPDATES.md](docs/UPDATES.md)**.
-
-## 🐳 Docker و MikroTik
-
-هدیوم به‌صورتِ یک ایمیجِ کوچکِ چندمعماری (`amd64/arm64/armv7`) و `FROM scratch` (~۱۷MB) روی
-`ghcr.io/hedioum/pool-tunnel` عرضه می‌شود. هاب را داخلِ کانتینر اجرا کن:
-
-    docker run -d --name hedioum --restart unless-stopped \
-      --cap-add NET_ADMIN --device /dev/net/tun \
-      -v /etc/hedioum:/etc/hedioum ghcr.io/hedioum/pool-tunnel:latest
-
-(حالتِ فقط-SOCKS نه به cap نیاز دارد نه به device.) اول کانفیگ را با یک اجرای یک‌بارمصرف بنویس،
-مثلاً `docker run --rm -v /etc/hedioum:/etc/hedioum ghcr.io/hedioum/pool-tunnel:latest setup-iran
---alias FR --token <PAIRING_TOKEN> --socks-port 40001 --tun --dns`. ایمیج شل ندارد، ولی همچنان هر
-زیردستور را با `docker exec hedioum hedioum-tunnel test --node FR` اجرا می‌کنی (speedtest، probe،
-edit-node، …)؛ بعد از ویرایشِ کانفیگ، `docker restart hedioum` تا اعمال شود.
-
-**روی MikroTik/RouterOS** همان ایمیج داخلِ کانتینرِ RouterOS اجرا می‌شود — با کارکردِ TUN و
-**حالتِ gateway**. `--gateway` را روشن کن، بعد در روتر فقط ترافیک را `mark` و به IP وِثِ کانتینر
-`route` کن تا **کلِ یک LAN** از تونل برود (بدونِ تغییرِ هیچ دستگاه). راهنمای کاملِ گام‌به‌گام از یک
-روترِ خام: **[docs/MIKROTIK.fa.md](docs/MIKROTIK.fa.md)**.
-
-## 🛠 ساخت از منبع
-
-اگر خواستی خودت باینری استاتیک را کامپایل کنی:
-
-    git clone https://github.com/hedioum/Hedioum-Pool-Tunnel.git
-    cd Hedioum-Pool-Tunnel
-    make build-linux        # x86_64  (برای هر دو معماری: make all)
+<a id="support"></a>
 
 ## ☕ حمایت و کمک مالی
 
@@ -270,3 +129,7 @@ edit-node، …)؛ بعد از ویرایشِ کانفیگ، `docker restart hed
 - **TON (The Open Network):** UQCqq0wYNDVhq9AXAZ5vOQ2ZgMmP6O0UTgvU1YhNeIpkUp1s
 
 ممنون از حمایتت! 🙏
+
+## 📄 مجوز
+
+[GPL-3.0](LICENSE).

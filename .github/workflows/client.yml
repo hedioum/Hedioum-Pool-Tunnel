@@ -7,6 +7,9 @@ on:
   push:
     branches: ['feature/macos-client', 'feature/linux-client']
   pull_request:
+    # Documentation alone never reaches the apps or the server; the README links are
+    # still checked by ci.yml (set-version.sh --check).
+    paths-ignore: ['**/*.md', 'docs/**', 'scripts/set-version.sh', 'LICENSE']
   workflow_dispatch:
 
 permissions:

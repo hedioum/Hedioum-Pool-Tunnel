@@ -1,238 +1,127 @@
-# Hedioum Dynamic Pool Tunnel (Chaos Mesh)
+# Hedioum Pool Tunnel
 
-[![Downloads](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/total?color=brightgreen&label=downloads)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases)
 [![Latest release](https://img.shields.io/github/v/release/hedioum/Hedioum-Pool-Tunnel?color=blue&label=release)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/total?color=brightgreen&label=downloads)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases)
+[![License: GPL-3.0](https://img.shields.io/github/license/hedioum/Hedioum-Pool-Tunnel?color=blue)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/hedioum/Hedioum-Pool-Tunnel/ci.yml?branch=main&label=CI)](https://github.com/hedioum/Hedioum-Pool-Tunnel/actions/workflows/ci.yml)
 [![Stars](https://img.shields.io/github/stars/hedioum/Hedioum-Pool-Tunnel?style=flat)](https://github.com/hedioum/Hedioum-Pool-Tunnel/stargazers)
 
-🌐 **[🇬🇧 English](README.md)** · **[🇮🇷 فارسی](README.fa.md)** · **🇷🇺 Русский** · **[🇨🇳 中文](README.zh.md)**
+🌐 **[🇬🇧 English](README.md)** · **[🇮🇷 فارسی](README.fa.md)** · **🇷🇺 Русский** · **[🇨🇳 中文](README.zh.md)** · **[Сайт](https://hedioum.github.io/Hedioum-Pool-Tunnel/)**
 
-Hedioum — это высокопроизводительный туннель-мультиплексор корпоративного уровня для **обхода блокировок и жёсткой цензуры (DPI)** и предотвращения «обвала» TCP под нагрузкой. Он заворачивает зашифрованный трафик VLESS/Trojan в динамически масштабируемые пулы соединений, которые носят **арсенал из 16 маскировок** — **SSH, TLS/HTTPS, почта (SMTP/IMAP/SMTPS/IMAPS), базы данных (PostgreSQL/MySQL) и панели хостинга/devops (cPanel, WHM, Webmail, DirectAdmin, Docker Registry, Grafana, Prometheus)** — собранных в цельные серверные **персоны**, поверх современного аутентифицированного шифрования. Также предоставляет опциональный **TUN-интерфейс** уровня ОС и **прозрачный режим шлюза**, и работает **на MikroTik/RouterOS и в Docker** — маршрутизируя целую LAN через замаскированный туннель без изменений на устройствах.
+Hedioum Pool Tunnel скрывает ваш трафик от цензуры на основе DPI (обход блокировок).
+Его зашифрованный туннель выглядит как обычный трафик SSH, HTTPS, почты, баз данных или
+панелей хостинга. Он работает двумя способами:
 
-> Архитектура: клиент → панель Xray (внутри) → **хаб Hedioum (внутри)** → маскированный туннель → **зарубежный выходной узел** → свободный интернет.
-> Токен создаёт выходной узел; сначала установите зарубежный узел, затем внутренний.
+- **Сервер ↔ сервер:** хаб внутри цензурируемой сети туннелирует трафик на зарубежный
+  сервер — для пользователей X-UI / SOCKS, TUN-интерфейса, целой LAN (режим шлюза) или
+  маршрутизатора MikroTik.
+- **Устройство → сервер:** приложения для Android, Windows, macOS и Linux подключают телефон
+  или компьютер напрямую к зарубежному серверу. Хаб не нужен.
 
-## 🌟 Ключевые возможности
+```text
+Сервер ↔ сервер     пользователи ─▶ [ хаб ] ══ скрытый туннель ══▶ [ зарубежный сервер ] ─▶ интернет
+                    (X-UI, SOCKS, TUN, вся LAN, MikroTik)
+Устройство → сервер [ приложение ]          ══ скрытый туннель ══▶ [ зарубежный сервер ] ─▶ интернет
+                    (Android, Windows, macOS, Linux)
+```
 
-- **Динамическая балансировка (Chaos Mesh):** вместо Round-Robin — алгоритм «наименее загруженного»; число физических соединений масштабируется по реальной полосе (Mbps), а не по числу потоков.
-- **Обход DPI (плавающие лимиты):** каждое соединение работает под случайным плавающим лимитом полосы, разрушая статичные сигнатуры — трафик выглядит как обычный «шумный» интернет.
-- **Слив без обрывов (Draining):** при масштабировании вниз простаивающее соединение переходит в состояние `Draining` и ждёт естественного завершения активных потоков — без лагов и разрывов для пользователя.
-- **Аутентифицированное шифрование (ChaCha20-Poly1305):** транспорт защищён современным AEAD-потоком с ключом из вашего токена через HKDF. **Токен никогда не передаётся по сети** и одновременно является ключом шифра, поэтому пассивный наблюдатель видит лишь случайные соли и шифртекст.
-- **Реальный сертификат (Let's Encrypt) или маскировка под DirectAdmin:** укажите домен (`--domain`) — и TLS-маскировка отдаёт **настоящий автопродлеваемый сертификат Let's Encrypt** (ACME, с предпроверкой A/AAAA, самовосстанавливающимся продлением и безопасным откатом на самоподписанный). Без домена используется самоподписанный. Узел также может носить **маскировку панели DirectAdmin**: пиксельно точную страницу входа *Evolution* на порту **2222** (светлая/тёмная тема, ресурсы встроены в бинарник), где самоподписанный сертификат является нормой.
-- **Жизненный цикл соединений с учётом протокола:** после объёма данных сильнейший признак туннеля — «протокол × время жизни соединения». SSH — долгоживущий костяк; каждая не-SSH маскировка вспомогательна: случайное **время жизни 5–60 мин + лимит передачи 1–5 ГБ**, затем слив и замена на свежее соединение. Тайминги каждого сервера выводятся из его секретного токена, поэтому серверы не похожи друг на друга.
-- **Полный TCP + UDP:** один локальный порт SOCKS5 обслуживает и TCP (CONNECT), и UDP (ASSOCIATE), поэтому работают QUIC/HTTP3, DNS и голосовые/видеозвонки. UDP идёт по отдельному под-пулу, изолированному от TCP; между узлами «голого» UDP нет — он туннелируется внутри маскированного TCP.
-- **Опциональный IPv6:** межузловой канал и выход могут использовать IPv6 (`egress_ip_mode`: `ipv4` по умолчанию / `ipv6` / `dual`), не раскрывая IPv6-личность сервера по умолчанию.
-- **Опциональный TUN + DNS без утечек:** помимо порта SOCKS5, каждый узел может предоставить **TUN-интерфейс** уровня ОС (`--tun`), чтобы туннель был доступен как обычный сетевой интерфейс, плюс **форвардер DNS на `:53`** (`--dns`), разрешающий имена через туннель (без локальной утечки). Это per-node (свой интерфейс + `/24`), опционально и **никогда не становится маршрутом по умолчанию** — так что собственный выход хаба и SSH остаются прямыми. TUN-движок (userspace-стек gVisor поверх SOCKS узла) не требует внешнего `ip`, поэтому работает и в контейнере `FROM scratch`.
-- **Прозрачный режим шлюза (маршрутизация всей LAN):** с `--gateway` хаб — особенно единственный контейнер на **MikroTik/RouterOS** или любом Linux-маршрутизаторе — становится прозрачным L3-шлюзом: устройства LAN оставляют маршрутизатор своим шлюзом, вы **маркируете + маршрутизируете** нужный трафик на контейнер (точно паттерн WireGuard/L2TP), и целая LAN идёт через замаскированный туннель — **без изменений на устройствах и без внешнего прокси**. На движке TUN; маршрутизация через netlink (`iif`-правило + `ip_forward`) с защитой для RouterOS 7.22. **Проверено от начала до конца на настоящем RouterOS CHR и на обычном Linux-маршрутизаторе** (выходной IP клиента LAN = зарубежный, TCP+UDP, без утечек DNS, без блокировки доступа).
-- **Работает на MikroTik / в Docker:** поставляется как крошечный мультиарх (`amd64/arm64/armv7`) образ `FROM scratch` (~17 МБ) на `ghcr.io/hedioum/pool-tunnel`, **проверено в контейнере RouterOS с работающими TUN и режимом шлюза** — см. пошаговое **[руководство по MikroTik](docs/MIKROTIK.ru.md)**.
-- **Подключаемые маскировки — арсенал из 16:** один узел слушает сразу за многими масками. **SSH** (реальный баннер SSH-2.0, побайтово зеркалирующий `sshd` хоста); **implicit-TLS** на **TLS/HTTPS**, **HTTPS-alt (:8443)**, **SMTPS/IMAPS (465/993)**, **Docker Registry (:5000)**, **Grafana (:3000)**, **Prometheus (:9090)** и панелях **cPanel / WHM / Webmail** (`:2083/2087/2096`, настоящий заголовок сервера `cpsrvd` и пиксельно точные страницы входа); **STARTTLS** на **SMTP/IMAP (587/143)**, **PostgreSQL (:5432)** и **MySQL (:3306)** (настоящие прологи протокола — `SSLRequest`, приветствие MySQL v10 — до перехода на TLS); и панель **DirectAdmin** (:2222). Хаб распределяет соединения между ними с **уникальным для каждой установки плавающим распределением** (Chaos Mesh v2). Неавторизованные зонды направляются к правдоподобной приманке — реальный `sshd`, вход в настоящую панель или веб-персона, чьи заголовки `Server`/`ETag`/`Last-Modified` **уникальны для каждой установки**. На порту **80** тоже работает приманка, чтобы даже «голый» IP выглядел как обычный веб-хост.
-- **Цельные серверные персоны:** вместо случайного набора масок узел может носить **персону** — самосогласованную личность, узнаваемую реальными админами: **`cpanel`** (TLS + cPanel/WHM/Webmail), **`directadmin`** (TLS + DirectAdmin) или **`devops`** (TLS + HTTPS-alt + Docker + Grafana + Prometheus). Каждая персона — это **SSH + 9 согласованных масок**, детерминированно порождённых из токена узла (так что хаб выводит тот же набор из общего токена), с правилом, что несовместимые панели не появляются вместе. Выбор: `--persona cpanel|directadmin|devops` или `--persona auto`.
-- **Онбординг «вставь-и-готово» (pairing-токен v2):** `setup-foreign` печатает единый самодостаточный **pairing-токен** (base64url), уже содержащий IP выхода, все сопоставления маска→порт, персону и ключ — так что хаб настраивается вставкой одной строки: `setup-iran --token <PAIRING_TOKEN> --socks-port 40001`. Никаких ручных `--target-ip`/`--mimics`/`--persona`.
-- **Многопортовая гонка подключения (connect-race):** хаб набирает узел по всем его портам-маскам взвешенной гонкой «сначала безобидные» с памятью доступности по каждому эндпоинту (cooldown/backoff); так что если один порт (например `:22`) на вашем пути заблокирован или throttled, туннель всё равно поднимется через остальные и восстановится сам.
-- **Без утечки DNS по замыслу:** вход SOCKS5 передаёт в туннель **доменное имя** (а не локально разрешённый IP), поэтому DNS резолвится на **зарубежном узле** — настройте клиент на удалённый DNS (`domainStrategy: AsIs`).
-- **Токен-аутентификация, привязанная к каналу (без двойного шифрования):** TLS-маскировка аутентифицирует пир через HMAC, привязанный к отпечатку живого сертификата сервера, **доказывая знание токена, но не отправляя его**, сохраняя **один** слой шифрования. Клиент использует **uTLS** с ClientHello того клиента, который реально ходит на этот порт (Chrome на веб-портах, почтовый клиент на почтовых, Go-драйвер на портах БД).
-- **Инженерия пропускной способности:** BBR + `fq` при установке, окна потоков Yamux расширены до 16 МБ, встроенные команды `speedtest` и `probe`.
+<a id="quick-access"></a>
 
-## 🚀 Установка и обновление
+## 🧭 Быстрый доступ
 
-Сначала установите **зарубежный (выходной) узел**, чтобы получить токен для внутреннего узла. Полное руководство — **[docs/DEPLOY.md](docs/DEPLOY.md)**.
+| Мне нужно… | Для чего |
+|---|---|
+| 📱 **[Приложения](#download)** · Android · Windows · macOS · Linux | Подключить телефон или компьютер к своему серверу |
+| 🖥 **[Сервер](docs/SERVER.ru.md)** · установка одной строкой, CLI, панель | Настроить зарубежный сервер и, при желании, хаб |
+| 📡 **[MikroTik](docs/MIKROTIK.ru.md)** · контейнер RouterOS | Пустить целую LAN через туннель прямо с маршрутизатора |
+| 🐳 **[Docker](docs/SERVER.ru.md#docker)** · `ghcr.io/hedioum/pool-tunnel` | Запустить хаб в контейнере |
+| 🔧 **[Сборка из исходников](docs/SERVER.ru.md#build)** | Собрать бинарник самому |
 
-### Установка одной строкой (если GitHub доступен)
-На каждом VPS от root (сначала зарубежный):
+<a id="download"></a>
 
-    bash <(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)
+## ⬇️ Скачать
 
-### Неинтерактивно (автоматизация)
+| Платформа | Скачать (с числом загрузок) | Требования |
+|---|---|---|
+| 🤖 **Android** | [![arm64 APK](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-0.12.0-android-arm64.apk?displayAssetName=false&label=arm64%20APK&logo=android&color=3DDC84&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-0.12.0-android-arm64.apk) [![armv7 APK](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-0.12.0-android-armv7.apk?displayAssetName=false&label=armv7%20APK&logo=android&color=3DDC84&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-0.12.0-android-armv7.apk) | Android 9+ (armv7 для старых телефонов) |
+| 🪟 **Windows** | [![x64 installer](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-windows-x64-setup.exe?displayAssetName=false&label=x64%20installer&color=0078D4&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-windows-x64-setup.exe) | Windows 10 1809 / 11, x64 |
+| 🍎 **macOS** | [![DMG](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/Hedioum-0.12.0.dmg?displayAssetName=false&label=universal%20DMG&logo=apple&color=555555&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/Hedioum-0.12.0.dmg) | macOS 13+, Apple Silicon или Intel |
+| 🐧 **Linux amd64** | [![deb](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-amd64.deb?displayAssetName=false&label=deb&logo=debian&color=A81D33&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-amd64.deb) [![rpm](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-amd64.rpm?displayAssetName=false&label=rpm&logo=fedora&color=294172&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-amd64.rpm) [![tar.gz](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-amd64.tar.gz?displayAssetName=false&label=tar.gz&logo=linux&color=333333&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-amd64.tar.gz) | systemd; Ubuntu, Debian, Fedora, Arch |
+| 🐧 **Linux arm64** | [![deb](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-arm64.deb?displayAssetName=false&label=deb&logo=debian&color=A81D33&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-arm64.deb) [![rpm](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-arm64.rpm?displayAssetName=false&label=rpm&logo=fedora&color=294172&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-arm64.rpm) [![tar.gz](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-client-0.12.0-linux-arm64.tar.gz?displayAssetName=false&label=tar.gz&logo=linux&color=333333&style=for-the-badge)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-client-0.12.0-linux-arm64.tar.gz) | systemd; Ubuntu, Debian, Fedora, Arch |
+| 🖥 **Сервер** | `bash <(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)` <br> или бинарник: [![amd64](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-tunnel?displayAssetName=false&label=amd64&logo=linux&color=333333)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-tunnel) [![arm64](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-tunnel-arm64?displayAssetName=false&label=arm64&logo=linux&color=333333)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-tunnel-arm64) [![armv7](https://img.shields.io/github/downloads/hedioum/Hedioum-Pool-Tunnel/v0.12.0/hedioum-tunnel-armv7?displayAssetName=false&label=armv7&logo=linux&color=333333)](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/download/v0.12.0/hedioum-tunnel-armv7) | Linux VPS с systemd, от root |
 
-    hedioum-tunnel install
-    hedioum-tunnel setup-foreign --persona auto --move-ssh --domain vpn.example.com   # зарубежный; печатает pairing-токен
-    hedioum-tunnel setup-iran   --alias DE-01 --token <PAIRING_TOKEN> --socks-port 40001   # вставьте токен; добавьте --tun --dns для TUN-интерфейса
-    systemctl start hedioum.service
+Старые версии и все файлы: **[все релизы](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases)** ·
+каждый релиз подписан: **[проверка загрузки](docs/CLIENTS.ru.md#verify)** ·
+установка на каждой платформе: **[клиентские приложения](docs/CLIENTS.ru.md#install)**.
 
-`--persona auto|cpanel|directadmin|devops` выбирает цельную личность (SSH + 9 масок); `--mimics all` (или список через запятую) тоже работает для явного набора. `setup-foreign` печатает самодостаточный **pairing-токен** — вставьте его в `setup-iran`, и IP выхода, порты и персона настроятся сами (без `--target-ip`/`--mimics`). `--domain` опционален (настоящий сертификат Let's Encrypt). На хабе добавьте `--tun` (и `--dns`), чтобы предоставить TUN-интерфейс + резолвер `:53` без утечек.
+<a id="quick-start"></a>
 
-**Редактирование узла на месте** (меняются только переданные флаги; токен сохраняется, если нет `--token`/`--rotate-token`):
+## 🚀 Быстрый старт
 
-    hedioum-tunnel edit-foreign --tls-port 2087 --decoy-style directadmin   # на зарубежном
-    hedioum-tunnel edit-node --alias DE-01 --bw 12                          # на внутреннем хабе
+1. **Установите сервер** на VPS за пределами цензурируемой сети, от root:
 
-### Диагностика
+       bash <(curl -fsSL https://raw.githubusercontent.com/hedioum/Hedioum-Pool-Tunnel/main/install.sh)
 
-    hedioum-tunnel probe     --node DE-01       # доступность каждой маскировки (хаб)
-    hedioum-tunnel speedtest --node DE-01       # реальная пропускная способность выхода (хаб)
-    hedioum-tunnel check-ip                     # репутация выходного IP: CLEAN / LIKELY-FLAGGED (зарубежный; на хабе — через туннель узла --node)
+   Затем в открывшейся настройке выберите **Foreign Egress Node (Target)**.
 
-## ⚙️ Панель управления
+2. **Получите токен для подключения** (pairing token) на этом сервере:
 
-В любой момент запустите интерактивную панель из терминала:
+       sudo hedioum-tunnel pairing-token
 
-    hedioum-tunnel
+3. **Добавьте его в приложении**: вставьте токен (или отсканируйте QR-код из другого
+   приложения Hedioum) и нажмите большую кнопку. Сервера ещё нет? Выберите в приложении
+   «No server yet? Set one up» — оно само установит и настроит сервер по SSH.
 
-Просмотр активных пулов и эндпоинтов по узлам, живые логи, динамическое **добавление/редактирование/удаление** узлов, speedtest / probe / check-ip, безопасное самообновление и полное удаление.
+Для туннеля сервер ↔ сервер (хаб, X-UI, режим шлюза) см. **[руководство по серверу](docs/SERVER.ru.md)**.
 
-## 📱 Клиентские приложения
+<a id="features"></a>
 
-С версии v0.12.0 у Hedioum есть собственные приложения для Android, macOS, Windows и
-Linux. Они подключают весь телефон или компьютер напрямую к вашему **зарубежному**
-серверу (foreign), так что не нужны ни хаб в Иране, ни отдельный SOCKS- или VPN-клиент.
-Приложения — в **[последнем релизе](https://github.com/hedioum/Hedioum-Pool-Tunnel/releases/latest)**.
-Интерфейс приложений — на английском и персидском, поэтому ниже названия кнопок даны
-по-английски.
+## 🌟 Возможности
+
+- **16 маскировок, цельные персоны:** SSH, HTTPS, почта, базы данных и панели хостинга/devops
+  (cPanel, WHM, DirectAdmin, Grafana…), собранные в личности, которые узнал бы настоящий
+  админ. Неавторизованные зонды попадают на настоящий `sshd`, вход в панель или уникальную
+  для установки веб-приманку.
+- **Настоящие сертификаты:** с доменом — автопродлеваемый сертификат Let's Encrypt; без
+  него — самоподписанный или персона панели DirectAdmin.
+- **Современное шифрование:** ChaCha20-Poly1305 с ключом из вашего токена через HKDF. Токен
+  никогда не передаётся по сети; привязанная к каналу аутентификация защищает от MITM.
+- **Трудно распознать:** плавающие лимиты полосы на каждое соединение, время жизни
+  соединений с учётом протокола и свой набор маскировок у каждой установки — двух одинаковых
+  серверов нет.
+- **Быстро и с самовосстановлением:** пулы Chaos Mesh масштабируются по реальной полосе и
+  сливаются без обрывов; многопортовая гонка подключения обходит заблокированный порт; BBR
+  включён по умолчанию.
+- **Полный TCP + UDP, без утечки DNS:** работают QUIC/HTTP3 и звонки, DNS разрешается на
+  зарубежном сервере, IPv6 — по желанию.
+- **Целые сети:** TUN-интерфейс, прозрачный режим шлюза, MikroTik/RouterOS и крошечный
+  мультиарх-образ Docker.
+- **Приложения с kill switch:** Android, Windows, macOS и Linux; подписанные обновления в один
+  клик; приложение даже может настроить ваш сервер по SSH.
+- **Просто в работе:** установка одной строкой, подключение вставкой одного токена,
+  терминальная панель, самообновление с откатом, проверки speedtest/probe/репутации IP,
+  порт 443 вместе с другим сервисом и передача трафика локальному прокси (3x-ui / WARP).
 
 <p>
-  <img src="docs/screenshots/android-add-server-en.png" width="200" alt="Add server">
-  <img src="docs/screenshots/android-server-setup-en.png" width="200" alt="Set up a server">
-  <img src="docs/screenshots/android-connected-en.png" width="200" alt="Connected">
-  <img src="docs/screenshots/android-speed-test-en.png" width="200" alt="Speed test">
+  <img src="docs/screenshots/android-connected-en.png" height="320" alt="Android: подключено">
+  <img src="docs/screenshots/android-server-setup-en.png" height="320" alt="Android: настройка сервера по SSH">
+  <img src="docs/screenshots/macos-menubar-en.png" height="320" alt="Строка меню macOS">
+  <img src="docs/screenshots/linux-connected-en.png" height="320" alt="Linux: подключено">
 </p>
 
-### Начало работы
+<a id="docs"></a>
 
-1. **Получите токен для подключения** на зарубежном сервере:
+## 📚 Документация
 
-       sudo hedioum-tunnel pairing-token            # add --public-ip IP if the detected address is wrong
+| Страница | Что внутри |
+|---|---|
+| 📱 **[Клиентские приложения](docs/CLIENTS.ru.md)** | Начало работы, установка на каждой платформе, обновления, удаление, если что-то не так, проверка загрузки |
+| 🖥 **[Сервер](docs/SERVER.ru.md)** | Установка и обновление (и когда GitHub заблокирован), неинтерактивная настройка, диагностика, панель, Docker, сборка из исходников |
+| 🏗 **[Как это работает](docs/ARCHITECTURE.ru.md)** | Архитектура, топология и все возможности подробно |
+| 📡 **[MikroTik](docs/MIKROTIK.ru.md)** | Шлюз для всей LAN в контейнере RouterOS, шаг за шагом |
+| 🚀 [Deployment](docs/DEPLOY.md) · [Disguises](docs/MIMICS.md) · [Port 443 / front proxy](docs/FRONT_PROXY.md) · [Local proxy egress](docs/EGRESS_UPSTREAM.md) · [CDN fronting](docs/CDN_FRONTING.md) · [Updates and signing](docs/UPDATES.md) | Подробные руководства (на английском) |
 
-   Он есть и в панели: Advanced Settings → «Pairing token for the hub». В сервере v0.11.1
-   этой команды ещё нет: сначала выполните `sudo hedioum-tunnel update` или используйте
-   старый 32-символьный Auth Token вместе с адресом сервера.
-2. **Установите приложение** для своего устройства (ниже).
-3. **Добавьте сервер.** Вставьте токен. Или отсканируйте QR-код, который другое
-   приложение Hedioum показывает в «Share this server»: камерой на Android; приложения для
-   компьютера читают QR-код с картинки.
-4. **Нажмите большую кнопку.** Приложение подключится и будет блокировать интернет всякий
-   раз, когда туннель не работает.
-
-**Сервера ещё нет?** Выберите «No server yet? Set one up». Приложение само установит и
-настроит сервер по SSH. Нужен свежий сервер Ubuntu или Debian за пределами Ирана с
-доступом root, и сервер должен видеть GitHub, чтобы скачать серверную программу и её
-подписанный манифест.
-
-| Платформа | Минимальная ОС | Файл | Установка | Kill switch · Трей · Обновления |
-|---|---|---|---|---|
-| **Android** | Android 9 | `hedioum-X.Y.Z-android-arm64.apk` (`…-armv7.apk` для старых телефонов) | Открыть APK | VPN-сервис · уведомление + плитка быстрых настроек · подписанные; установка через установщик Android |
-| **macOS** | macOS 13, Apple Silicon или Intel | `Hedioum-X.Y.Z.dmg` | Перетащить в «Программы» | pf · строка меню · подписанные; проверка раз в день, обновление в один клик (автоматически — по желанию) |
-| **Windows** | Windows 10 1809 / 11, x64 | `hedioum-client-X.Y.Z-windows-x64-setup.exe` | Запустить установщик | WFP · трей · подписанные; проверка раз в день, обновление в один клик (автоматически — по желанию) |
-| **Linux** | amd64 / arm64 с systemd | `hedioum-client-X.Y.Z-linux-<arch>.deb`, `.rpm` или `.tar.gz` | Менеджер пакетов | nftables · трей (если он есть) · подписанные; проверка раз в день, обновление в один клик (автоматически — по желанию) |
-
-Пока туннель не работает, каждое приложение намеренно блокирует интернет (kill switch).
-Чтобы выйти в сеть без туннеля, выключите приложение. Каждое приложение показывает
-адрес выхода и его страну, пинг, состояние каждого порта и тест скорости. Скорость и
-заметность туннеля выбираете вы (Careful / Balanced / Fast).
-
-### Установка
-
-**Android.** Установите APK `arm64`; если телефон пишет, что он не подходит, — `armv7`.
-Разрешите установку из приложения, которым вы открыли файл. Если Play Protect
-предупреждает, выберите «Подробнее» → «Всё равно установить». Откройте Hedioum, добавьте
-сервер, нажмите большую кнопку и разрешите VPN. На Xiaomi, Huawei, Oppo и Vivo включите
-ещё «Автозапуск».
-
-**macOS.** Откройте dmg и перетащите Hedioum в «Программы». Первый запуск будет
-заблокирован, так как приложение не зарегистрировано в Apple: откройте «Системные
-настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть». Нажмите на щит в
-строке меню, затем **Install**, и добавьте сервер.
-
-<p><img src="docs/screenshots/macos-menubar-en.png" width="240" alt="Hedioum в строке меню macOS"></p>
-
-**Windows.** Запустите установщик и подтвердите запрос прав администратора. Если
-SmartScreen предупреждает, выберите «Подробнее» → «Выполнить в любом случае». Откройте
-Hedioum из меню «Пуск» и добавьте сервер.
-
-<p><img src="docs/screenshots/windows-details-en.png" width="240" alt="Hedioum в Windows с подробностями соединения"></p>
-
-**Linux.** Проверено на Ubuntu 22.04, 24.04 и 26.04, Debian 12 и 13, Fedora и Arch.
-
-    sudo apt install ./hedioum-client-X.Y.Z-linux-amd64.deb    # Debian, Ubuntu
-    sudo dnf install ./hedioum-client-X.Y.Z-linux-amd64.rpm    # Fedora
-    # Others, such as Arch: install nftables and gtk3 first
-    tar xzf hedioum-client-X.Y.Z-linux-amd64.tar.gz && cd hedioum-client-X.Y.Z-linux-amd64 && sudo ./install.sh
-
-Затем откройте **Hedioum** из меню приложений. Закрытие окна не разрывает соединение.
-Без окна: `hedioum-client help`.
-
-<p><img src="docs/screenshots/linux-connected-en.png" width="240" alt="Hedioum в Linux, подключено"></p>
-
-### Обновления
-
-Приложения раз в день проверяют, есть ли новый релиз (в настройках: daily, weekly или
-never), и показывают кнопку **Update**. «Update automatically» выключено, пока вы его не
-включите. Перед установкой приложение проверяет подпись релиза и SHA-256 файла и никогда
-не ставит более старую версию.
-
-- **macOS** обновляет только копию в `/Applications`.
-- **Windows** обновляет только копию, установленную установщиком.
-- **Android** скачивает и проверяет файл, а вы подтверждаете установку в установщике
-  Android.
-- **Бета-тестерам Android: удалите приложение один раз.** Ключ релиза сменился, и Android
-  не обновит бету поверх. При удалении сохранённые серверы стираются: добавьте их снова.
-
-Одна версия для всего: сервер и все приложения имеют один номер версии и выходят в одном
-релизе. Настраивая или обновляя сервер, приложение устанавливает серверную программу
-своего же релиза. Если сервер старее или новее приложения, приложение об этом сообщит.
-
-### Удаление
-
-- **Android:** удалите как любое приложение.
-- **macOS:** Settings → «Remove Hedioum…» (или
-  `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client uninstall`). Это удаляет
-  службу и сохранённые серверы. Затем перетащите Hedioum из «Программ» в Корзину.
-- **Windows:** «Параметры» → «Приложения» → Hedioum → «Удалить». Это удаляет службу,
-  сетевой драйвер, правила брандмауэра и сохранённые серверы.
-- **Linux:** `sudo apt remove hedioum-client` оставляет сохранённые серверы,
-  `sudo apt purge hedioum-client` удаляет и их. `sudo dnf remove hedioum-client` удаляет
-  их. Для tar.gz выполните `sudo ./uninstall.sh` в распакованной папке (если вы её удалили,
-  распакуйте архив снова).
-- **Сервер:** `sudo hedioum-tunnel uninstall`.
-
-### Если что-то не так
-
-- **Интернет остался заблокирован** после сбоя или принудительного закрытия:
-  - Linux: `sudo hedioum-client repair`
-  - macOS: `sudo /Applications/Hedioum.app/Contents/MacOS/hedioum-client repair`
-  - Windows, в терминале, открытом от имени администратора:
-    `& "C:\Program Files\Hedioum\hedioum-client.exe" repair`
-- **Отчёт для поддержки:** Settings → «Save report» или `hedioum-client diag` (в macOS и Windows — с полным путём, как выше). В отчёте
-  нет токенов и ключей.
-
-### Проверка загрузки
-
-В каждом релизе есть `SHA256SUMS` и список всех файлов, подписанный minisign
-(`hedioum-manifest.json` + `.minisig`). Проверьте подпись ключом проекта, затем сравните
-SHA-256 вашего файла с его строкой в списке:
-
-    minisign -V -P RWQ9xQzRP028etQEpQc3qVFyVs9TtGWJKOTGtd6aChCXNi7zeXGhqOr2 -m hedioum-manifest.json
-    sha256sum FILE && grep '"FILE"' hedioum-manifest.json     # macOS: shasum -a 256 FILE
-
-В Windows `Get-FileHash FILE` печатает SHA-256 заглавными буквами; сравнивайте без учёта
-регистра. Для Android `apksigner verify --print-certs FILE.apk` показывает сертификат
-релиза. Ключ есть и в [packaging/minisign.pub](packaging/minisign.pub). Приложения
-выполняют ту же проверку перед установкой обновления. Подробнее —
-**[docs/UPDATES.md](docs/UPDATES.md)**.
-
-## 🐳 Docker и MikroTik
-
-Hedioum поставляется как крошечный мультиарх (`amd64/arm64/armv7`) образ `FROM scratch`
-(~17 МБ) на `ghcr.io/hedioum/pool-tunnel`. Запуск хаба в контейнере:
-
-    docker run -d --name hedioum --restart unless-stopped \
-      --cap-add NET_ADMIN --device /dev/net/tun \
-      -v /etc/hedioum:/etc/hedioum ghcr.io/hedioum/pool-tunnel:latest
-
-(Для режима только-SOCKS не нужны ни cap, ни device.) Сначала запишите конфиг разовым
-запуском, напр. `docker run --rm -v /etc/hedioum:/etc/hedioum ghcr.io/hedioum/pool-tunnel:latest
-setup-iran --alias FR --token <PAIRING_TOKEN> --socks-port 40001 --tun --dns`. В образе нет
-shell, но любую подкоманду можно выполнить через `docker exec hedioum hedioum-tunnel test
---node FR` (speedtest, probe, edit-node, …); после правки конфига `docker restart hedioum`.
-
-**На MikroTik/RouterOS** тот же образ работает в контейнере RouterOS — с работающими TUN и
-**режимом шлюза**. Включите `--gateway`, затем на маршрутизаторе просто `mark` трафик и
-`route` его на veth-IP контейнера, чтобы пустить **целую LAN** через туннель (без изменений на
-устройствах). Полное пошаговое руководство с нуля: **[docs/MIKROTIK.ru.md](docs/MIKROTIK.ru.md)**.
-
-## 🛠 Сборка из исходников
-
-    git clone https://github.com/hedioum/Hedioum-Pool-Tunnel.git
-    cd Hedioum-Pool-Tunnel
-    make all        # linux amd64 + arm64
+<a id="support"></a>
 
 ## ☕ Поддержка
 
@@ -242,3 +131,7 @@ shell, но любую подкоманду можно выполнить чер
 - **TON:** UQCqq0wYNDVhq9AXAZ5vOQ2ZgMmP6O0UTgvU1YhNeIpkUp1s
 
 Спасибо за поддержку! 🙏
+
+## 📄 Лицензия
+
+[GPL-3.0](LICENSE).
