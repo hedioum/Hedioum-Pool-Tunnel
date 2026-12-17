@@ -89,7 +89,7 @@ func startTunInterfaces(nodes []config.ForeignNode) []*tundev.Instance {
 		inst, err := tundev.Start(tundev.Node{
 			Name:         node.TunName,
 			Addr:         node.TunAddr,
-			SocksAddr:    fmt.Sprintf("127.0.0.1:%d", node.LocalSocksPort),
+			SocksAddr:    socksDialAddr(node),
 			EnableDNS:    node.DNSEnabled,
 			Gateway:      node.GatewayEnabled,
 			GatewayIface: node.GatewayIface,
@@ -106,6 +106,18 @@ func startTunInterfaces(nodes []config.ForeignNode) []*tundev.Instance {
 		instances = append(instances, inst)
 	}
 	return instances
+}
+
+// socksDialAddr is where this host's own TUN/gateway engine reaches the node's SOCKS5
+// port: the bind address itself, or 127.0.0.1 when the port listens on loopback or on
+// every address. A port bound to one interface (a container's veth IP on MikroTik) does
+// not answer on 127.0.0.1.
+func socksDialAddr(node config.ForeignNode) string {
+	host := node.SocksBind
+	if ip := net.ParseIP(host); host == "" || host == "localhost" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, fmt.Sprintf("%d", node.LocalSocksPort))
 }
 
 // socksBindAttempts x socksBindBackoff is how long a start waits for a SOCKS port
