@@ -116,9 +116,27 @@ func withServer(ctx context.Context, token string, fn func(context.Context, *ing
 	return fn(ctx, hub)
 }
 
-// CodeUsersUnsupported: the server keeps no users for this token: it is older than
-// v0.13, or the token is a user's and not the server's own.
-const CodeUsersUnsupported = "users_unsupported"
+// The server closed a question about its users unanswered.
+const (
+	CodeUsersUnsupported = "users_unsupported" // it is older than v0.13 and keeps no users
+	CodeUsersNotOwner    = "users_not_owner"   // the token is a user's, not the server's own
+)
+
+// noUsers tells which: a server of v0.13 or newer answers the account question, and
+// says there whether the key is its own. A pipe that broke also ends a question
+// unanswered; when the account question then says "owner", that is what happened.
+func noUsers(ctx context.Context, hub *ingress.LocalHub) error {
+	a, err := hub.Account(ctx)
+	switch {
+	case errors.Is(err, ingress.ErrNoAnswer):
+		return coded(CodeUsersUnsupported, errors.New("the server is older than v0.13 and keeps no users"))
+	case err != nil:
+		return err
+	case !a.Owner:
+		return coded(CodeUsersNotOwner, errors.New("only the server's own key manages its users"))
+	}
+	return errors.New("the connection to the server broke; try again")
+}
 
 // UserView is a user of the server as the apps show it: everything but the key.
 type UserView struct {
@@ -147,7 +165,7 @@ func ManageUsers(ctx context.Context, token string, req users.AdminRequest) ([]U
 	err := withServer(ctx, token, func(ctx context.Context, hub *ingress.LocalHub) error {
 		r, err := hub.Admin(ctx, req)
 		if errors.Is(err, ingress.ErrNoAnswer) {
-			return coded(CodeUsersUnsupported, errors.New("the server keeps no users for this token"))
+			return noUsers(ctx, hub)
 		}
 		if err != nil {
 			return err
@@ -173,7 +191,7 @@ func UserToken(ctx context.Context, token, name string) (string, error) {
 	err = withServer(ctx, token, func(ctx context.Context, hub *ingress.LocalHub) error {
 		r, err := hub.Admin(ctx, users.AdminRequest{Op: "list"})
 		if errors.Is(err, ingress.ErrNoAnswer) {
-			return coded(CodeUsersUnsupported, errors.New("the server keeps no users for this token"))
+			return noUsers(ctx, hub)
 		}
 		if err != nil {
 			return err

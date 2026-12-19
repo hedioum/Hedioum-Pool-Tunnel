@@ -401,7 +401,10 @@ Map<String, dynamic> _status(
           'offer_rollback': true,
         },
       },
-    if (compat != null) 'server_version': {'protocol': 2, 'release': compat == 'update_server' ? '0.10.4' : '0.13.0', 'compat': compat},
+    if (compat != null)
+      'server_version': {'protocol': 2, 'release': compat == 'update_server' ? '0.10.4' : '0.13.0', 'compat': compat}
+    else if (connected)
+      'server_version': {'protocol': 3, 'release': '0.13.1', 'latest': '0.13.1', 'owner': true},
     if (connected) ...{
       'exit_ip': '203.0.113.7',
       'cert': 'valid',

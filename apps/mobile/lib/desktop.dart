@@ -22,7 +22,7 @@ class Desktop {
 
   /// Whether a request goes through the tool rather than the service's socket. Dart cannot
   /// open the Windows service's named pipe, so there every request does.
-  static bool viaTool(String? cmd) => windows || const {'add', 'share', 'server-check', 'server-setup', 'server-update', 'diag'}.contains(cmd);
+  static bool viaTool(String? cmd) => windows || const {'add', 'share', 'server-check', 'server-setup', 'server-update', 'server-restart', 'diag'}.contains(cmd);
 
   /// Runs the tool: its output lines and its exit code. What it needs goes through stdin,
   /// never through the arguments, which every user of the computer can read.
@@ -83,6 +83,19 @@ class Desktop {
     final text = (await lines.toList()).join('\n');
     if (await exit != 0) throw PlatformException(code: command);
     return text;
+  }
+
+  /// Opens this window again with the program now installed, after this one has quit:
+  /// a second copy that starts while this one runs only shows this one.
+  static Future<void> relaunch() async {
+    var exe = Platform.resolvedExecutable;
+    if (exe.endsWith(' (deleted)')) exe = exe.substring(0, exe.length - ' (deleted)'.length);
+    try {
+      await Process.start('/bin/sh', ['-c', 'sleep 2; exec "\$0"', exe], mode: ProcessStartMode.detached);
+    } on ProcessException {
+      return;
+    }
+    exit(0);
   }
 
   /// Makes this user the owner of a running service. The system asks for the password.

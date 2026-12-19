@@ -1,6 +1,7 @@
 package client
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,24 @@ func TestInstalledVersion(t *testing.T) {
 		}
 		if v.outdated() != want {
 			t.Errorf("%q: outdated %v", out[strings.LastIndex(out[:len(out)-1], "\n")+1:], v.outdated())
+		}
+	}
+}
+
+// Every part the app runs on a server must at least parse.
+func TestSetupScriptParts(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	for _, part := range []string{"download", "configure", "domain", "upgrade", "restart", "restarted", "confirm", "revert"} {
+		if !strings.Contains(setupScript, "\n"+part+"() {") {
+			t.Errorf("the script has no part %q", part)
+		}
+		cmd := exec.Command(sh, "-n")
+		cmd.Stdin = strings.NewReader(plan{}.script("192.0.2.1", part))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v %s", part, err, out)
 		}
 	}
 }

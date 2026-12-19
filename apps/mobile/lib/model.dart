@@ -24,10 +24,19 @@ class Server {
 
 /// What a server says about itself inside the tunnel; see internal/client/compat.go.
 class ServerVer {
-  ServerVer(Map<String, dynamic> j) : protocol = j['protocol'] ?? 1, release = j['release'] ?? '', compat = j['compat'] ?? '';
+  ServerVer(Map<String, dynamic> j)
+    : protocol = j['protocol'] ?? 1,
+      release = j['release'] ?? '',
+      compat = j['compat'] ?? '',
+      latest = j['latest'] ?? '',
+      outdated = j['outdated'] ?? false,
+      owner = j['owner'] ?? false;
   final int protocol;
   final String release;
   final String compat; // '', 'update_server' or 'update_app'
+  final String latest; // what an update of the server installs
+  final bool outdated; // older than latest, or too old to say
+  final bool owner; // the key in use is the server's own
 }
 
 /// The updater's state; see the service's "update" status.
@@ -148,6 +157,10 @@ class Status {
 
   /// What the active server said about itself, now or last time.
   ServerVer? get activeVer => serverVer ?? active?.seen;
+
+  /// Whether this device may update or restart the active server: this app installed
+  /// it, or the key in use is the server's own. Either way it takes an SSH login.
+  bool get manages => active?.setup == true || activeVer?.owner == true;
   List<String> get direct => [...?settings['direct']];
   List<String> get apps => [...?settings['apps']];
   String get appsMode => settings['apps_mode'] ?? '';
@@ -270,6 +283,7 @@ class Prefs {
   bool batteryDone = false; // the battery notice was answered
   String dismissedUpdate = ''; // the version whose banner was closed
   bool keepInTray = true; // closing the desktop window leaves the tray icon
+  String seenVersion = ''; // the service's version last time, to tell of an update once
 
   static Future<Prefs> load() async {
     File? f;
@@ -280,7 +294,8 @@ class Prefs {
         ..speedConfirmed = j['speed_confirmed'] == true
         ..batteryDone = j['battery_done'] == true
         ..dismissedUpdate = j['dismissed_update'] is String ? j['dismissed_update'] : ''
-        ..keepInTray = j['keep_in_tray'] != false;
+        ..keepInTray = j['keep_in_tray'] != false
+        ..seenVersion = j['seen_version'] is String ? j['seen_version'] : '';
     } catch (_) {
       return Prefs(f); // first start, or unreadable: start over
     }
@@ -292,7 +307,13 @@ class Prefs {
     try {
       await f.parent.create(recursive: true);
       await f.writeAsString(
-        jsonEncode({'speed_confirmed': speedConfirmed, 'battery_done': batteryDone, 'dismissed_update': dismissedUpdate, 'keep_in_tray': keepInTray}),
+        jsonEncode({
+          'speed_confirmed': speedConfirmed,
+          'battery_done': batteryDone,
+          'dismissed_update': dismissedUpdate,
+          'keep_in_tray': keepInTray,
+          'seen_version': seenVersion,
+        }),
       );
     } on FileSystemException {
       // It holds until the window closes.
@@ -325,6 +346,29 @@ class Model extends ChangeNotifier {
 
   Timer? _timer;
   bool _visible = false, _polling = false;
+
+  /// The version Hedioum was updated to since it was last seen, until the notice is
+  /// closed.
+  String? updatedTo;
+  String? _openedWith; // the service's version when this window opened
+
+  /// On Linux the package restarts only the service: this window still runs the old
+  /// program until it is opened again.
+  bool get staleWindow => Desktop.linux && _openedWith != null && status.version.isNotEmpty && status.version != _openedWith;
+
+  void clearUpdated() {
+    updatedTo = null;
+    notifyListeners();
+  }
+
+  void _seeVersion(String v) {
+    if (v.isEmpty) return;
+    _openedWith ??= v;
+    if (prefs.seenVersion == v) return;
+    if (prefs.seenVersion.isNotEmpty) updatedTo = v;
+    prefs.seenVersion = v;
+    unawaited(prefs.save());
+  }
 
   /// A desktop tray shows the icon, so the window may close into it.
   bool trayShown = false;
@@ -445,6 +489,7 @@ class Model extends ChangeNotifier {
       _last = (now, s.rx, s.tx);
     }
     status = s;
+    _seeVersion(s.version);
     notifyListeners();
   }
 

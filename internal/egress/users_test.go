@@ -315,7 +315,7 @@ func TestShareMakesUser(t *testing.T) {
 		t.Fatal("a token for a user that does not exist")
 	}
 	// A user's token cannot manage users.
-	if _, _, err := client.ManageUsers(ctx, sara, users.AdminRequest{Op: "list"}); client.ErrorCode(err) != client.CodeUsersUnsupported {
+	if _, _, err := client.ManageUsers(ctx, sara, users.AdminRequest{Op: "list"}); client.ErrorCode(err) != client.CodeUsersNotOwner {
 		t.Fatalf("a user managed users: %v", err)
 	}
 }

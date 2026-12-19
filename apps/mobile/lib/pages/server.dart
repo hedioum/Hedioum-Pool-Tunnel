@@ -8,9 +8,10 @@ import '../tokens.dart';
 
 /// Turns a fresh server into a Hedioum server over SSH.
 class ServerPage extends StatefulWidget {
-  const ServerPage(this.model, {super.key, this.update});
+  const ServerPage(this.model, {super.key, this.update, this.restart = false});
   final Model model;
   final String? update; // the address of a server to update, rather than a new one
+  final bool restart; // restart that server instead, changing nothing on it
 
   @override
   State<ServerPage> createState() => _ServerPageState();
@@ -99,6 +100,20 @@ class _ServerPageState extends State<ServerPage> {
     _to(_Stage.confirm);
   }
 
+  /// Restarts Hedioum on the server; nothing there changes.
+  Future<void> _restart() async {
+    _to(_Stage.working);
+    final r = await model.setup('server-restart', _login, (s) {
+      if (mounted) setState(() => _step = s);
+    });
+    if (!mounted) return;
+    if (r.code != null) return _fail(r);
+    _password.clear();
+    _key.clear();
+    _found = r;
+    _to(_Stage.done);
+  }
+
   /// Replaces Hedioum on a server that has an older one; its token stays the same.
   Future<void> _update() async {
     _to(_Stage.working);
@@ -140,7 +155,11 @@ class _ServerPageState extends State<ServerPage> {
     canPop: _stage != _Stage.working,
     child: Sheet(
       model: model,
-      title: (t) => widget.update != null ? t('Update server', 'به‌روزرسانی سرور') : t('Set up a server', 'ساخت سرور'),
+      title: (t) => widget.restart
+          ? t('Restart server', 'ری‌استارت سرور')
+          : widget.update != null
+          ? t('Update server', 'به‌روزرسانی سرور')
+          : t('Set up a server', 'ساخت سرور'),
       children: (context, t) => switch (_stage) {
         _Stage.form => _form(t),
         _Stage.working => _working(t),
@@ -214,10 +233,12 @@ class _ServerPageState extends State<ServerPage> {
 
   List<Widget> _form(T t) => [
     Text(
-      t(
-        'Use a fresh Ubuntu or Debian server outside Iran. Enter the login your provider gave you; it is not saved.',
-        'یک سرور تازه‌ی اوبونتو یا دبیان خارج از ایران لازم است. مشخصات ورودی را که از فروشنده گرفته‌اید وارد کنید؛ ذخیره نمی‌شود.',
-      ),
+      widget.update != null
+          ? t('Log in to the server over SSH. The login is not saved.', 'با SSH وارد سرور شوید. مشخصات ورود ذخیره نمی‌شود.')
+          : t(
+              'Use a fresh Ubuntu or Debian server outside Iran. Enter the login your provider gave you; it is not saved.',
+              'یک سرور تازه‌ی اوبونتو یا دبیان خارج از ایران لازم است. مشخصات ورودی را که از فروشنده گرفته‌اید وارد کنید؛ ذخیره نمی‌شود.',
+            ),
     ),
     const SizedBox(height: 16),
     Ltr(
@@ -258,24 +279,26 @@ class _ServerPageState extends State<ServerPage> {
       _field(_password, t('Key passphrase, if it has one', 'رمز کلید، اگر دارد'), secret: true),
     ] else
       _field(_password, t('Password', 'رمز'), secret: true),
-    SwitchListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text(t('I have a domain for this server', 'برای این سرور دامنه دارم')),
-      value: _hasDomain,
-      onChanged: (v) => setState(() => _hasDomain = v),
-    ),
+    if (!widget.restart)
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(t('I have a domain for this server', 'برای این سرور دامنه دارم')),
+        value: _hasDomain,
+        onChanged: (v) => setState(() => _hasDomain = v),
+      ),
     if (_hasDomain) _field(_domain, t('Domain', 'دامنه'), type: TextInputType.url, hint: 'panel.example.com'),
-    Note(
-      _hasDomain
-          ? t(
-              'First point the domain\'s A record to the server\'s address, without a CDN proxy. The server then gets a real certificate from Let\'s Encrypt and renews it by itself.',
-              'اول رکورد A دامنه را به آی‌پی سرور وصل کنید، بدون پروکسی CDN. بعد سرور خودش گواهی واقعی از Let\'s Encrypt می‌گیرد و تمدید می‌کند.',
-            )
-          : t(
-              'Without a domain the server uses a self-made certificate. It works, but is easier to recognise.',
-              'بدون دامنه، سرور از گواهی خودساخته استفاده می‌کند. کار می‌کند، ولی راحت‌تر شناخته می‌شود.',
-            ),
-    ),
+    if (!widget.restart)
+      Note(
+        _hasDomain
+            ? t(
+                'First point the domain\'s A record to the server\'s address, without a CDN proxy. The server then gets a real certificate from Let\'s Encrypt and renews it by itself.',
+                'اول رکورد A دامنه را به آی‌پی سرور وصل کنید، بدون پروکسی CDN. بعد سرور خودش گواهی واقعی از Let\'s Encrypt می‌گیرد و تمدید می‌کند.',
+              )
+            : t(
+                'Without a domain the server uses a self-made certificate. It works, but is easier to recognise.',
+                'بدون دامنه، سرور از گواهی خودساخته استفاده می‌کند. کار می‌کند، ولی راحت‌تر شناخته می‌شود.',
+              ),
+      ),
     if (_failure != null) Notice(t.setupProblem(_failure!), kind: NoticeKind.error),
     const SizedBox(height: 12),
     FilledButton(onPressed: _ready ? _check : null, child: Text(t('Continue', 'ادامه'))),
@@ -283,6 +306,24 @@ class _ServerPageState extends State<ServerPage> {
 
   List<Widget> _confirm(T t) {
     final domain = _domain.text.trim();
+    if (widget.restart) {
+      if (_found.token == null) {
+        return [
+          _head(t('Hedioum is not on this server', 'هدیوم روی این سرور نیست')),
+          _buttons(t, t('Back', 'برگشت'), () => _to(_Stage.form)),
+        ];
+      }
+      return [
+        _head(t('Restart Hedioum on this server?', 'هدیوم روی این سرور ری‌استارت شود؟')),
+        Text(
+          t(
+            'Nothing on the server changes. The tunnel drops for a few seconds and comes back by itself.',
+            'چیزی روی سرور تغییر نمی‌کند. تانل چند ثانیه قطع می‌شود و خودش برمی‌گردد.',
+          ),
+        ),
+        _buttons(t, t('Restart', 'ری‌استارت'), _restart),
+      ];
+    }
     if (_found.setsDomain) {
       return [
         _head(t('Hedioum is already on this server', 'هدیوم از قبل روی این سرور هست')),
@@ -349,18 +390,19 @@ class _ServerPageState extends State<ServerPage> {
     ];
   }
 
-  /// The four steps as a list: done, now, still to come.
+  /// The steps as a list: done, now, still to come.
   List<Widget> _working(T t) {
     final p = Palette.of(context);
-    final now = T.steps.indexOf(_step).clamp(0, T.steps.length - 1);
+    final steps = widget.restart ? T.restartSteps : T.steps;
+    final now = steps.indexOf(_step).clamp(0, steps.length - 1);
     return [
       const SizedBox(height: Sp.xl),
-      Text(t.stepOf(now + 1, T.steps.length), style: Typo.caption.copyWith(color: p.text2)),
+      Text(t.stepOf(now + 1, steps.length), style: Typo.caption.copyWith(color: p.text2)),
       const SizedBox(height: Sp.s),
       Card(
         child: Column(
           children: [
-            for (final (i, step) in T.steps.indexed)
+            for (final (i, step) in steps.indexed)
               ListTile(
                 leading: i < now
                     ? Icon(Icons.check_circle, color: p.success)
@@ -381,7 +423,11 @@ class _ServerPageState extends State<ServerPage> {
     Icon(Icons.check_circle, color: Palette.of(context).success, size: 64),
     const SizedBox(height: Sp.m),
     Text(
-      _updated ? t('Your server is up to date', 'سرور شما به‌روز شد') : t('Your server is ready', 'سرور شما آماده است'),
+      widget.restart
+          ? t('Your server restarted', 'سرور شما ری‌استارت شد')
+          : _updated
+          ? t('Your server is up to date', 'سرور شما به‌روز شد')
+          : t('Your server is ready', 'سرور شما آماده است'),
       textAlign: TextAlign.center,
       style: Theme.of(context).textTheme.titleLarge,
     ),
