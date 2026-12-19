@@ -1,7 +1,7 @@
 name: hedioum
 description: Hedioum for Android.
 publish_to: none
-version: 0.13.0+10
+version: 0.13.1+11
 
 environment:
   sdk: ^3.8.0
