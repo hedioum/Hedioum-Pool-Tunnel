@@ -98,3 +98,46 @@ func UpdateServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) Set
 	ev.Installed = bin.version
 	return ev
 }
+
+// RestartServer restarts Hedioum on a server, without changing anything there. The
+// restart waits until this SSH session is over (it may run through the tunnel), and
+// the app logs in again to see the tunnel answer.
+func RestartServer(ctx context.Context, l ServerLogin, emit func(SetupEvent)) SetupEvent {
+	l.Domain = ""
+	emit(SetupEvent{Step: "connect"})
+	s, _, err := dialServer(ctx, l)
+	if err != nil {
+		return failed(err)
+	}
+	defer s.ssh.Close()
+	v, err := s.survey()
+	if err != nil {
+		return failed(err)
+	}
+	switch {
+	case v.pending:
+		return failed(coded(CodeReverted, errors.New("an earlier change is being undone; try again in 3 minutes")))
+	case v.config == nil:
+		return failed(coded(CodeUnsupported, errors.New("Hedioum is not set up on this server")))
+	case !v.systemd:
+		return failed(coded(CodeUnsupported, errors.New("the server does not use systemd")))
+	}
+	if _, err := v.existingToken(s.ip); err != nil {
+		return failed(err)
+	}
+	emit(SetupEvent{Step: "restart"})
+	if out, err := s.run(30*time.Second, s.sudo, plan{}.script(s.ip, "restart")); err != nil {
+		return failed(withOutput(err, out, l.Password, v.key()))
+	}
+	emit(SetupEvent{Step: "verify"})
+	select { // until the restart is behind us
+	case <-time.After(8 * time.Second):
+	case <-ctx.Done():
+	}
+	ev, err := verify(ctx, l, plan{restart: true})
+	if err != nil {
+		return failed(err)
+	}
+	ev.Installed = v.installed
+	return ev
+}

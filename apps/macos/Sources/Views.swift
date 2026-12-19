@@ -382,7 +382,6 @@ struct MainPage: View {
             // A stack takes at most 10 views before macOS 14: the cards go in a group.
             Group {
                 if connected { protection }
-                if connected, let p = s.place { place(p) }
                 if connected { numbers }
                 if let sp = s.speed, connected || sp.running == true { speed(sp) }
                 if let ports = s.ports, !ports.isEmpty { more(ports) }
@@ -412,6 +411,9 @@ struct MainPage: View {
             } else {
                 Notice(text: text + " " + t("Ask the server owner to update it.", "از صاحب سرور بخواهید آن را به‌روز کند."), kind: .error)
             }
+        }
+        if let v = model.updatedTo {
+            Notice(text: t("Hedioum is now version \(v).", "هدیوم الان نسخه‌ی \(v) است."), kind: .info, onDismiss: { model.updatedTo = nil })
         }
         if let u = s.update, u.offerRollback == true, let to = u.rollback?.to {
             Notice(text: t("The new version has not connected yet. Go back to \(to)?", "نسخه‌ی تازه هنوز وصل نشده است. به نسخه‌ی \(to) برگردید؟"),
@@ -474,19 +476,47 @@ struct MainPage: View {
         .card()
     }
 
-    private func place(_ p: Place) -> some View {
-        HStack(spacing: Tk.m) {
-            Text(p.flag).font(.system(size: 32)).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(Locale(identifier: t.lang.rawValue).localizedString(forRegionCode: p.country) ?? p.country).h(.heading)
-                let line = [p.city, p.network].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                if !line.isEmpty {
-                    Text(t.ltr(line)).h(.caption).foregroundStyle(Tk.text2).lineLimit(2)
+    /// Where the exit address is: its flag, its country in the app's language, its city.
+    private func location(_ p: Place) -> some View {
+        let country = Locale(identifier: t.lang.rawValue).localizedString(forRegionCode: p.country) ?? p.country
+        let city = (p.city ?? "").isEmpty ? "" : " · " + t.ltr(p.city ?? "")
+        return HStack(spacing: 5) {
+            Text(t("Location", "موقعیت")).foregroundStyle(Tk.text2)
+            Spacer()
+            Text(p.flag).accessibilityHidden(true)
+            Text(country + city).fontWeight(.medium).lineLimit(1).truncationMode(.tail).textSelection(.enabled)
+        }
+        .frame(minHeight: 22)
+    }
+
+    /// The server's version, with what this Mac may do about it: update an older one, or
+    /// restart it. Both ask for the server's SSH login.
+    @ViewBuilder private func version(_ ver: ServerVer) -> some View {
+        let outdated = ver.outdated == true
+        // The notice at the top already offers this update.
+        let noticed = ver.compat == "update_server" && s.activeServer?.setup == true
+        let release = ver.release ?? ""
+        VStack(alignment: .trailing, spacing: 2) {
+            HStack(spacing: 5) {
+                Text(t("Server version", "نسخه‌ی سرور")).foregroundStyle(Tk.text2)
+                Spacer()
+                Text(release.isEmpty ? t("older than 0.12", "قدیمی‌تر از ۰.۱۲") : release)
+                    .fontWeight(.medium).monospacedDigit().textSelection(.enabled)
+                    .foregroundStyle(outdated ? Tk.warning : Tk.text)
+                    .environment(\.layoutDirection, .leftToRight)
+                if let srv = s.activeServer, !srv.address.isEmpty, s.manages, !noticed {
+                    Button(outdated ? t("Update", "به‌روزرسانی") : t("Restart", "ری‌استارت")) {
+                        model.startUpdate(srv, restart: !outdated)
+                        page = .server
+                    }
+                    .buttonStyle(.link).disabled(model.busy)
                 }
             }
-            Spacer(minLength: 0)
+            .frame(minHeight: 22)
+            if outdated && !s.manages {
+                Text(t("Ask the server owner to update it.", "از صاحب سرور بخواهید آن را به‌روز کند.")).h(.caption).foregroundStyle(Tk.text2)
+            }
         }
-        .card()
     }
 
     private func tile(_ label: String, _ perSecond: Double, _ icon: String) -> some View {
@@ -512,14 +542,19 @@ struct MainPage: View {
                 tile(t("Upload", "آپلود"), model.up, "arrow.up")
             }
             .padding(.bottom, Tk.xs)
+            if let p = s.place { location(p) }
             row(t("Exit address", "آی‌پی خروجی"), s.exitIp ?? "—")
             if let d = s.activeServer?.domain { domain(d) }
-            row(t("Ping to server", "پینگ تا سرور"), t.ms(s.ping?.server), warn: (s.ping?.server ?? 0) > 800)
-            row(t("Ping through tunnel", "پینگ از داخل تانل"), t.ms(s.ping?.real), warn: (s.ping?.real ?? 0) > 800)
-                .help(t("To a website and back, through the tunnel", "تا یک سایت و برگشت، از داخل تانل"))
-            row(t("Traffic", "مصرف"), "↓ \(bytes(Double(s.rx)))   ↑ \(bytes(Double(s.tx)))")
-            row(t("Connections", "اتصال‌ها"), "\(s.pipes)")
-            if let since = s.since { row(t("Time", "مدت"), duration(since)) }
+            if let v = s.serverVersion { version(v) }
+            // A stack takes at most 10 views before macOS 14.
+            Group {
+                row(t("Ping to server", "پینگ تا سرور"), t.ms(s.ping?.server), warn: (s.ping?.server ?? 0) > 800)
+                row(t("Ping through tunnel", "پینگ از داخل تانل"), t.ms(s.ping?.real), warn: (s.ping?.real ?? 0) > 800)
+                    .help(t("To a website and back, through the tunnel", "تا یک سایت و برگشت، از داخل تانل"))
+                row(t("Traffic", "مصرف"), "↓ \(bytes(Double(s.rx)))   ↑ \(bytes(Double(s.tx)))")
+                row(t("Connections", "اتصال‌ها"), "\(s.pipes)")
+                if let since = s.since { row(t("Time", "مدت"), duration(since)) }
+            }
         }
         .card()
     }
@@ -702,7 +737,7 @@ struct MainPage: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 24)
+        .frame(minHeight: 22)
     }
 
     private func duration(_ since: Int64) -> String {
@@ -903,6 +938,7 @@ struct UsersPage: View {
     @Binding var page: Page
     @State private var users: [ServerUser]?
     @State private var problem: String?
+    @State private var problemCode: String?
     @State private var editing: ServerUser?
     @State private var adding = false
     @State private var name = ""
@@ -919,6 +955,7 @@ struct UsersPage: View {
         guard let id = server?.id else { return nil }
         let r = await model.ask(request: ["cmd": "users", "id": id, "admin": a])
         if let r, !r.ok { problem = t.problem(r.code, r.error) } else { problem = nil }
+        problemCode = r?.ok == false ? r?.code : nil
         return r
     }
 
@@ -1067,7 +1104,11 @@ struct UsersPage: View {
             Header(title: t("Users of \(server?.name ?? "")", "کاربران \(server?.name ?? "")"), t: t, page: $page)
             Note(t("Each user has a token of their own. Limit it, take it back or remove it here, without changing your own token.",
                    "هر کس توکن خودش را دارد. اینجا می‌توانید محدودش کنید، غیرفعالش کنید یا حذفش کنید، بدون اینکه توکن خودتان عوض شود."))
-            if let problem {
+            if let problem, problemCode == "users_unsupported", let srv = server {
+                // On a server older than users every key that works is its own.
+                Notice(text: problem, kind: .error, action: t("Update server", "به‌روزرسانی سرور"),
+                       onAction: { model.startUpdate(srv); page = .server })
+            } else if let problem {
                 Notice(text: problem, kind: .error)
             } else if editing != nil || adding {
                 editor
@@ -1105,7 +1146,8 @@ struct ServerPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tk.m) {
-            Header(title: model.updating ? t("Update server", "به‌روزرسانی سرور") : t("Set up a server", "ساخت سرور"), t: t, page: $page)
+            Header(title: model.restarting ? t("Restart server", "ری‌استارت سرور")
+                   : model.updating ? t("Update server", "به‌روزرسانی سرور") : t("Set up a server", "ساخت سرور"), t: t, page: $page)
                 .disabled(model.settingUp)
             switch model.stage {
             case .form: form
@@ -1127,8 +1169,10 @@ struct ServerPage: View {
     }
 
     @ViewBuilder private var form: some View {
-        Note(t("Use a fresh Ubuntu or Debian server outside Iran. Enter the login your provider gave you; it is not saved.",
-               "یک سرور تازه‌ی اوبونتو یا دبیان خارج از ایران لازم است. مشخصات ورودی را که از فروشنده گرفته‌اید وارد کنید؛ ذخیره نمی‌شود."))
+        Note(model.updating
+             ? t("Log in to the server over SSH. The login is not saved.", "با SSH وارد سرور شوید. مشخصات ورود ذخیره نمی‌شود.")
+             : t("Use a fresh Ubuntu or Debian server outside Iran. Enter the login your provider gave you; it is not saved.",
+                 "یک سرور تازه‌ی اوبونتو یا دبیان خارج از ایران لازم است. مشخصات ورودی را که از فروشنده گرفته‌اید وارد کنید؛ ذخیره نمی‌شود."))
         Group {
             HStack {
                 TextField(t("Server address", "آدرس سرور"), text: $model.form.host).environment(\.layoutDirection, .leftToRight)
@@ -1181,7 +1225,17 @@ struct ServerPage: View {
     }
 
     @ViewBuilder private func confirm(_ found: SetupEvent) -> some View {
-        if found.setsDomain == true {
+        if model.restarting {
+            if found.token == nil {
+                Text(t("Hedioum is not on this server", "هدیوم روی این سرور نیست")).h(.heading)
+                Button(t("Back", "برگشت")) { model.resetSetup() }.buttonStyle(OutlinedStyle())
+            } else {
+                Text(t("Restart Hedioum on this server?", "هدیوم روی این سرور ری‌استارت شود؟")).h(.heading)
+                Note(t("Nothing on the server changes. The tunnel drops for a few seconds and comes back by itself.",
+                       "چیزی روی سرور تغییر نمی‌کند. تانل چند ثانیه قطع می‌شود و خودش برمی‌گردد."))
+                buttons(t("Restart", "ری‌استارت")) { model.restartServer() }
+            }
+        } else if found.setsDomain == true {
             Text(t("Hedioum is already on this server", "هدیوم از قبل روی این سرور هست")).h(.heading)
             Note(t("It will get the domain \(model.form.domain). The tunnel restarts once, which takes a few seconds. If it does not come back, the server returns to its old settings by itself.",
                    "دامنه‌ی \(model.form.domain) به آن اضافه می‌شود. تانل یک بار از نو شروع می‌شود و چند ثانیه طول می‌کشد. اگر برنگردد، سرور خودش به تنظیم قبلی برمی‌گردد."))
@@ -1211,13 +1265,14 @@ struct ServerPage: View {
         }
     }
 
-    /// The four steps as a list: done, now, still to come.
+    /// The steps as a list: done, now, still to come.
     private func working(_ step: String) -> some View {
-        let now = max(0, T.steps.firstIndex(of: step) ?? 0)
+        let steps = model.restarting ? T.restartSteps : T.steps
+        let now = max(0, steps.firstIndex(of: step) ?? 0)
         return VStack(alignment: .leading, spacing: Tk.s) {
-            Text(t.stepOf(now + 1, T.steps.count)).h(.caption).foregroundStyle(Tk.text2)
+            Text(t.stepOf(now + 1, steps.count)).h(.caption).foregroundStyle(Tk.text2)
             VStack(alignment: .leading, spacing: Tk.m) {
-                ForEach(Array(T.steps.enumerated()), id: \.offset) { i, s in
+                ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
                     HStack(spacing: Tk.s) {
                         if i < now {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(Tk.success)
@@ -1237,7 +1292,8 @@ struct ServerPage: View {
 
     @ViewBuilder private func done(_ result: SetupEvent) -> some View {
         let closed = result.closed ?? []
-        Label(model.updating ? t("Your server is up to date", "سرور شما به‌روز شد") : t("Your server is ready", "سرور شما آماده است"),
+        Label(model.restarting ? t("Your server restarted", "سرور شما ری‌استارت شد")
+              : model.updating ? t("Your server is up to date", "سرور شما به‌روز شد") : t("Your server is ready", "سرور شما آماده است"),
               systemImage: "checkmark.circle.fill").h(.heading).foregroundStyle(Tk.success)
         if result.cert == "ready" {
             Label(t("The domain has a valid certificate", "دامنه گواهی معتبر گرفت"), systemImage: "lock.fill")

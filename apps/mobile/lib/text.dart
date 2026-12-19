@@ -84,12 +84,14 @@ class T {
 
   /// The steps of setting up a server, in order; see [step].
   static const steps = ['connect', 'download', 'configure', 'verify'];
+  static const restartSteps = ['connect', 'restart', 'verify'];
 
   String stepOf(int i, int of) => this('Step $i of $of', 'مرحله‌ی ${n(i)} از ${n(of)}');
 
   String step(String s) => switch (s) {
     'download' => this('Downloading Hedioum on the server…', 'دانلود هدیوم روی سرور…'),
     'configure' => this('Setting up the server…', 'تنظیم سرور…'),
+    'restart' => this('Restarting Hedioum on the server…', 'ری‌استارت هدیوم روی سرور…'),
     'verify' => this('Testing the login and the tunnel…', 'تست ورود و تانل…'),
     _ => this('Connecting to the server…', 'اتصال به سرور…'),
   };
@@ -206,8 +208,12 @@ class T {
       'اشتراک یک کاربر جدا روی سرور می‌سازد و سرور از اینجا جواب نمی‌دهد. وقتی سرور در دسترس بود دوباره امتحان کنید.',
     ),
     'users_unsupported' => this(
-      'This server has no users for this token: it needs v0.13 or newer, and only the server\'s own token can manage users.',
-      'این سرور برای این توکن کاربری ندارد: باید نسخه‌ی ۰.۱۳ یا جدیدتر باشد و فقط توکن خود سرور می‌تواند کاربرها را مدیریت کند.',
+      'This server runs an older Hedioum: users need v0.13 or newer. Update the server first.',
+      'روی این سرور هدیوم قدیمی‌تری هست: کاربرها نسخه‌ی ۰.۱۳ یا جدیدتر می‌خواهند. اول سرور را به‌روز کنید.',
+    ),
+    'users_not_owner' => this(
+      'This connection is a user\'s. Only the server\'s own token can manage its users.',
+      'این اتصال مال یک کاربر است. فقط توکن خود سرور می‌تواند کاربرها را مدیریت کند.',
     ),
     'share_failed' => this(
       'The server could not make a user to share with. Check its log, or update it.',

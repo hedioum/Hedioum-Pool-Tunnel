@@ -4,6 +4,7 @@ import '../common.dart';
 import '../model.dart';
 import '../text.dart';
 import '../tokens.dart';
+import 'server.dart';
 import 'share.dart';
 
 /// One user of a server, as the service reports it (never with the key).
@@ -55,7 +56,8 @@ class UsersPage extends StatefulWidget {
 
 class _UsersPageState extends State<UsersPage> {
   List<ServerUser>? _users;
-  bool _unsupported = false;
+  String? _noUsers; // users_unsupported (an older server) or users_not_owner (a user's token)
+  bool get _unsupported => _noUsers != null;
 
   Model get model => widget.model;
 
@@ -71,7 +73,7 @@ class _UsersPageState extends State<UsersPage> {
     final r = await _admin({'op': 'list'});
     if (!mounted) return;
     setState(() {
-      _unsupported = r['code'] == 'users_unsupported';
+      _noUsers = const {'users_unsupported', 'users_not_owner'}.contains(r['code']) ? r['code'] : null;
       if (r['ok'] == true) {
         _users = [for (final u in (r['users'] as List? ?? [])) ServerUser(Map<String, dynamic>.from(u as Map))];
       }
@@ -137,12 +139,13 @@ class _UsersPageState extends State<UsersPage> {
           ),
         ),
         const SizedBox(height: Sp.m),
-        if (_unsupported)
+        if (_noUsers != null)
+          // On a server older than users every key that works is its own, so whoever
+          // sees this may update it (with the server's SSH login).
           Notice(
-            t(
-              'This server has no users for this token: the server needs v0.13 or newer, and only the server\'s own token can manage users.',
-              'این سرور برای این توکن کاربری ندارد: سرور باید نسخه‌ی ۰.۱۳ یا جدیدتر باشد و فقط توکن خود سرور می‌تواند کاربرها را مدیریت کند.',
-            ),
+            t.problem(_noUsers, null)!,
+            action: _noUsers == 'users_unsupported' ? t('Update server', 'به‌روزرسانی سرور') : null,
+            onAction: () => goTo(context, ServerPage(model, update: widget.server.address)),
           )
         else if (model.message != null)
           Notice(model.message!, kind: NoticeKind.error)

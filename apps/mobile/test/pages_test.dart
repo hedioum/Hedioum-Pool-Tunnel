@@ -151,7 +151,7 @@ void main() {
         for (final state in ['disconnected', 'connecting', 'connected', 'reconnecting', 'error']) {
           final j = status(state)
             ..['update'] = {'enabled': true, 'version': '9.9.9', 'state': 'ready', 'offer_rollback': true, 'rollback': {'to': '1.0.0'}}
-            ..['server_version'] = {'protocol': 9, 'compat': 'update_app'};
+            ..['server_version'] = {'protocol': 9, 'compat': 'update_app', 'release': '0.13.10-beta.12', 'outdated': true, 'owner': true};
           (j['settings'] as Map)['pipe_mbps'] = -1;
           final m = Model(
             link: share,
@@ -375,6 +375,104 @@ void main() {
     await tester.pumpWidget(HedioumApp(model: m, home: HomePage(m)));
     expect(find.textContaining('server must be updated'), findsOneWidget);
     expect(find.text('Update server'), findsOneWidget);
+  });
+
+  // The numbers card says where the exit is and which version the server runs; the
+  // server's owner gets the one thing to do about it, which asks for the SSH login.
+  testWidgets('the numbers card shows the location and the server version', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400); // the whole page at once
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    // The connect button keeps moving: a few frames instead of settling.
+    Future<void> opened() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Future<Model> home(Map<String, dynamic> ver, {bool setup = false}) async {
+      final j = status('connected')
+        ..remove('speed')
+        ..['servers'] = [
+          {'id': 'a', 'name': 'A', 'address': '198.51.100.4', 'setup': setup},
+        ]
+        ..['server_version'] = ver;
+      final m = Model(link: FakeLink({}), status: Status(j), language: 'en');
+      await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: HomePage(m)));
+      await tester.pump();
+      return m;
+    }
+
+    await home({'protocol': 3, 'release': '0.12.4', 'latest': '0.13.1', 'outdated': true, 'owner': true});
+    expect(find.text('Location'), findsOneWidget);
+    expect(find.text('Germany · Frankfurt am Main'), findsOneWidget);
+    expect(find.textContaining('Example Hosting'), findsNothing);
+    expect(find.text('0.12.4'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Update'));
+    await opened();
+    expect(find.text('Update server'), findsOneWidget);
+    expect(find.text('198.51.100.4'), findsOneWidget);
+
+    await home({'protocol': 3, 'release': '0.13.1', 'latest': '0.13.1', 'owner': true});
+    expect(find.widgetWithText(TextButton, 'Update'), findsNothing);
+    await tester.tap(find.widgetWithText(TextButton, 'Restart'));
+    await opened();
+    expect(find.text('Restart server'), findsOneWidget);
+    expect(find.text('I have a domain for this server'), findsNothing);
+
+    // A user's token: the version only, and who can update it.
+    await home({'protocol': 3, 'release': '0.13.0', 'latest': '0.13.1', 'outdated': true});
+    expect(find.widgetWithText(TextButton, 'Update'), findsNothing);
+    expect(find.widgetWithText(TextButton, 'Restart'), findsNothing);
+    expect(find.text('Ask the server owner to update it.'), findsOneWidget);
+
+    // Too old to say its version; this app installed it.
+    await home({'protocol': 1, 'outdated': true}, setup: true);
+    expect(find.text('older than 0.12'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Update'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 30));
+  });
+
+  testWidgets('the users page tells an older server from a user\'s token', (tester) async {
+    for (final (code, text, update) in [
+      ('users_unsupported', 'older Hedioum', true),
+      ('users_not_owner', 'is a user\'s', false),
+    ]) {
+      final link = FakeLink({
+        'users': [
+          {'ok': false, 'code': code, 'error': 'x'},
+        ],
+      });
+      final m = Model(link: link, status: Status(status('connected')), language: 'en');
+      await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: UsersPage(m, m.status.active!)));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(text), findsWidgets);
+      expect(find.text('Update server'), update ? findsOneWidget : findsNothing);
+      expect(find.text('Add user'), findsNothing);
+    }
+  });
+
+  testWidgets('an update of the service is told once', (tester) async {
+    final link = FakeLink({
+      'status': [
+        {'ok': true, 'status': status('disconnected')..['version'] = '0.13.1'},
+      ],
+    });
+    final prefs = Prefs()..seenVersion = '0.13.0';
+    final m = Model(link: link, status: Status(status('disconnected')..['version'] = '0.13.0'), language: 'en', prefs: prefs);
+    await tester.pumpWidget(HedioumApp(model: m, home: HomePage(m)));
+    await m.send({'cmd': 'status'});
+    await tester.pump();
+    expect(find.text('Hedioum is now version 0.13.1.'), findsOneWidget);
+    expect(prefs.seenVersion, '0.13.1');
+    expect(m.staleWindow, isFalse); // only a Linux window keeps running the old program
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pump();
+    expect(find.text('Hedioum is now version 0.13.1.'), findsNothing);
+    await m.send({'cmd': 'status'});
+    await tester.pump();
+    expect(find.text('Hedioum is now version 0.13.1.'), findsNothing);
   });
 
   test('Persian digits only in prose', () {

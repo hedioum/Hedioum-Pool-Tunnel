@@ -332,6 +332,22 @@ class _ConnectionState extends State<_Connection> {
       const SizedBox(height: Sp.m),
       if (problem != null) Notice(problem, kind: NoticeKind.error),
       if (model.message != null) Notice(model.message!, kind: NoticeKind.error, onDismiss: model.clearMessage),
+      if (model.staleWindow)
+        Notice(
+          t(
+            'Hedioum is updated to ${s.version}. Restart this window to finish.',
+            'هدیوم به نسخه‌ی ${s.version} به‌روز شد. برای تمام شدن کار، این پنجره را دوباره باز کنید.',
+          ),
+          kind: NoticeKind.info,
+          action: t('Restart', 'باز کردن دوباره'),
+          onAction: Desktop.relaunch,
+        )
+      else if (model.updatedTo != null)
+        Notice(
+          t('Hedioum is now version ${model.updatedTo}.', 'هدیوم الان نسخه‌ی ${model.updatedTo} است.'),
+          kind: NoticeKind.info,
+          onDismiss: model.clearUpdated,
+        ),
       if (compat != null)
         Notice(
           compat,
@@ -396,7 +412,6 @@ class _ConnectionState extends State<_Connection> {
       const SizedBox(height: Sp.xs),
       _server(context),
       if (connected) _protection(context),
-      if (connected && s.place != null) _place(context, s.place!),
     ];
   }
 
@@ -514,33 +529,6 @@ class _ConnectionState extends State<_Connection> {
     );
   }
 
-  Widget _place(BuildContext context, Place place) => Panel(
-    child: Row(
-      children: [
-        ExcludeSemantics(
-          child: Text(place.flag, style: const TextStyle(fontSize: 32, fontFamily: 'sans-serif', height: 1.2)),
-        ),
-        const SizedBox(width: Sp.m),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(countryName(place.country, t.fa), style: Typo.heading.copyWith(color: p.text)),
-              if (place.city.isNotEmpty || place.network.isNotEmpty)
-                Text(
-                  [if (place.city.isNotEmpty) place.city, if (place.network.isNotEmpty) place.network].join(' · '),
-                  textDirection: TextDirection.ltr,
-                  style: Typo.caption.copyWith(color: p.text2),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-            ],
-          ),
-        ),
-      ],
-    ),
-  );
-
   Widget _tile(String label, double perSecond, List<double> history, IconData icon) {
     final parts = bytes(perSecond).split(' ');
     return Expanded(
@@ -596,8 +584,10 @@ class _ConnectionState extends State<_Connection> {
           ],
         ),
         const SizedBox(height: Sp.s),
+        if (s.place != null) _location(s.place!),
         _row(t('Exit address', 'آی‌پی خروجی'), s.exitIp ?? '—'),
         if (s.active?.domain != null) _domain(s.active!.domain!),
+        if (s.serverVer != null) _version(context, s.serverVer!),
         _row(t('Ping to server', 'پینگ تا سرور'), t.ms(s.serverPing), warn: (s.serverPing ?? 0) > 800),
         _row(t('Ping through tunnel', 'پینگ از داخل تانل'), t.ms(s.realPing), warn: (s.realPing ?? 0) > 800),
         Note(t('Ping through tunnel: to a website and back.', 'پینگ از داخل تانل: تا یک سایت و برگشت.')),
@@ -715,6 +705,40 @@ class _ConnectionState extends State<_Connection> {
     );
   }
 
+  /// Where the exit address is: its flag, its country in the app's language, its city.
+  Widget _location(Place place) => _row(
+    t('Location', 'موقعیت'),
+    [countryName(place.country, t.fa), if (place.city.isNotEmpty) place.city].join(' · '),
+    mark: ExcludeSemantics(child: Text(place.flag, style: const TextStyle(fontFamily: 'sans-serif'))),
+    ltr: false,
+  );
+
+  /// The server's version, with what this device may do about it: update an older one,
+  /// or restart it. Both ask for the server's SSH login.
+  Widget _version(BuildContext context, ServerVer ver) {
+    final address = s.active?.address ?? '';
+    final value = ver.release.isNotEmpty ? ver.release : t('older than 0.12', 'قدیمی‌تر از ۰.۱۲');
+    // The notice at the top already offers this update.
+    final noticed = ver.compat == 'update_server' && s.active?.setup == true;
+    Widget? action;
+    if (address.isNotEmpty && s.manages && !noticed) {
+      action = TextButton(
+        onPressed: model.busy
+            ? null
+            : () => goTo(context, ServerPage(model, update: address, restart: !ver.outdated)),
+        child: Text(ver.outdated ? t('Update', 'به‌روزرسانی') : t('Restart', 'ری‌استارت')),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        _row(t('Server version', 'نسخه‌ی سرور'), value, warn: ver.outdated, trailing: action),
+        if (ver.outdated && !s.manages)
+          Text(t('Ask the server owner to update it.', 'از صاحب سرور بخواهید آن را به‌روز کند.'), style: Typo.caption.copyWith(color: p.text2)),
+      ],
+    );
+  }
+
   Widget _domain(String name) => Column(
     crossAxisAlignment: CrossAxisAlignment.end,
     children: [
@@ -731,20 +755,14 @@ class _ConnectionState extends State<_Connection> {
 
   /// A label and its value: side by side, or the value under the label when large text
   /// leaves no room.
-  Widget _row(String name, String value, {Widget? mark, bool warn = false}) {
+  Widget _row(String name, String value, {Widget? mark, Widget? trailing, bool warn = false, bool ltr = true}) {
     final label = Text(name, style: Typo.label.copyWith(fontWeight: FontWeight.w400, fontVariations: Typo.w400, color: p.text2));
     final v = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (mark != null) ...[mark, const SizedBox(width: Sp.xs)],
-        Flexible(
-          child: Ltr(
-            child: Text(
-              value,
-              style: Typo.weight(Typo.body, FontWeight.w500).copyWith(color: warn ? p.warning : p.text, fontFeatures: Typo.tabular, height: 1.4),
-            ),
-          ),
-        ),
+        Flexible(child: ltr ? Ltr(child: Text(value, style: _value(warn))) : Text(value, style: _value(warn))),
+        if (trailing != null) ...[const SizedBox(width: Sp.xs), trailing],
       ],
     );
     return ConstrainedBox(
@@ -761,6 +779,9 @@ class _ConnectionState extends State<_Connection> {
       ),
     );
   }
+
+  TextStyle _value(bool warn) =>
+      Typo.weight(Typo.body, FontWeight.w500).copyWith(color: warn ? p.warning : p.text, fontFeatures: Typo.tabular, height: 1.4);
 
   Color _portColor(String state) => switch (state) {
     'up' => p.success,
