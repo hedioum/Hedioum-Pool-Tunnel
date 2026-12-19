@@ -87,6 +87,21 @@ UNDO_END
 	systemd-run --unit=hedioum-restart --on-active=2 --timer-property=AccuracySec=1s /bin/sh -c "systemctl restart hedioum.service && touch $UNDO/restarted" </dev/null || exit 1
 }
 
+# Restarts the running server after this session, as in domain; nothing changes, so
+# there is nothing to undo. restarted tells afterwards whether it happened.
+restart() {
+	[ -e /etc/hedioum/hedioum.json ] || { echo "nothing to restart"; exit 1; }
+	rm -f /run/hedioum-restarted
+	systemctl stop hedioum-restart.timer 2>/dev/null
+	systemctl reset-failed hedioum-restart.service 2>/dev/null
+	systemd-run --unit=hedioum-restart --on-active=2 --timer-property=AccuracySec=1s /bin/sh -c "systemctl restart hedioum.service && touch /run/hedioum-restarted" </dev/null || exit 1
+}
+
+restarted() {
+	[ -e /run/hedioum-restarted ] || { echo "the service did not restart"; exit 1; }
+	rm -f /run/hedioum-restarted
+}
+
 # Keeps the change. Fails when the timer was faster.
 confirm() {
 	{ [ ! -e "$UNDO/hedioum.json" ] && [ ! -e "$UNDO/hedioum-tunnel" ]; } || [ -e "$UNDO/restarted" ] || { echo "the service did not restart"; exit 1; }

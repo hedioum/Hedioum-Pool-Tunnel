@@ -89,6 +89,7 @@ struct T {
 
     /// The steps of setting up a server, in order; see step(_:).
     static let steps = ["connect", "download", "configure", "verify"]
+    static let restartSteps = ["connect", "restart", "verify"]
 
     func stepOf(_ i: Int, _ of: Int) -> String { self("Step \(i) of \(of)", "مرحله‌ی \(n(i)) از \(n(of))") }
 
@@ -96,6 +97,7 @@ struct T {
         switch s {
         case "download": return self("Downloading Hedioum on the server…", "دانلود هدیوم روی سرور…")
         case "configure": return self("Setting up the server…", "تنظیم سرور…")
+        case "restart": return self("Restarting Hedioum on the server…", "ری‌استارت هدیوم روی سرور…")
         case "verify": return self("Testing the login and the tunnel…", "تست ورود و تانل…")
         default: return self("Connecting to the server…", "اتصال به سرور…")
         }
@@ -207,8 +209,11 @@ struct T {
             return self("Sharing makes a separate user on the server, and the server does not answer from here. Try again when it is reachable.",
                         "اشتراک یک کاربر جدا روی سرور می‌سازد و سرور از اینجا جواب نمی‌دهد. وقتی سرور در دسترس بود دوباره امتحان کنید.")
         case "users_unsupported":
-            return self("This server has no users for this token: it needs v0.13 or newer, and only the server's own token can manage users.",
-                        "این سرور برای این توکن کاربری ندارد: باید نسخه‌ی ۰.۱۳ یا جدیدتر باشد و فقط توکن خود سرور می‌تواند کاربرها را مدیریت کند.")
+            return self("This server runs an older Hedioum: users need v0.13 or newer. Update the server first.",
+                        "روی این سرور هدیوم قدیمی‌تری هست: کاربرها نسخه‌ی ۰.۱۳ یا جدیدتر می‌خواهند. اول سرور را به‌روز کنید.")
+        case "users_not_owner":
+            return self("This connection is a user's. Only the server's own token can manage its users.",
+                        "این اتصال مال یک کاربر است. فقط توکن خود سرور می‌تواند کاربرها را مدیریت کند.")
         case "share_failed":
             return self("The server could not make a user to share with. Check its log, or update it.",
                         "سرور نتوانست برای اشتراک کاربر بسازد. لاگ سرور را ببینید یا به‌روزش کنید.")

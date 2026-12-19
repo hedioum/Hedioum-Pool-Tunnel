@@ -21,6 +21,45 @@ func TestCompat(t *testing.T) {
 	}
 }
 
+// An update is offered for a server older than the one this app installs, and for one
+// too old to say its version.
+func TestServerVerJudged(t *testing.T) {
+	latest := targetServerVersion()
+	for _, c := range []struct {
+		release string
+		want    bool
+	}{{"", true}, {"0.1.0", true}, {latest, false}, {"99.0.0", false}} {
+		v := ServerVer{Protocol: tunproto.Protocol, Release: c.release}.judged(nil, false)
+		if v.Outdated != c.want || v.Latest != latest {
+			t.Errorf("release %q: %+v", c.release, v)
+		}
+	}
+}
+
+// The key is the server's own when the account says so, or when a server older than
+// users leaves the question unanswered; a newer one that does not answer lost a pipe.
+func TestServerVerOwner(t *testing.T) {
+	owner, user := &Account{Owner: true}, &Account{User: "sara"}
+	for _, c := range []struct {
+		release string
+		acct    *Account
+		silent  bool
+		want    bool
+	}{
+		{"0.13.1", owner, false, true},
+		{"0.13.1", user, false, false},
+		{"0.13.1", nil, false, false},
+		{"0.13.1", nil, true, false},
+		{"0.12.4", nil, true, true},
+		{"", nil, true, true},
+		{"0.12.4", nil, false, false}, // not asked yet
+	} {
+		if got := (ServerVer{Release: c.release}).judged(c.acct, c.silent).Owner; got != c.want {
+			t.Errorf("%+v: owner %v", c, got)
+		}
+	}
+}
+
 // The helper keeps what the active server said and marks servers this app installed,
 // and both survive a re-add of the same server and a restart of the service.
 func TestHelperRemembersServer(t *testing.T) {

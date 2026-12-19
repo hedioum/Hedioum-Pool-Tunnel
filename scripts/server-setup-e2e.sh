@@ -113,6 +113,14 @@ check "the server runs it, for good" on "/usr/local/bin/hedioum-tunnel version |
 on "rm -f /usr/local/bin/hedioum-tunnel.real"
 check "SSH still works after the update" ssh_in 22
 
+echo "== the server is restarted, changing nothing =="
+PID=$(on "systemctl show -p MainPID --value hedioum")
+root | $C server-restart >"$W/rst"; sed 's/"token":"[^"]*"/"token":"…"/' "$W/rst"
+check "the restart reports the same token" [ "$(field token <"$W/rst")" = "$TOKEN" ]
+check "the service really restarted" [ "$(on "systemctl show -p MainPID --value hedioum")" != "$PID" ]
+check "it runs, and nothing is left behind" on "systemctl is-active hedioum && ! ls /run/hedioum-restarted /run/hedioum-undo 2>/dev/null"
+check "SSH still works after the restart" ssh_in 22
+
 echo "== another domain for the running server =="
 DOM=vpn2.example.com; root | $C server-check | field sets_domain >"$W/sets"
 check "the check announces the change" grep -q True "$W/sets"

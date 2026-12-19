@@ -74,7 +74,7 @@ abstract final class Radii {
 }
 
 abstract final class Sizes {
-  static const button = 48.0, statsRow = 44.0, settingsRow = 56.0, icon = 24.0, iconInline = 20.0, mark = 16.0, dot = 10.0;
+  static const button = 48.0, statsRow = 36.0, settingsRow = 56.0, icon = 24.0, iconInline = 20.0, mark = 16.0, dot = 10.0;
   static const touch = 48.0;
   static const disc = 144.0, ring = 4.0, ringGap = 8.0; // the connect button
   static const maxNarrow = 520.0; // a page's content

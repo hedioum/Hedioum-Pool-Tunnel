@@ -342,8 +342,10 @@ func (e *engine) set(ev Event) {
 	}
 	ev.Ping = e.ping.Load()
 	ev.Speed = e.speed.result.Load()
-	ev.ServerVer = e.serverVer.Load()
 	ev.Account = e.account.last.Load()
+	if v := e.serverVer.Load(); v != nil {
+		ev.ServerVer = v.judged(ev.Account, e.account.silent.Load())
+	}
 	ev.Rx, ev.Tx = e.physical.Traffic()
 	e.last = ev
 	e.emit(ev)

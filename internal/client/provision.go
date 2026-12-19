@@ -392,6 +392,7 @@ type plan struct {
 	webDecoy     bool
 	domain       string
 	version      string // the program must report this version before the change is kept
+	restart      bool   // a restart only: nothing to keep, only to see that it happened
 	bin          serverBinary
 }
 
@@ -645,7 +646,11 @@ func verify(ctx context.Context, l ServerLogin, p plan) (SetupEvent, error) {
 	if _, ok := open["ssh"]; p.movesSSH && !ok {
 		return SetupEvent{}, errors.New("the tunnel could not take over port 22")
 	}
-	if out, err := s.run(20*time.Second, s.sudo, p.script(s.ip, "confirm")); err != nil {
+	last := "confirm"
+	if p.restart {
+		last = "restarted"
+	}
+	if out, err := s.run(20*time.Second, s.sudo, p.script(s.ip, last)); err != nil {
 		return SetupEvent{}, fmt.Errorf("%w: %.300s", err, out)
 	}
 	ev := SetupEvent{Done: true, Token: tok}

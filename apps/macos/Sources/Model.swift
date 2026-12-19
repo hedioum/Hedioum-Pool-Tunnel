@@ -38,8 +38,11 @@ struct ServerVer: Codable, Equatable {
     var proto: Int
     var release: String?
     var compat: String?  // nil, "update_server" or "update_app"
+    var latest: String?  // what an update of the server installs
+    var outdated: Bool?  // older than latest, or too old to say
+    var owner: Bool?  // the key in use is the server's own
 
-    enum CodingKeys: String, CodingKey { case proto = "protocol", release, compat }
+    enum CodingKeys: String, CodingKey { case proto = "protocol", release, compat, latest, outdated, owner }
 }
 
 /// The updater's state; see the service's "update" status.
@@ -136,6 +139,9 @@ struct Status: Codable, Equatable {
     var activeServer: Server? { servers.first { $0.id == active } }
     /// What the active server said about itself, now or last time.
     var activeVer: ServerVer? { serverVersion ?? activeServer?.seen }
+    /// Whether this Mac may update or restart the active server: this app installed it,
+    /// or the key in use is the server's own. Either way it takes an SSH login.
+    var manages: Bool { activeServer?.setup == true || activeVer?.owner == true }
 }
 
 struct Response: Codable {
@@ -330,6 +336,9 @@ final class Model: ObservableObject {
     @Published var stage = SetupStage.form
     @Published var setupFailure: SetupEvent?
     @Published var updating = false  // the form updates an existing server
+    @Published var restarting = false  // or restarts it, changing nothing
+    /// The version Hedioum was updated to since it was last seen, until the notice is closed.
+    @Published var updatedTo: String?
 
     var show: (() -> Void)?
     /// Made-up answers for the documentation pictures ("--demo FILE"): with them the app
@@ -421,6 +430,13 @@ final class Model: ObservableObject {
         }
         last = (now, s.rx, s.tx)
         if s != status { status = s }
+        if demo == nil, service == .ready, !s.version.isEmpty {
+            let seen = UserDefaults.standard.string(forKey: "seenVersion") ?? ""
+            if seen != s.version {
+                if !seen.isEmpty { updatedTo = s.version }
+                UserDefaults.standard.set(s.version, forKey: "seenVersion")
+            }
+        }
         onChange?()
     }
 
@@ -455,7 +471,10 @@ final class Model: ObservableObject {
 
     func resetSetup(leaving: Bool = false) {
         guard !settingUp else { return }
-        if leaving { updating = false }
+        if leaving {
+            updating = false
+            restarting = false
+        }
         stage = .form
         setupFailure = nil
         form.password = ""
@@ -490,6 +509,7 @@ final class Model: ObservableObject {
             }
             form = ServerForm()
             updating = false
+            restarting = false
             stage = .done(ev)
         }
     }
@@ -521,14 +541,28 @@ final class Model: ObservableObject {
         }
     }
 
-    /// Opens the setup form for a server this app installed, to update it.
-    func startUpdate(_ server: Server) {
+    /// Restarts Hedioum on the server; nothing there changes.
+    func restartServer() {
+        stage = .running("connect")
+        Task {
+            let ev = await Tool.events(["server-restart"], input: form.json) { e in
+                if let s = e.step { self.stage = .running(s) }
+            }
+            guard let ev, ev.code == nil, ev.error == nil else { return fail(ev) }
+            form = ServerForm()
+            stage = .done(ev)
+        }
+    }
+
+    /// Opens the login form for a server, to update it (or, with restart, to restart it).
+    func startUpdate(_ server: Server, restart: Bool = false) {
         guard !settingUp else { return }
         form = ServerForm()
         form.host = server.address
         stage = .form
         setupFailure = nil
         updating = true
+        restarting = restart
     }
 
     func toggleIfOff() { if !isOn { toggle() } }

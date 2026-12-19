@@ -39,6 +39,8 @@ const usage = `Hedioum desktop client
   hedioum-client server-update           replace Hedioum on a server set up earlier by the version
                                          this client installs ("installed" and "outdated" of
                                          server-check); it goes back by itself if that fails
+  hedioum-client server-restart          restart Hedioum on that server, changing nothing; the
+                                         login is the same JSON on stdin
   hedioum-client up | down               connect or disconnect
   hedioum-client probe                   test every port of the server while connected
   hedioum-client ping                    measure the round trips; "status" shows them a moment later
@@ -146,7 +148,7 @@ func dispatch(cmd string, args []string) error {
 		return speedtest()
 	case "use", "remove":
 		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)
-	case "server-check", "server-setup", "server-update":
+	case "server-check", "server-setup", "server-update", "server-restart":
 		return setupServer(cmd)
 	case "add":
 		tok, err := readToken()
@@ -316,6 +318,8 @@ func setupServer(cmd string) error {
 		ev = client.SetupServer(ctx, l, step)
 	case "server-update":
 		ev = client.UpdateServer(ctx, l, step)
+	case "server-restart":
+		ev = client.RestartServer(ctx, l, step)
 	default:
 		ev = client.CheckServer(ctx, l)
 	}
