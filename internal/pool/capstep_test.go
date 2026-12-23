@@ -1,0 +1,177 @@
+package pool
+
+import (
+	"net"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/yamux"
+)
+
+// run feeds the policy the same sample n times, one second each.
+func run(st CapState, mbps float64, n int) CapState {
+	for range n {
+		st = NextCap(st, mbps, CapLadder[st.Level].Base, time.Second)
+	}
+	return st
+}
+
+func TestNextCapClimbsAfterFiveSecondsAtCap(t *testing.T) {
+	st := run(CapState{}, 8, 4)
+	if st.Level != 0 {
+		t.Fatalf("4 s at the cap: level %d, want 0", st.Level)
+	}
+	st = run(st, 8, 1)
+	if st.Level != 1 {
+		t.Fatalf("5 s at the cap: level %d, want 1", st.Level)
+	}
+	// Every further step needs its own 5 s at the new cap.
+	st = run(st, 15, 4)
+	if st.Level != 1 {
+		t.Fatalf("4 s at the second cap: level %d, want 1", st.Level)
+	}
+	st = run(st, 16, 1)
+	if st.Level != 2 {
+		t.Fatalf("level %d, want 2", st.Level)
+	}
+}
+
+func TestNextCapStopsAtTheTop(t *testing.T) {
+	st := CapState{}
+	for range 100 {
+		st = NextCap(st, 1000, CapLadder[st.Level].Base, time.Second)
+	}
+	if st.Level != len(CapLadder)-1 {
+		t.Fatalf("level %d, want the top %d", st.Level, len(CapLadder)-1)
+	}
+	if top := CapLadder[len(CapLadder)-1]; top.Base != 60 || top.Jitter != 15 {
+		t.Fatalf("the top of the ladder is %+v, want the app profile 60±15", top)
+	}
+	if CapLadder[0].Base != 8 || CapLadder[0].Jitter != 2 {
+		t.Fatalf("the ladder starts at %+v, want the hub profile 8±2", CapLadder[0])
+	}
+}
+
+func TestNextCapBreakResetsTheClock(t *testing.T) {
+	st := run(CapState{}, 8, 4)
+	st = run(st, 3, 1) // below 80 % of the cap: the run is broken
+	st = run(st, 8, 4)
+	if st.Level != 0 {
+		t.Fatalf("two broken runs of 4 s climbed to %d", st.Level)
+	}
+}
+
+func TestNextCapFallsBackAfterTwoMinutesIdle(t *testing.T) {
+	st := CapState{Level: 3}
+	st = run(st, 0.1, 119)
+	if st.Level != 3 {
+		t.Fatalf("119 s idle: level %d, want 3", st.Level)
+	}
+	st = run(st, 0.1, 1)
+	if st.Level != 0 {
+		t.Fatalf("120 s idle: level %d, want 0", st.Level)
+	}
+	// Some traffic below the cap keeps the step: it is not idle.
+	st = CapState{Level: 2}
+	st = run(st, 5, 600)
+	if st.Level != 2 {
+		t.Fatalf("10 min of light traffic: level %d, want 2", st.Level)
+	}
+}
+
+func TestRelayUDPPipes(t *testing.T) {
+	for users, want := range map[int]int{0: 1, 1: 1, 3: 1, 4: 2, 7: 2, 8: 3, 27: 7, 28: 8, 100: 8, -1: 1} {
+		if got := RelayUDPPipes(users); got != want {
+			t.Errorf("RelayUDPPipes(%d) = %d, want %d", users, got, want)
+		}
+	}
+}
+
+// pipePair returns a yamux client session whose server side accepts and holds
+// streams, wrapped as a pool pipe.
+func pipePair(t *testing.T) *YamuxSession {
+	t.Helper()
+	a, b := net.Pipe()
+	srv, err := yamux.Server(b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			st, err := srv.AcceptStream()
+			if err != nil {
+				return
+			}
+			_ = st
+		}
+	}()
+	cli, err := yamux.Client(a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cli.Close(); srv.Close() })
+	return NewYamuxSession(cli, 100, 0, "tls", NewLifecyclePolicy("k"))
+}
+
+// One user's streams spread over the pipes before they pile up on one; another
+// user's first stream still goes to the least loaded pipe.
+func TestPickForSpreadsOneUser(t *testing.T) {
+	np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{})}
+	for _, load := range []float64{0, 0.5, 0.9} { // without the tag all three would go to the first
+		s := pipePair(t)
+		s.setLoad(load)
+		np.sessions = append(np.sessions, s)
+	}
+	var open []net.Conn
+	seen := map[*YamuxSession]int{}
+	for range 3 {
+		c, err := np.getStreamFor("alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, c)
+		seen[c.(*monitoredStream).parent]++
+	}
+	if len(seen) != 3 {
+		t.Fatalf("alice's 3 streams landed on %d pipes, want 3", len(seen))
+	}
+	for _, s := range np.sessions {
+		if s.tagged("alice") != 1 {
+			t.Fatalf("a pipe counts %d streams of alice, want 1", s.tagged("alice"))
+		}
+	}
+	for _, c := range open {
+		c.Close()
+		c.Close() // a second close must not count twice
+	}
+	for _, s := range np.sessions {
+		if n := s.tagged("alice"); n != 0 {
+			t.Fatalf("after close a pipe still counts %d streams of alice", n)
+		}
+	}
+}
+
+func TestSetUDPSize(t *testing.T) {
+	hm := NewHubManager()
+	np := &NodePool{Alias: "n", label: "udp", minConnections: 1, maxConnections: 8, shutdown: make(chan struct{})}
+	hm.pools["n"] = &nodePools{tcp: &NodePool{shutdown: make(chan struct{})}, udp: np}
+	hm.SetUDPSize("n", 3, 2)
+	if lo, hi := np.sizes(); lo != 3 || hi != 3 {
+		t.Fatalf("sizes %d/%d, want 3/3 (max never below min)", lo, hi)
+	}
+	hm.SetUDPSize("missing", 1, 1) // no panic
+}
+
+// The cap watch moves a pipe that runs at its cap up the ladder and changes its
+// token bucket.
+func TestStepCapRaisesTheBucket(t *testing.T) {
+	s := pipePair(t)
+	s.setProfile(CapLadder[0].Base, 0)
+	for range 5 {
+		s.cumulativeBytes.Add(uint64(8 * bytesPerCapMbps)) // 8 Mbit/s for a second
+		s.stepCap(time.Second)
+	}
+	if s.capState.Level != 1 || s.CurrentCap() < CapLadder[1].Base-CapLadder[1].Jitter {
+		t.Fatalf("level %d cap %d after 5 s at 8 Mbit/s", s.capState.Level, s.CurrentCap())
+	}
+}
