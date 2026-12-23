@@ -231,3 +231,25 @@ func TestEveryRelayUsers(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// users show says so when a user who may use relays has none of the server's.
+func TestNoRelayAssigned(t *testing.T) {
+	relays := []config.Relay{{Name: "tehran", ID: "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"}}
+	for _, c := range []struct {
+		u    config.User
+		want bool
+	}{
+		{config.User{Name: "all"}, false},
+		{config.User{Name: "none", Relays: []string{}}, true},
+		{config.User{Name: "gone", Relays: []string{"e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9"}}, true},
+		{config.User{Name: "home", Routes: config.RoutesDirect, Relays: []string{}}, false},
+		{config.User{Name: "some", Relays: []string{"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"}}, false},
+	} {
+		if got := noRelayAssigned(c.u, relays); got != c.want {
+			t.Errorf("%s: %v", c.u.Name, got)
+		}
+	}
+	if noRelayAssigned(config.User{Name: "none", Relays: []string{}}, nil) {
+		t.Error("a server without relays")
+	}
+}

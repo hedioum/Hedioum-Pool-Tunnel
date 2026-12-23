@@ -240,6 +240,16 @@ func relaysLabel(u config.User, relays []config.Relay) string {
 	return strings.Join(names, ",")
 }
 
+// noRelayAssigned reports whether u may use relays and the server has some, but none
+// is u's (--relays none, or only relays since removed).
+func noRelayAssigned(u config.User, relays []config.Relay) bool {
+	if u.Routes == config.RoutesDirect || len(relays) == 0 {
+		return false
+	}
+	names, all := users.RelayNames(u, relays)
+	return !all && len(names) == 0
+}
+
 // parseQuota reads 50G, 500M, 1.5T, 0 or none (binary units).
 func parseQuota(s string) (int64, error) {
 	s = strings.ToUpper(strings.TrimSpace(s))
@@ -365,7 +375,11 @@ func printUserToken(cfg *config.AppConfig, u config.User, publicIP string, qr bo
 		color.Yellow("\n[!] No token for %s yet: %v", u.Name, err)
 		return
 	}
-	fmt.Printf("\nLimits: %s\n\nPairing token of %s (paste it in the app, or scan the QR code):\n\n%s\n", describeLimits(u, relays), u.Name, token)
+	fmt.Printf("\nLimits: %s\n", describeLimits(u, relays))
+	if noRelayAssigned(u, relays) {
+		color.Yellow("[!] This user has no relay assigned: the token names the direct route only (give some with: hedioum-tunnel users set %s --relays NAMES|all).", u.Name)
+	}
+	fmt.Printf("\nPairing token of %s (paste it in the app, or scan the QR code):\n\n%s\n", u.Name, token)
 	if qr {
 		if art, err := qrArt(token); err == nil {
 			fmt.Println()
