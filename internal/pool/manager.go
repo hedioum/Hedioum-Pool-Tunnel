@@ -80,6 +80,7 @@ type NodePool struct {
 	adaptive       bool         // see adaptive.go
 	dialing        atomic.Int32 // dials in flight
 	lost           func()       // adaptive mode: a pipe stopped answering
+	baseMin        int          // a relay's TCP sub-pool: its minimum when registered (SetRelayTCPMin)
 	watch          *stallLog    // adaptive TCP pool: logs streams that stand still (stall.go)
 	answers        *Answers     // a client's pools: whether streams hear back (answers.go)
 	evaluated      time.Time    // the last health check; only that check touches it
@@ -236,6 +237,20 @@ const (
 	relayUsersPerUDPPipe = 4
 )
 
+// A relay's TCP sub-pool to its foreign (adaptive cap): a datacenter-to-datacenter path,
+// so more pipes than a hub keeps: RelayTCPBase, one more for every relayUsersPerTCPPipe
+// users online, at most RelayTCPMax. A node that asks for more keeps its own sizes.
+const (
+	RelayTCPBase         = 12
+	RelayTCPMax          = 24
+	relayUsersPerTCPPipe = 2
+)
+
+// RelayTCPPipes is the minimum of a relay's TCP sub-pool for so many users online.
+func RelayTCPPipes(users int) int {
+	return min(RelayTCPBase+max(users, 0)/relayUsersPerTCPPipe, RelayTCPMax)
+}
+
 // RelayUDPPipes is the size of a relay's UDP sub-pool for so many users online:
 // one pipe, and one more for every four users, at most RelayUDPMax.
 func RelayUDPPipes(users int) int {
@@ -253,6 +268,9 @@ func (hm *HubManager) RegisterRelayNode(cfg config.ForeignNode, dialer DialFunc)
 	maxConns := cfg.MaxConnections
 	if maxConns < minConns {
 		maxConns = minConns + 5
+	}
+	if cfg.AdaptiveMbps {
+		minConns, maxConns = max(minConns, RelayTCPPipes(0)), max(maxConns, RelayTCPMax)
 	}
 	lifecycle := NewLifecyclePolicy(cfg.AuthToken)
 	gate := newDialGate(hubDialSlots, hubDialMaxWait)
@@ -274,6 +292,22 @@ func (p *nodePools) watchHealth() {
 		np.healthWatch = true
 		np.mu.Unlock()
 	}
+}
+
+// SetRelayTCPMin raises a relay's adaptive TCP sub-pool's minimum to RelayTCPPipes(users)
+// (never below what it was registered with); the watchdog dials up to it and lets idle
+// pipes above it drain.
+func (hm *HubManager) SetRelayTCPMin(nodeAlias string, users int) {
+	np, err := hm.lookup(nodeAlias)
+	if err != nil || !np.tcp.capAdaptive {
+		return
+	}
+	np.tcp.mu.Lock()
+	if np.tcp.baseMin == 0 {
+		np.tcp.baseMin = np.tcp.minConnections
+	}
+	np.tcp.minConnections = min(max(np.tcp.baseMin, RelayTCPPipes(users)), np.tcp.maxConnections)
+	np.tcp.mu.Unlock()
 }
 
 // SetUDPSize changes the minimum and maximum of a node's UDP sub-pool. The watchdog

@@ -10,26 +10,29 @@ import (
 // A hub caps each pipe at 8±2 Mbit/s: many modest flows, the look of a hub. One TCP
 // stream rides one pipe, so that cap is also the ceiling of a single download, and a
 // relay carrying apps needs more (the field test: 9 Mbit/s per download at the hub
-// cap, 45 at 60±15). The relay therefore starts every pipe at the hub profile and
-// lets a pipe that is held at its cap climb the ladder below, one step at a time,
-// and step back down one rung for every CapIdleStep it stays idle. New streams go
-// where the cap has the most room (pickFor), so a download that starts a minute
-// after the last one gets the warm pipe and its speed at once, instead of a cold pipe
-// that climbs from 8 Mbit/s for 15 s.
+// cap, 45 at 60±15). A relay's pipes run from one datacenter to another, a path
+// watched far less than a home line's, so the owner chose speed there: every pipe
+// starts at 32±8, and one held at its cap climbs the ladder below after CapStepAfter
+// at each step, and steps back down one rung for every CapIdleStep it stays idle,
+// never below the first. New streams go where the cap has the most room (pickFor), so
+// a download that starts after the last one gets the warm pipe and its speed at once.
+// The apps' own pools and the hub keep their rules; only a relay's upstream uses this.
 //
 // The whole policy is NextCap and the values next to it; the owner tunes it here.
 
 // CapStep is one rung of the ladder: the per-pipe cap and its jitter, in Mbit/s.
 type CapStep struct{ Base, Jitter int }
 
-// CapLadder runs from the hub profile to the app profile.
-var CapLadder = []CapStep{{8, 2}, {16, 4}, {32, 8}, {60, 15}}
+// CapLadder is a relay upstream pipe's caps, from the start to the top.
+var CapLadder = []CapStep{{CapStartMbps, 8}, {60, 15}, {90, 20}}
 
 const (
+	// CapStartMbps is where every relay upstream pipe starts, and the lowest it goes.
+	CapStartMbps = 32
 	// CapStepAfter is how long a pipe must run at its cap before it climbs a step.
-	CapStepAfter = 5 * time.Second
+	CapStepAfter = 2 * time.Second
 	// CapIdleStep is how long a pipe must be idle to step one rung down: a pipe at the
-	// top is back at the start after three of them (4.5 min).
+	// top is back at the start after two of them (3 min).
 	CapIdleStep = 90 * time.Second
 	// capAtCapShare is the share of the cap a pipe must carry to count as held at it
 	// (the token bucket keeps a busy pipe just below the cap).

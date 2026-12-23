@@ -19,7 +19,7 @@ func TestRelayUpstreamFromToken(t *testing.T) {
 	if n.Alias != "192.0.2.7" || n.AuthToken != "0123456789abcdef0123456789abcdef" || !n.AdaptiveMbps {
 		t.Fatalf("node %+v", n)
 	}
-	if n.MinConnections != 6 || n.MaxConnections != 20 || n.BandwidthLimitMbps != 8 || n.BandwidthJitterMbps != 2 {
+	if n.MinConnections != 12 || n.MaxConnections != 24 || n.BandwidthLimitMbps != 32 || n.BandwidthJitterMbps != 8 {
 		t.Fatalf("pool %+v", n)
 	}
 	if len(n.Endpoints) != 3 || n.Endpoints[0].Mimic != "ssh" || n.Endpoints[0].ServerName != "" {

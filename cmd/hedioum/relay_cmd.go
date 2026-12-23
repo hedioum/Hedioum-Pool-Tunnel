@@ -25,8 +25,8 @@ import (
 // Relay upstream pool defaults: the hub's pool sizes; the per-pipe cap starts at
 // the hub profile and adapts (pool.CapLadder) unless --cap fixes it.
 const (
-	relayMinPipes = 6
-	relayMaxPipes = 20
+	relayMinPipes = pool.RelayTCPBase
+	relayMaxPipes = pool.RelayTCPMax
 )
 
 // upstreamFlags of a relay: which foreign, and its pool.

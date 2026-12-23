@@ -85,6 +85,7 @@ func launch(cfg *config.AppConfig, version, stateDir, certDir string, timing syn
 		}
 		r.AddUpstream(alias, open, cachePath(stateDir, alias), func(n int) {
 			hubs.SetUDPSize(alias, pool.RelayUDPPipes(n), pool.RelayUDPMax)
+			hubs.SetRelayTCPMin(alias, n)
 		})
 		slog.Info("relay upstream", "upstream", alias, "endpoints", len(node.Endpoints), "adaptive_cap", node.AdaptiveMbps,
 			"min", node.MinConnections, "max", node.MaxConnections)

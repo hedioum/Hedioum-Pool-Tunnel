@@ -229,8 +229,11 @@ unchanged.
 - **Behind NAT** (a box whose public address is not on its interface): pass `--public-ip`
   with the public address, or set `--host` on the foreign to the name or address the apps
   can reach. Forward the relay's mimic ports from the public address to the box.
-- **The pool to the foreign:** 6 to 20 pipes (`--min`, `--max`); the per-pipe cap adapts to
-  the load (from 8±2 up to 60±15 Mbit/s), or set a fixed one with `--cap MBPS`.
+- **The pool to the foreign:** 12 to 24 pipes (`--min`, `--max`), one more for every two
+  users online; the per-pipe cap adapts to the load (32±8, 60±15, then 90±20 Mbit/s, a step
+  after 2 s at the cap; one step down per 90 s idle, never below 32), or set a fixed one
+  with `--cap MBPS`. A relay's pipes run between two datacenters, a path watched far less
+  than a home line, so they favour speed; the apps' own pools and hubs keep their rules.
 - **One relay, several foreigns:** `hedioum-tunnel relay-add-upstream --token RELAY_TOKEN
   --name NAME` adds another foreign (it prints its `relays set` line too);
   `relay-remove-upstream NAME` removes one. The key an app logs in with picks the foreign.

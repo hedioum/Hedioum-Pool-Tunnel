@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 )
 
 // run feeds the policy the same sample n times, one second each.
@@ -16,21 +17,21 @@ func run(st CapState, mbps float64, n int) CapState {
 	return st
 }
 
-func TestNextCapClimbsAfterFiveSecondsAtCap(t *testing.T) {
-	st := run(CapState{}, 8, 4)
+func TestNextCapClimbsAfterTwoSecondsAtCap(t *testing.T) {
+	st := run(CapState{}, 32, 1)
 	if st.Level != 0 {
-		t.Fatalf("4 s at the cap: level %d, want 0", st.Level)
+		t.Fatalf("1 s at the cap: level %d, want 0", st.Level)
 	}
-	st = run(st, 8, 1)
+	st = run(st, 32, 1)
 	if st.Level != 1 {
-		t.Fatalf("5 s at the cap: level %d, want 1", st.Level)
+		t.Fatalf("2 s at the cap: level %d, want 1", st.Level)
 	}
-	// Every further step needs its own 5 s at the new cap.
-	st = run(st, 15, 4)
+	// Every further step needs its own 2 s at the new cap.
+	st = run(st, 60, 1)
 	if st.Level != 1 {
-		t.Fatalf("4 s at the second cap: level %d, want 1", st.Level)
+		t.Fatalf("1 s at the second cap: level %d, want 1", st.Level)
 	}
-	st = run(st, 16, 1)
+	st = run(st, 60, 1)
 	if st.Level != 2 {
 		t.Fatalf("level %d, want 2", st.Level)
 	}
@@ -44,36 +45,39 @@ func TestNextCapStopsAtTheTop(t *testing.T) {
 	if st.Level != len(CapLadder)-1 {
 		t.Fatalf("level %d, want the top %d", st.Level, len(CapLadder)-1)
 	}
-	if top := CapLadder[len(CapLadder)-1]; top.Base != 60 || top.Jitter != 15 {
-		t.Fatalf("the top of the ladder is %+v, want the app profile 60±15", top)
+	want := []CapStep{{32, 8}, {60, 15}, {90, 20}} // the owner's choice for a relay's upstream
+	if len(CapLadder) != len(want) {
+		t.Fatalf("ladder %+v", CapLadder)
 	}
-	if CapLadder[0].Base != 8 || CapLadder[0].Jitter != 2 {
-		t.Fatalf("the ladder starts at %+v, want the hub profile 8±2", CapLadder[0])
+	for i := range want {
+		if CapLadder[i] != want[i] {
+			t.Fatalf("ladder %+v, want %+v", CapLadder, want)
+		}
 	}
 }
 
 func TestNextCapBreakResetsTheClock(t *testing.T) {
-	st := run(CapState{}, 8, 4)
-	st = run(st, 3, 1) // below 80 % of the cap: the run is broken
-	st = run(st, 8, 4)
+	st := run(CapState{}, 32, 1)
+	st = run(st, 10, 1) // below 80 % of the cap: the run is broken
+	st = run(st, 32, 1)
 	if st.Level != 0 {
-		t.Fatalf("two broken runs of 4 s climbed to %d", st.Level)
+		t.Fatalf("two broken runs of 1 s climbed to %d", st.Level)
 	}
 }
 
 func TestNextCapStepsDownWhenIdle(t *testing.T) {
-	st := CapState{Level: 3}
+	st := CapState{Level: 2}
 	st = run(st, 0.1, 89)
-	if st.Level != 3 {
-		t.Fatalf("89 s idle: level %d, want 3", st.Level)
+	if st.Level != 2 {
+		t.Fatalf("89 s idle: level %d, want 2", st.Level)
 	}
 	st = run(st, 0.1, 1)
-	if st.Level != 2 {
-		t.Fatalf("90 s idle: level %d, want 2", st.Level)
+	if st.Level != 1 {
+		t.Fatalf("90 s idle: level %d, want 1", st.Level)
 	}
-	st = run(st, 0.1, 2*90)
-	if st.Level != 0 {
-		t.Fatalf("4.5 min idle: level %d, want 0", st.Level)
+	st = run(st, 0.1, 3*90)
+	if st.Level != 0 || CapLadder[0].Base != CapStartMbps {
+		t.Fatalf("long idle: level %d, want 0 (never below %d)", st.Level, CapStartMbps)
 	}
 	// Some traffic below the cap keeps the step: it is not idle.
 	st = CapState{Level: 2}
@@ -101,11 +105,12 @@ func TestNewDownloadGetsTheWarmPipe(t *testing.T) {
 	if warmSt.Level != len(CapLadder)-1 {
 		t.Fatalf("a minute of pause took the pipe to level %d", warmSt.Level)
 	}
-	const secs = 20
-	warm, cold := delivered(warmSt, secs)/secs, delivered(CapState{}, secs)/secs
-	t.Logf("a %d s download: %.0f Mbit/s on the warm pipe, %.0f on a cold one", secs, warm, cold)
-	if warm < 2*cold {
-		t.Errorf("warm %.0f, cold %.0f", warm, cold)
+	for _, secs := range []int{5, 20} {
+		warm, cold := delivered(warmSt, secs)/float64(secs), delivered(CapState{}, secs)/float64(secs)
+		t.Logf("a download's first %d s: %.0f Mbit/s on the warm pipe, %.0f on a cold one", secs, warm, cold)
+		if secs == 5 && warm < 1.5*cold {
+			t.Errorf("warm %.0f, cold %.0f", warm, cold)
+		}
 	}
 
 	np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{}), capAdaptive: true}
@@ -229,19 +234,19 @@ func TestSetUDPSize(t *testing.T) {
 func TestStepCapRaisesTheBucket(t *testing.T) {
 	s := pipePair(t)
 	s.setProfile(CapLadder[0].Base, 0)
-	for range 5 {
-		s.cumulativeBytes.Add(uint64(8 * bytesPerCapMbps)) // 8 Mbit/s for a second
+	for range 2 {
+		s.cumulativeBytes.Add(uint64(CapStartMbps * bytesPerCapMbps)) // at the start cap for a second
 		s.stepCap(time.Second)
 	}
 	if s.capState.Level != 1 || s.CurrentCap() < CapLadder[1].Base-CapLadder[1].Jitter {
-		t.Fatalf("level %d cap %d after 5 s at 8 Mbit/s", s.capState.Level, s.CurrentCap())
+		t.Fatalf("level %d cap %d after 2 s at the start cap", s.capState.Level, s.CurrentCap())
 	}
 }
 
 // burst opens one stream per tag at once on a pool of a warm pipe (at the top cap)
 // and three cold ones, and returns what they move together in their first 20 s, each
 // pipe with a stream filling its cap.
-func burst(t *testing.T, capAdaptive bool, tags []string) float64 {
+func burst(t *testing.T, capAdaptive bool, tags []string, secs int) float64 {
 	t.Helper()
 	np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{}), capAdaptive: capAdaptive}
 	top := len(CapLadder) - 1
@@ -265,12 +270,11 @@ func burst(t *testing.T, capAdaptive bool, tags []string) float64 {
 		defer c.Close()
 		used[c.(*monitoredStream).parent] = true
 	}
-	const secs = 20
 	var mbit float64
 	for s := range used {
 		mbit += delivered(CapState{Level: levels[s]}, secs)
 	}
-	return mbit / secs
+	return mbit / float64(secs)
 }
 
 // New streams on a relay's pool: one download takes the warm pipe; a burst, of one
@@ -285,10 +289,45 @@ func TestBurstsSpreadOverThePipes(t *testing.T) {
 		{"one user, 4 streams", []string{"ali", "ali", "ali", "ali"}},
 		{"4 users, 1 stream each", []string{"ali", "sara", "reza", "mina"}},
 	} {
-		now, before := burst(t, true, c.tags), burst(t, false, c.tags)
-		t.Logf("%s: %.0f Mbit/s, %.0f with a pick that ignores the caps", c.name, now, before)
-		if now < before {
-			t.Errorf("%s: %.0f < %.0f", c.name, now, before)
+		for _, secs := range []int{5, 20} {
+			now, before := burst(t, true, c.tags, secs), burst(t, false, c.tags, secs)
+			t.Logf("%s, first %d s: %.0f Mbit/s, %.0f with a pick that ignores the caps", c.name, secs, now, before)
+			if now < before {
+				t.Errorf("%s: %.0f < %.0f", c.name, now, before)
+			}
 		}
+	}
+}
+
+// A relay's TCP sub-pool to its foreign: 12 pipes, one more for every two users online,
+// at most 24; a node that asks for more keeps its own sizes; a fixed cap keeps them.
+func TestRelayTCPPipes(t *testing.T) {
+	for users, want := range map[int]int{0: 12, 1: 12, 2: 13, 10: 17, 24: 24, 100: 24, -1: 12} {
+		if got := RelayTCPPipes(users); got != want {
+			t.Errorf("RelayTCPPipes(%d) = %d, want %d", users, got, want)
+		}
+	}
+	dial := func() (*yamux.Session, string, error) { return nil, "", net.ErrClosed }
+	hm := NewHubManager()
+	defer hm.Close()
+	hm.RegisterRelayNode(config.ForeignNode{Alias: "a", AuthToken: "k", MinConnections: 6, MaxConnections: 20, AdaptiveMbps: true}, dial)
+	hm.RegisterRelayNode(config.ForeignNode{Alias: "f", AuthToken: "k", MinConnections: 6, MaxConnections: 20, BandwidthLimitMbps: 50}, dial)
+	if lo, hi := hm.pools["a"].tcp.sizes(); lo != 12 || hi != 24 {
+		t.Fatalf("adaptive relay pool %d/%d, want 12/24", lo, hi)
+	}
+	if lo, hi := hm.pools["f"].tcp.sizes(); lo != 6 || hi != 20 {
+		t.Fatalf("a fixed cap's pool %d/%d, want its own 6/20", lo, hi)
+	}
+	hm.SetRelayTCPMin("a", 10)
+	if lo, _ := hm.pools["a"].tcp.sizes(); lo != 17 {
+		t.Fatalf("10 users online: min %d, want 17", lo)
+	}
+	hm.SetRelayTCPMin("a", 0)
+	if lo, _ := hm.pools["a"].tcp.sizes(); lo != 12 {
+		t.Fatalf("no users: min %d, want 12", lo)
+	}
+	hm.SetRelayTCPMin("f", 10) // not adaptive: unchanged
+	if lo, _ := hm.pools["f"].tcp.sizes(); lo != 6 {
+		t.Fatalf("a fixed cap's pool changed: %d", lo)
 	}
 }
