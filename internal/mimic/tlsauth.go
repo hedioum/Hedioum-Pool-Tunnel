@@ -66,13 +66,15 @@ func clientProveTLS(inner net.Conn, token string, certFP [32]byte) error {
 // web decoy), then write the ack to w. Returns securestream.ErrAuth on any
 // failure. filter rejects replayed nonces (may be nil).
 func serverVerifyTLS(w io.Writer, r io.Reader, token string, certFP [32]byte, filter *securestream.ReplayFilter) error {
-	_, err := serverVerifyTLSKeys(w, r, []string{token}, certFP, filter)
+	_, err := serverVerifyTLSKeys(w, r, []string{token}, certFP, filter, nil)
 	return err
 }
 
 // serverVerifyTLSKeys is serverVerifyTLS for a set of keys: it returns the key the
-// client proved. Every key is checked, so the time taken does not tell which one.
-func serverVerifyTLSKeys(w io.Writer, r io.Reader, keys []string, certFP [32]byte, filter *securestream.ReplayFilter) (string, error) {
+// client proved. Every key is checked, so the time taken does not tell which one. When
+// a well-formed auth matches none, more (if set) may wait a little for new keys (a
+// relay's sync); they are checked once against the same record.
+func serverVerifyTLSKeys(w io.Writer, r io.Reader, keys []string, certFP [32]byte, filter *securestream.ReplayFilter, more func() []string) (string, error) {
 	magic := make([]byte, len(tlsAuthMagic))
 	if _, err := io.ReadFull(r, magic); err != nil {
 		return "", securestream.ErrAuth
@@ -85,10 +87,10 @@ func serverVerifyTLSKeys(w io.Writer, r io.Reader, keys []string, certFP [32]byt
 		return "", securestream.ErrAuth
 	}
 	nonce, mac := body[:tlsNonceLen], body[tlsNonceLen:]
-	token, found := "", false
-	for _, k := range keys {
-		if hmac.Equal(mac, tlsAuthMAC(k, certFP, nonce, 'C')) && !found {
-			token, found = k, true
+	token, found := tlsKeyOf(keys, certFP, nonce, mac)
+	if !found && more != nil {
+		if keys = more(); len(keys) > 0 {
+			token, found = tlsKeyOf(keys, certFP, nonce, mac)
 		}
 	}
 	if !found {
@@ -101,6 +103,18 @@ func serverVerifyTLSKeys(w io.Writer, r io.Reader, keys []string, certFP [32]byt
 		return "", err
 	}
 	return token, nil
+}
+
+// tlsKeyOf is the key whose MAC this is. Every key is checked, so the time taken does
+// not tell which one.
+func tlsKeyOf(keys []string, certFP [32]byte, nonce, mac []byte) (string, bool) {
+	token, found := "", false
+	for _, k := range keys {
+		if hmac.Equal(mac, tlsAuthMAC(k, certFP, nonce, 'C')) && !found {
+			token, found = k, true
+		}
+	}
+	return token, found
 }
 
 // isTLSClientAuth reports whether b starts with a valid client auth record for

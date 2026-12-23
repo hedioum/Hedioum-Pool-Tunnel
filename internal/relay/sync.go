@@ -97,6 +97,11 @@ func sleepUnless(stop <-chan struct{}, d time.Duration) bool {
 // SyncOnce asks u for its users over its pool and applies the answer: the keys
 // it no longer lists stop working, and their pipes close.
 func (r *Relay) SyncOnce(u *Upstream) error {
+	began := time.Now()
+	u.mu.Lock()
+	u.syncBegan = began
+	u.mu.Unlock()
+	defer u.syncEnded(began)
 	rep, err := u.fetch()
 	if err != nil {
 		u.mu.Lock()
@@ -141,4 +146,64 @@ func (u *Upstream) fetch() (tunproto.SyncReply, error) {
 		return rep, errors.New("empty sync reply")
 	}
 	return rep, nil
+}
+
+// syncEnded wakes the handshakes waiting for a sync (WaitKeys).
+func (u *Upstream) syncEnded(began time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.doneBegan = began
+	close(u.synced)
+	u.synced = make(chan struct{})
+}
+
+// keyWaitMin and keyWaitMax bound how long a handshake with an unknown key waits for
+// the relay's next sync (a random time between the two each time): a user added on the
+// foreign a moment ago gets in on the first try rather than after the next one.
+var keyWaitMin, keyWaitMax = 2 * time.Second, 3 * time.Second
+
+// WaitKeys is the mimics' MoreKeys on a relay: a well-formed tunnel login matched no
+// key. It asks every upstream for its users at once (Poke) and waits until each one
+// that can sync before the deadline has done a sync begun after this call, or until the
+// deadline, then returns the keys as they are now (nil when no sync can come in time;
+// the login then goes to the decoy at once, as it would on any server).
+//
+// To a prober this is a server that took a moment to answer, within the bound: the
+// wait ends with the sync (a round trip to the foreign) or the jittered deadline.
+func (r *Relay) WaitKeys() []string {
+	start := time.Now()
+	deadline := start.Add(keyWaitMin + rand.N(keyWaitMax-keyWaitMin+1))
+	var due []*Upstream
+	for _, u := range r.Upstreams() {
+		u.mu.Lock()
+		// The sync loop leaves pokeGap between the starts of two syncs.
+		next := u.syncBegan.Add(r.timing.pokeGap)
+		u.mu.Unlock()
+		if next.Before(deadline) {
+			due = append(due, u)
+		}
+	}
+	if len(due) == 0 {
+		return nil
+	}
+	r.Poke()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	for _, u := range due {
+		for {
+			u.mu.Lock()
+			done, ch := !u.doneBegan.Before(start), u.synced
+			u.mu.Unlock()
+			if done {
+				break
+			}
+			select {
+			case <-ch:
+				continue
+			case <-timer.C:
+				return r.Keys()
+			}
+		}
+	}
+	return r.Keys()
 }

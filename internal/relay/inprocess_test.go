@@ -79,7 +79,7 @@ func waitCached(t *testing.T, state, key string) {
 	t.Fatalf("the relay never learned key %s…", key[:4])
 }
 
-// stranger fails a handshake with the relay: TLS, then bytes that are no key.
+// stranger is a web client on the relay's TLS port: TLS, then plain HTTP.
 func stranger(t *testing.T, port int) {
 	t.Helper()
 	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", "127.0.0.1:"+strconv.Itoa(port), &tls.Config{InsecureSkipVerify: true})
@@ -146,16 +146,25 @@ func TestRelayInProcess(t *testing.T) {
 		t.Fatalf("header %+v", s.hdr)
 	}
 
-	// carol is new on the foreign: her first try fails (the decoy answers), and
-	// makes the relay sync; she gets in soon after, long before the 2-minute sync.
+	// carol is new on the foreign: her first login waits for the sync it starts and
+	// gets in at once, long before the 2-minute sync.
 	ff.setUsers(tunproto.RelayUser{Name: "alice", Key: aliceKey}, tunproto.RelayUser{Name: "carol", Key: carolKey})
+	time.Sleep(250 * time.Millisecond) // past the gap after the last sync
+	// A web client on the port is no login: it makes the relay ask for nothing.
+	syncs := ff.syncs1()
 	stranger(t, rPort)
-	waitCached(t, state, carolKey)
+	if ff.syncs1() != syncs {
+		t.Error("a web client made the relay sync")
+	}
+	began := time.Now()
 	carol, err := appDial(rPort, carolKey)
 	if err != nil {
-		t.Fatalf("carol did not get in after the sync: %v", err)
+		t.Fatalf("carol did not get in on her first try: %v", err)
 	}
 	carol.Close()
+	if took := time.Since(began); took >= keyWaitMin {
+		t.Errorf("carol's first login took %v", took)
+	}
 
 	// The relay looks like another machine.
 	if certFingerprint(t, rPort) == certFingerprint(t, fPort) {

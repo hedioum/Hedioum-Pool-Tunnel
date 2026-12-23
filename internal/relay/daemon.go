@@ -97,8 +97,10 @@ func launch(cfg *config.AppConfig, version, stateDir, certDir string, timing syn
 		Compat: mimic.NewCompat("off", ""),
 		Authed: trust,
 		OnPipe: func(p inbound.Pipe) { r.servePipeConn(p, trust) },
-		// A failed handshake may be a user added on the foreign a moment ago.
-		OnStranger: r.Poke,
+		// A login with an unknown key may be a user added on the foreign a moment ago:
+		// it waits briefly for a sync. Other strangers (scanners, real SSH and web
+		// clients) never ask for one, so they cannot hold the next sync back.
+		MoreKeys: r.WaitKeys,
 	}
 	if _, err := srv.Start(); err != nil {
 		hubs.Close()

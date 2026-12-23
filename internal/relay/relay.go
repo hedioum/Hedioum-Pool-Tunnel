@@ -53,6 +53,10 @@ type Upstream struct {
 	lastSync time.Time
 	syncErr  string
 	poke     chan struct{}
+	// The last sync attempt: when it began, and (once it ended, well or not) when the one
+	// that ended last began; synced is closed and replaced at each end (WaitKeys).
+	syncBegan, doneBegan time.Time
+	synced               chan struct{}
 
 	bytesUp, bytesDown atomic.Uint64
 	streams            atomic.Int64
@@ -94,7 +98,7 @@ func New(seed string) *Relay {
 // users online whenever it changes. The cached list is loaded at once, so apps get
 // in before the first sync.
 func (r *Relay) AddUpstream(name string, open OpenFunc, cachePath string, onUsers func(int)) *Upstream {
-	u := &Upstream{Name: name, open: open, cachePath: cachePath, onUsers: onUsers, users: userList{}, poke: make(chan struct{}, 1)}
+	u := &Upstream{Name: name, open: open, cachePath: cachePath, onUsers: onUsers, users: userList{}, poke: make(chan struct{}, 1), synced: make(chan struct{})}
 	if cachePath != "" {
 		gen, list, err := loadCache(cachePath)
 		switch {

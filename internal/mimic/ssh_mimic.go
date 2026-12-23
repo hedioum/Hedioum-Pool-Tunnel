@@ -16,7 +16,10 @@ import (
 type SSHMimic struct {
 	Token string // the master key (legacy-hub grace and the default key set)
 	// Keys, if set, lists every key that opens the server, the master first (users).
-	Keys      func() []string
+	Keys func() []string
+	// MoreKeys, if set, is asked when a tunnel login matches no key: it may wait a little
+	// (a relay syncing its users) and returns the keys to try once more.
+	MoreKeys  func() []string
 	Filter    *securestream.ReplayFilter
 	DecoyAddr string
 	// Banner returns the SSH banner to present; it should mirror the real decoy
@@ -43,7 +46,7 @@ func (m *SSHMimic) Accept(conn net.Conn) (net.Conn, net.Conn, error) {
 	if m.Keys != nil {
 		keys = m.Keys()
 	}
-	return performServerHandshake(conn, m.Token, keys, m.Filter, banner, m.Compat)
+	return performServerHandshake(conn, m.Token, keys, m.Filter, banner, m.Compat, m.MoreKeys)
 }
 
 // ProxyDecoy bridges an unauthorized peer to the real sshd. Because our mimic

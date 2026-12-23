@@ -50,9 +50,9 @@ type Server struct {
 	Authed *netx.TrustSet
 	// OnPipe takes an authenticated connection; it owns Conn from then on.
 	OnPipe func(Pipe)
-	// OnStranger, if set, is told each time a peer fails to authenticate (a wrong
-	// or unknown key, a probe): a relay asks its foreigns for new keys then.
-	OnStranger func()
+	// MoreKeys, if set, is asked when a well-formed tunnel login matches no key (see
+	// mimic.TLSMimic.MoreKeys): a relay waits briefly for its foreigns' new keys then.
+	MoreKeys func() []string
 
 	penaltyOnce sync.Once
 	penalty     *mimic.SSHPenalty
@@ -305,6 +305,7 @@ func (s *Server) BuildMimic(ml config.MimicListener) (mimic.ServerMimic, error) 
 		return &mimic.TLSMimic{
 			Token:          cfg.AuthToken,
 			Keys:           s.Keys,
+			MoreKeys:       s.MoreKeys,
 			Filter:         s.Filter,
 			GetCertificate: s.CertMgr.GetCertificate,
 			NextProtos:     s.CertMgr.NextProtos(),
@@ -372,7 +373,7 @@ func (s *Server) BuildMimic(ml config.MimicListener) (mimic.ServerMimic, error) 
 		// Mirror the real sshd banner so a genuine SSH client routed to the decoy
 		// completes key exchange; kept fresh across boot races / sshd upgrades.
 		banner := newDecoyBannerMirror(sshDecoy)
-		return &mimic.SSHMimic{Token: cfg.AuthToken, Keys: s.Keys, Filter: s.Filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: s.Compat,
+		return &mimic.SSHMimic{Token: cfg.AuthToken, Keys: s.Keys, MoreKeys: s.MoreKeys, Filter: s.Filter, DecoyAddr: sshDecoy, Banner: banner.get, Compat: s.Compat,
 			Penalty: s.sshPenaltyFor(sshDecoy)}, nil
 	}
 }
@@ -445,9 +446,6 @@ func (s *Server) HandleConn(conn, raw net.Conn, m mimic.ServerMimic, label strin
 		// protocol. Route it to the decoy so the port looks like a real service
 		// (no ban, uniform behavior).
 		slog.Debug("unauthorized peer", "client_ip", clientIP, "mimic", label, "err", err)
-		if s.OnStranger != nil {
-			s.OnStranger()
-		}
 		if replayConn == nil {
 			return // already answered in the protocol and closed
 		}

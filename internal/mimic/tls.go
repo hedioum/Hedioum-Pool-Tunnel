@@ -43,8 +43,11 @@ const (
 type TLSMimic struct {
 	Token string // the master key (legacy-hub grace and the default key set)
 	// Keys, if set, lists every key that opens the server, the master first (users).
-	Keys   func() []string
-	Filter *securestream.ReplayFilter
+	Keys func() []string
+	// MoreKeys, if set, is asked when a well-formed tunnel auth matches no key: it may
+	// wait a little (a relay syncing its users) and returns the keys to check once more.
+	MoreKeys func() []string
+	Filter   *securestream.ReplayFilter
 	// GetCertificate selects the server certificate for each ClientHello (required).
 	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 	// NextProtos is the ALPN list every handshake may select (nil -> http/1.1).
@@ -174,7 +177,7 @@ func (m *TLSMimic) accept(conn net.Conn, onSilent func(net.Conn)) (net.Conn, net
 		return nil, buildReplayConn(tlsConn, rec), securestream.ErrAuth
 	}
 	_ = tlsConn.SetReadDeadline(time.Now().Add(m.authTimeout()))
-	key, err := serverVerifyTLSKeys(tlsConn, io.MultiReader(bytes.NewReader(first[:n]), rec), m.keys(), servedFP, m.Filter)
+	key, err := serverVerifyTLSKeys(tlsConn, io.MultiReader(bytes.NewReader(first[:n]), rec), m.keys(), servedFP, m.Filter, m.MoreKeys)
 	_ = tlsConn.SetReadDeadline(time.Time{})
 	if err != nil {
 		return nil, buildReplayConn(tlsConn, rec), err // ErrAuth -> decoy
