@@ -60,6 +60,8 @@ func runSubcommand(name string, args []string) {
 		cmdCheckIP(args)
 	case "users":
 		cmdUsers(args)
+	case "relays":
+		cmdRelays(args)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -114,6 +116,9 @@ Usage:
   hedioum-tunnel users [list|add|show|set|remove|reset-key|reset-usage] ...   (foreign)
       People with keys of their own, each with an optional traffic quota, end date
       and device limit; 'hedioum-tunnel users help' explains each command.
+  hedioum-tunnel relays [list|add|show|remove] ...   (foreign)
+      Relay boxes that carry the apps' streams to this server; 'relays add' prints the
+      relay token for setup-relay. 'hedioum-tunnel relays help' explains each command.
 
 Flags for the default mode:
   --reset            Wipe the config and re-run the setup wizard

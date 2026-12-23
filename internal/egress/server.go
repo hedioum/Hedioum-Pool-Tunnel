@@ -171,6 +171,7 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	accountsDone := make(chan struct{})
 	go func() { accounts.Run(stopAccounts); close(accountsDone) }()
 	go watchUsers(config.UsersPath())
+	startRelays(cfg)
 	if len(userList) > 0 {
 		slog.Info("users with keys of their own", "count", len(userList))
 	}
@@ -636,6 +637,10 @@ func handleLogicalStream(stream net.Conn, acct *users.Session) {
 // deadline is still set.
 func serveStream(stream net.Conn, streamType byte, acct *users.Session) {
 	defer stream.Close()
+	if acct.Relay() != "" {
+		serveRelayStream(stream, streamType, acct)
+		return
+	}
 	switch streamType {
 	case tunproto.StreamVersion:
 		_ = stream.SetReadDeadline(time.Time{})

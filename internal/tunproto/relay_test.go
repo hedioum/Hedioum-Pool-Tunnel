@@ -2,6 +2,7 @@ package tunproto
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 )
 
@@ -44,5 +45,34 @@ func TestSyncRequestFrame(t *testing.T) {
 	var q SyncRequest
 	if ty != StreamRelaySync || ReadJSON(&b, &q) != nil || q.Since != 7 {
 		t.Fatalf("sync frame: %x %+v", ty, q)
+	}
+}
+
+// A sync answer of the most users a server holds goes in several frames, each under
+// the JSON frame cap, and is read back whole.
+func TestSyncReplyChunks(t *testing.T) {
+	var users []RelayUser
+	for i := 0; i < 1000; i++ {
+		users = append(users, RelayUser{Name: fmt.Sprintf("%032d", i), Key: fmt.Sprintf("%032x", i)})
+	}
+	var b bytes.Buffer
+	if err := WriteSyncReply(&b, SyncReply{Gen: 9, Full: true, Users: users}); err != nil {
+		t.Fatal(err)
+	}
+	if b.Len() < maxJSONFrame {
+		t.Fatalf("the test list is too small to need chunks (%d bytes)", b.Len())
+	}
+	got, err := ReadSyncReply(&b)
+	if err != nil || got.Gen != 9 || !got.Full || len(got.Users) != 1000 || got.Users[999] != users[999] || got.More {
+		t.Fatalf("read back: gen %d full %v n %d err %v", got.Gen, got.Full, len(got.Users), err)
+	}
+	// An empty answer is one frame with an empty list.
+	b.Reset()
+	if err := WriteSyncReply(&b, SyncReply{Gen: 3}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ReadSyncReply(&b)
+	if err != nil || got.Gen != 3 || got.Users == nil || len(got.Users) != 0 || b.Len() != 0 {
+		t.Fatalf("empty answer: %+v %v", got, err)
 	}
 }

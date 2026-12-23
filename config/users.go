@@ -144,6 +144,9 @@ func ValidateUsers(master string, list []User) error {
 		if u.QuotaBytes < 0 || u.MaxDevices < 0 {
 			return fmt.Errorf("user %q: limits cannot be negative", u.Name)
 		}
+		if err := ValidRoutes(u.Routes); err != nil {
+			return fmt.Errorf("user %q: %w", u.Name, err)
+		}
 	}
 	return nil
 }
