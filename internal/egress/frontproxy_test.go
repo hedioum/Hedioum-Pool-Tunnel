@@ -17,7 +17,8 @@ const frontProxyToken = "0123456789abcdef0123456789abcdef"
 
 func freeLoopbackPort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	// Free on every address: most listeners under test bind them all.
+	l, err := net.Listen("tcp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}

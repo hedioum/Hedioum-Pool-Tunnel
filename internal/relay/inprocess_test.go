@@ -29,7 +29,7 @@ const (
 
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen("tcp", ":0") // every address, as the listeners bind
 	if err != nil {
 		t.Fatal(err)
 	}

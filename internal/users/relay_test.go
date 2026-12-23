@@ -107,13 +107,13 @@ func (c *trackConn) Close() error { c.closed.Add(1); return nil }
 func TestRelayedSessions(t *testing.T) {
 	m := relayBook(t)
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	if m.Relayed(via, "nobody", devA, "", idOf(m, "nobody")) != nil {
+	if m.Relayed(via, "nobody", devA, "", tunproto.KeyID(aliKey)) != nil {
 		t.Fatal("an unknown user was carried")
 	}
 	if m.Relayed(via, "home", devA, "", idOf(m, "home")) != nil {
 		t.Fatal("a direct-only user was carried through a relay")
 	}
-	if m.Relayed(m.Open(aliKey, "x", nil), "ali", devA, "", "") != nil {
+	if m.Relayed(m.Open(aliKey, "x", nil), "ali", devA, "", tunproto.KeyID(aliKey)) != nil {
 		t.Fatal("a user's own pipe carried another stream as a relay")
 	}
 	a := m.Relayed(via, "ali", devA, "5.6.7.8:1000", idOf(m, "ali"))
@@ -425,7 +425,7 @@ func TestRelayedKeyID(t *testing.T) {
 	}
 }
 
-// idOf is the key id of user name's current key ("" for no such user).
+// idOf is the key id of user name's current key.
 func idOf(m *Manager, name string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
