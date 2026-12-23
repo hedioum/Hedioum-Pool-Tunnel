@@ -162,6 +162,10 @@ type EngineConfig struct {
 	// PinAck: whoever runs the engine answers each Event.PinAsk with "pinned" once the
 	// lock lets the pipes reach Event.Pin, so no dial runs into the lock.
 	PinAck bool `json:"pin_ack,omitempty"`
+	// Owner: Token is the server's own key. Relays never get it: relay routes dial with
+	// RelayKey (this device's own user), and without one they are not used.
+	Owner    bool   `json:"owner,omitempty"`
+	RelayKey string `json:"relay_key,omitempty"`
 
 	System System `json:"-"` // nil: this Mac, with a local proxy port
 
@@ -293,7 +297,12 @@ func (e *engine) run(ctx context.Context) (err error) {
 			return coded(CodeBadToken, err)
 		}
 	}
-	e.picker = newRoutePicker(e.routes, e.cfg.Route, e.cfg.LastRoute)
+	e.routes = e.usable(e.routes)
+	route := e.cfg.Route
+	if _, ok := findRoute(e.routes, route); !ok && route != RouteDirect && strings.HasPrefix(route, "relay:") && e.cfg.Owner && e.cfg.RelayKey == "" {
+		route = RouteAuto // a relay chosen before this device had its own user for relays
+	}
+	e.picker = newRoutePicker(e.routes, route, e.cfg.LastRoute)
 	if _, ok := e.picker.current(); !ok {
 		return coded(CodeUnreachable, fmt.Errorf("the server offers no route %q", e.cfg.Route))
 	}
@@ -411,6 +420,11 @@ func (e *engine) set(ev Event) {
 	ev.Account = e.account.last.Load()
 	if v := e.serverVer.Load(); v != nil {
 		ev.ServerVer = v.judged(ev.Account, e.account.silent.Load())
+		if e.cfg.Owner {
+			// Through a relay the account is this device's own user; the token is still
+			// the owner's, and changes go to the server with it.
+			ev.ServerVer.Owner = true
+		}
 	}
 	ev.Rx, ev.Tx = e.physical.Traffic()
 	e.learn(ev.Account)

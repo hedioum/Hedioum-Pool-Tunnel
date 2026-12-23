@@ -170,7 +170,7 @@ func (e *engine) measureRoutes(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if d, err := probeRoute(routeNode(e.base, r, a)); err == nil {
+			if d, err := probeRoute(e.node(r, a)); err == nil {
 				took[i], e.probed[routeKey(r)] = d, a
 				break
 			}
@@ -191,23 +191,23 @@ func (e *engine) prepare(ctx context.Context, r pairing.Route) (config.ForeignNo
 	key := routeKey(r)
 	if a, ok := e.probed[key]; ok {
 		delete(e.probed, key) // reconnects look again
-		return routeNode(e.base, r, a), nil
+		return e.node(r, a), nil
 	}
 	if len(addrs) == 1 {
-		return routeNode(e.base, r, addrs[0]), nil
+		return e.node(r, addrs[0]), nil
 	}
 	for _, a := range addrs {
 		if ctx.Err() != nil {
 			break
 		}
-		n := routeNode(e.base, r, a)
+		n := e.node(r, a)
 		if _, err := probeRoute(n); err == nil {
 			return n, nil
 		}
 		slog.Debug("address did not answer", "route", key)
 	}
 	if !e.autoSwitches() {
-		return routeNode(e.base, r, addrs[0]), nil // nothing else to try: the pool keeps at it
+		return e.node(r, addrs[0]), nil // nothing else to try: the pool keeps at it
 	}
 	return config.ForeignNode{}, coded(CodeUnreachable, errors.New("the server did not answer on any address"))
 }
@@ -246,13 +246,37 @@ func (e *engine) connect(ctx context.Context, ln net.Listener) (string, error) {
 	return "", last
 }
 
+// usable is rs without the relay routes when the token is the owner's and this device
+// has no user of its own for relays: relays never get the owner key.
+func (e *engine) usable(rs []pairing.Route) []pairing.Route {
+	if !e.cfg.Owner || e.cfg.RelayKey != "" {
+		return rs
+	}
+	var out []pairing.Route
+	for _, r := range rs {
+		if r.Kind != pairing.RouteRelay {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// node is routeNode with the key route r dials with: the owner's own user's on a relay.
+func (e *engine) node(r pairing.Route, addr netip.Addr) config.ForeignNode {
+	n := routeNode(e.base, r, addr)
+	if r.Kind == pairing.RouteRelay && e.cfg.RelayKey != "" {
+		n.AuthToken = e.cfg.RelayKey
+	}
+	return n
+}
+
 // learn takes the routes of a new Account answer into this connection's choice.
 func (e *engine) learn(a *Account) {
 	if a == nil || a == e.learned || e.picker == nil {
 		return
 	}
 	e.learned = a
-	if rs, changed := mergeRoutes(e.routes, a.Routes); changed {
+	if rs, changed := mergeRoutes(e.routes, e.usable(a.Routes)); changed {
 		e.routes = rs
 		e.picker.update(rs)
 	}

@@ -3,6 +3,7 @@ package users
 import (
 	"encoding/hex"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -352,8 +353,13 @@ func TestAccountRoutes(t *testing.T) {
 	if r := m.Open(aliKey, "x", nil).Account().Routes; len(r) != 2 || r[0].Host != "198.51.100.9" {
 		t.Fatalf("account routes: %+v", r)
 	}
-	if r := m.Open(master, "x", nil).Account().Routes; r != nil {
-		t.Fatal("the owner's account names routes")
+	// The owner learns every route too (its app makes a user of its own for the relays);
+	// the relays still never get the owner key.
+	if a := m.Open(master, "x", nil).Account(); !a.Owner || len(a.Routes) != 2 || a.Routes[0].Kind != pairing.RouteDirect || a.Routes[1].Kind != pairing.RouteRelay {
+		t.Fatalf("the owner's account routes: %+v", a)
+	}
+	if _, list := m.RelayUsers(); slices.ContainsFunc(list, func(u tunproto.RelayUser) bool { return u.Key == master }) {
+		t.Fatal("a relay may learn the owner key")
 	}
 	if info := m.Info(config.User{Name: "only", Key: onlyKey, Routes: config.RoutesRelay}); len(info.TokenRoutes) != 1 {
 		t.Fatalf("user info routes: %+v", info.TokenRoutes)

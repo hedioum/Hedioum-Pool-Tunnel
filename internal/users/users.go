@@ -759,7 +759,15 @@ type Account struct {
 // Account describes the session's user; State is what Allow would answer now.
 func (s *Session) Account() Account {
 	if s.Owner() {
-		return Account{Owner: true, State: OK}
+		// The owner learns the routes too (direct and every relay), so the owner's app
+		// knows relays exist and makes a user of its own for them: relays never get the
+		// owner key.
+		if s == nil || s.m == nil {
+			return Account{Owner: true, State: OK}
+		}
+		s.m.mu.Lock()
+		defer s.m.mu.Unlock()
+		return Account{Owner: true, State: OK, Routes: RoutesFor(config.User{}, s.m.direct.Load(), s.m.relayList)}
 	}
 	if s.u == nil { // a relay's own pipe
 		return Account{State: OK}

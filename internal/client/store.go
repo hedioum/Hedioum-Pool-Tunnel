@@ -37,15 +37,61 @@ type Server struct {
 	// Resolved is what each route's host name last resolved to, for when names cannot be
 	// looked up (under the kill switch).
 	Resolved map[string][]string `json:"resolved,omitempty"`
+	// Owner: the token's key is the server's own, as its Account said. Relays never get
+	// that key, so relay routes dial with Personal.
+	Owner bool `json:"owner,omitempty"`
+	// Personal is the user this device made for itself on its owner's server (named
+	// owner-<4 hex of the device id>): its key opens the relay routes only, and never goes
+	// into a token. The direct route and every admin request keep the owner key.
+	Personal *SharedUser `json:"personal,omitempty"`
 }
 
-// routes are the server's ways to it, never none for a valid token.
+// routes are the server's ways to it that this device can use, never none for a valid
+// token: with the owner's key, relays only once Personal is there.
 func (s Server) routes() []pairing.Route {
+	rs := s.allRoutes()
+	if !s.Owner || s.Personal != nil {
+		return rs
+	}
+	var out []pairing.Route
+	for _, r := range rs {
+		if r.Kind != pairing.RouteRelay {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return rs // nothing but relays (cannot be the owner's token): keep them
+	}
+	return out
+}
+
+// allRoutes are the server's ways to it, as the token and the Account answers named
+// them, relays included.
+func (s Server) allRoutes() []pairing.Route {
 	if rs := cleanRoutes(s.Routes); len(rs) > 0 {
 		return rs
 	}
 	rs, _ := TokenRoutes(s.Token)
 	return rs
+}
+
+// hasRelays reports whether any route of s is a relay.
+func (s Server) hasRelays() bool {
+	for _, r := range s.allRoutes() {
+		if r.Kind == pairing.RouteRelay {
+			return true
+		}
+	}
+	return false
+}
+
+// relayKey is the key relay routes dial with: Personal's for the owner's token, else ""
+// (the token's own).
+func (s Server) relayKey() string {
+	if s.Owner && s.Personal != nil {
+		return s.Personal.Key
+	}
+	return ""
 }
 
 // routeSetting is Route with auto spelled out.
@@ -163,6 +209,9 @@ func (s *Store) Add(name, token string) (Server, error) {
 	for i, old := range s.Servers {
 		if sameServer(old.Token, token) {
 			srv.ID, srv.Setup = old.ID, old.Setup
+			if sameKey(old.Token, token) {
+				srv.Owner, srv.Personal = old.Owner, old.Personal
+			}
 			// A new token brings its own routes; the user's choice stays while it names one.
 			if _, ok := findRoute(srv.routes(), old.Route); ok {
 				srv.Route = old.Route
@@ -176,6 +225,40 @@ func (s *Store) Add(name, token string) (Server, error) {
 	}
 	s.Active = srv.ID
 	return srv, nil
+}
+
+// sameKey reports whether two tokens carry the same key.
+func sameKey(a, b string) bool {
+	ta, _, err := pairing.Decode(a)
+	tb, _, err2 := pairing.Decode(b)
+	return err == nil && err2 == nil && ta.AuthKey == tb.AuthKey
+}
+
+// markOwner records that server id's token is the owner's; it reports a change.
+func (s *Store) markOwner(id string) bool {
+	for i := range s.Servers {
+		if srv := &s.Servers[i]; srv.ID == id && !srv.Owner {
+			srv.Owner = true
+			return true
+		}
+	}
+	return false
+}
+
+// setPersonal stores (or with nil drops) server id's personal user; it reports a change.
+func (s *Store) setPersonal(id string, p *SharedUser) bool {
+	for i := range s.Servers {
+		srv := &s.Servers[i]
+		if srv.ID != id {
+			continue
+		}
+		if (srv.Personal == nil) == (p == nil) && (p == nil || *srv.Personal == *p) {
+			return false
+		}
+		srv.Personal = p
+		return true
+	}
+	return false
 }
 
 // sameServer reports whether two tokens open the same server: the same direct address
@@ -232,7 +315,7 @@ func (s *Store) learnRoutes(id string, learned []pairing.Route) bool {
 		if srv.ID != id {
 			continue
 		}
-		rs, changed := mergeRoutes(srv.routes(), learned)
+		rs, changed := mergeRoutes(srv.allRoutes(), learned)
 		if changed {
 			srv.Routes = rs
 		}

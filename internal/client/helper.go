@@ -448,7 +448,8 @@ func (h *Helper) start() error {
 		return errors.New("add a server first")
 	}
 	cfg := EngineConfig{Token: srv.Token, Settings: h.store.Settings, StateDir: h.dir, Device: h.store.Device,
-		Routes: srv.routes(), Route: srv.routeSetting(), LastRoute: srv.LastRoute, Resolved: srv.Resolved, PinAck: true}
+		Routes: srv.routes(), Route: srv.routeSetting(), LastRoute: srv.LastRoute, Resolved: srv.Resolved, PinAck: true,
+		Owner: srv.Owner, RelayKey: srv.relayKey()}
 	if b, err := os.ReadFile(h.iranListPath()); err == nil {
 		cfg.IranList = string(b)
 	}
@@ -507,6 +508,7 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 		// runs without it (fail closed).
 		run, stopRun := context.WithCancel(ctx)
 		var lockErr error
+		personalAsked := false
 		err := h.spawn(run, cfg, func(ev Event) {
 			if lockErr != nil {
 				return // ending: nothing more is published or locked
@@ -534,6 +536,12 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 			}
 			if ev.Account != nil && len(ev.Account.Routes) > 0 {
 				h.learnRoutes(id, ev.Account.Routes)
+			}
+			if ev.Account != nil && ev.State == StateConnected && !personalAsked {
+				// The owner's own device gets a user of its own for the relays (once per
+				// connection; it is checked again on the next one).
+				personalAsked = true
+				h.personalFor(run, id, ev.Account.Owner)
 			}
 			ev.Server, ev.Tun, ev.Pin, ev.PinRoute, ev.PinAsk, ev.Resolved = "", "", nil, "", false, nil
 			h.publish(ev)
@@ -951,7 +959,10 @@ func (h *Helper) secrets() []string {
 	var out []string
 	for _, s := range h.store.Servers {
 		out = append(out, s.Token)
-		for _, r := range s.routes() {
+		if s.Personal != nil {
+			out = append(out, s.Personal.Key)
+		}
+		for _, r := range s.allRoutes() {
 			out = append(out, r.Host, r.SNI)
 			out = append(out, r.IPs...)
 		}
