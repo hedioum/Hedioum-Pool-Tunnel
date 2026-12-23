@@ -8,10 +8,11 @@ import '../tokens.dart';
 
 /// Turns a fresh server into a Hedioum server over SSH.
 class ServerPage extends StatefulWidget {
-  const ServerPage(this.model, {super.key, this.update, this.restart = false});
+  const ServerPage(this.model, {super.key, this.update, this.restart = false, this.tunnel});
   final Model model;
   final String? update; // the address of a server to update, rather than a new one
   final bool restart; // restart that server instead, changing nothing on it
+  final String? tunnel; // the saved server to update or restart through the tunnel first
 
   @override
   State<ServerPage> createState() => _ServerPageState();
@@ -30,6 +31,7 @@ class _ServerPageState extends State<ServerPage> {
   SetupEvent _found = SetupEvent({});
   SetupEvent? _failure;
   bool _updated = false; // the last run updated an existing server
+  bool _viaSsh = false; // the server cannot do it through the tunnel: log in instead
 
   Model get model => widget.model;
 
@@ -40,10 +42,12 @@ class _ServerPageState extends State<ServerPage> {
     for (final c in [_host, _port, _user, _password, _key, _domain]) {
       c.addListener(() => setState(() {}));
     }
+    if (widget.tunnel != null) WidgetsBinding.instance.addPostFrameCallback((_) => _viaTunnel());
   }
 
   @override
   void dispose() {
+    model.removeListener(_follow);
     for (final c in [_host, _port, _user, _password, _key, _domain]) {
       c.dispose();
     }
@@ -98,6 +102,42 @@ class _ServerPageState extends State<ServerPage> {
     }
     _found = r;
     _to(_Stage.confirm);
+  }
+
+  /// Updates or restarts the server through the tunnel, with the server's own key: no
+  /// login. The service does it and its status follows; a server that cannot falls back
+  /// to the SSH login.
+  Future<void> _viaTunnel() async {
+    _step = 'connect';
+    _to(_Stage.working);
+    final r = await model.ask({'cmd': 'server-tunnel', 'id': widget.tunnel, 'action': widget.restart ? 'restart' : 'update'});
+    if (!mounted) return;
+    if (r['ok'] != true) return _tunnelEnded(SetupEvent.failed(r['code'] ?? 'internal', r['error']));
+    model.addListener(_follow);
+    _follow();
+  }
+
+  void _follow() {
+    final j = model.status.serverJob;
+    if (!mounted || j == null || j.id != widget.tunnel) return;
+    if (!j.done) {
+      if (j.step != _step) setState(() => _step = j.step);
+      return;
+    }
+    model.removeListener(_follow);
+    _tunnelEnded(SetupEvent({'done': true, 'installed': j.installed, 'code': j.code, 'error': j.error}));
+  }
+
+  void _tunnelEnded(SetupEvent e) {
+    model.message = null;
+    if (e.code == 'tunnel_unsupported') {
+      _viaSsh = true;
+      return _to(_Stage.form);
+    }
+    if (e.code != null) return _fail(e);
+    _found = e;
+    _updated = !widget.restart;
+    _to(_Stage.done);
   }
 
   /// Restarts Hedioum on the server; nothing there changes.
@@ -232,6 +272,13 @@ class _ServerPageState extends State<ServerPage> {
   }
 
   List<Widget> _form(T t) => [
+    if (_viaSsh)
+      Note(
+        t(
+          'This server cannot do this through the tunnel yet. Log in over SSH instead; once updated, it can.',
+          'این سرور هنوز نمی‌تواند این کار را از داخل تانل انجام دهد. با SSH وارد شوید؛ بعد از به‌روزرسانی می‌تواند.',
+        ),
+      ),
     Text(
       widget.update != null
           ? t('Log in to the server over SSH. The login is not saved.', 'با SSH وارد سرور شوید. مشخصات ورود ذخیره نمی‌شود.')
@@ -393,7 +440,11 @@ class _ServerPageState extends State<ServerPage> {
   /// The steps as a list: done, now, still to come.
   List<Widget> _working(T t) {
     final p = Palette.of(context);
-    final steps = widget.restart ? T.restartSteps : T.steps;
+    final steps = widget.restart
+        ? T.restartSteps
+        : widget.tunnel != null && !_viaSsh
+        ? T.tunnelSteps
+        : T.steps;
     final now = steps.indexOf(_step).clamp(0, steps.length - 1);
     return [
       const SizedBox(height: Sp.xl),

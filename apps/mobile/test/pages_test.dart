@@ -397,7 +397,13 @@ void main() {
           {'id': 'a', 'name': 'A', 'address': '198.51.100.4', 'setup': setup},
         ]
         ..['server_version'] = ver;
-      final m = Model(link: FakeLink({}), status: Status(j), language: 'en');
+      // A server that cannot do it through the tunnel: the login form follows.
+      final link = FakeLink({
+        'server-tunnel': [
+          {'ok': false, 'code': 'tunnel_unsupported', 'error': 'no'},
+        ],
+      });
+      final m = Model(link: link, status: Status(j), language: 'en');
       await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: HomePage(m)));
       await tester.pump();
       return m;
@@ -412,6 +418,7 @@ void main() {
     await opened();
     expect(find.text('Update server'), findsOneWidget);
     expect(find.text('198.51.100.4'), findsOneWidget);
+    expect(find.textContaining('cannot do this through the tunnel'), findsOneWidget);
 
     await home({'protocol': 3, 'release': '0.13.1', 'latest': '0.13.1', 'owner': true});
     expect(find.widgetWithText(TextButton, 'Update'), findsNothing);
@@ -430,6 +437,53 @@ void main() {
     await home({'protocol': 1, 'outdated': true}, setup: true);
     expect(find.text('older than 0.12'), findsOneWidget);
     expect(find.widgetWithText(TextButton, 'Update'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 30));
+  });
+
+  testWidgets('the owner updates and restarts the server through the tunnel', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Map<String, dynamic> withJob(Map<String, dynamic> job) => status('connected')
+      ..remove('speed')
+      ..['servers'] = [
+        {'id': 'a', 'name': 'A', 'address': '198.51.100.4'},
+      ]
+      ..['server_version'] = {'protocol': 3, 'release': '0.13.1', 'latest': '0.14.0', 'outdated': true, 'owner': true}
+      ..['server_job'] = job;
+    for (final restart in [false, true]) {
+      final action = restart ? 'restart' : 'update';
+      final link = FakeLink({
+        'server-tunnel': [
+          {
+            'ok': true,
+            'status': withJob({'id': 'a', 'action': action, 'step': 'connect'}),
+          },
+        ],
+      });
+      final start = withJob({})..remove('server_job');
+      if (restart) start['server_version'] = {'protocol': 3, 'release': '0.14.0', 'latest': '0.14.0', 'owner': true};
+      final m = Model(link: link, status: Status(start), language: 'en');
+      await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: HomePage(m)));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(TextButton, restart ? 'Restart' : 'Update'));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      // No login is asked for: the service does it with the server's own key.
+      expect(link.asked.last, {'cmd': 'server-tunnel', 'id': 'a', 'action': action});
+      expect(find.widgetWithText(TextField, 'Password'), findsNothing);
+      expect(find.text('Step 1 of 3'), findsOneWidget);
+      m.status = Status(withJob({'id': 'a', 'action': action, 'step': restart ? 'restart' : 'download'}));
+      m.notifyListeners();
+      await tester.pump();
+      expect(find.text('Step 2 of 3'), findsOneWidget);
+      m.status = Status(withJob({'id': 'a', 'action': action, 'step': 'verify', 'done': true, 'installed': '0.14.0'}));
+      m.notifyListeners();
+      await tester.pump();
+      expect(find.text(restart ? 'Your server restarted' : 'Your server is up to date'), findsOneWidget);
+    }
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 30));
   });

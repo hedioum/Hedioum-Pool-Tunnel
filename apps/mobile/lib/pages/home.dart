@@ -359,7 +359,7 @@ class _ConnectionState extends State<_Connection> {
               : null,
           onAction: ver.compat == 'update_app'
               ? model.checkUpdate
-              : () => goTo(context, ServerPage(model, update: s.active?.address)),
+              : () => goTo(context, ServerPage(model, update: s.active?.address, tunnel: ver.owner ? s.active?.id : null)),
         ),
       if (compat != null && ver!.compat == 'update_server' && s.active?.setup != true)
         Note(t('Ask the server owner to update it.', 'از صاحب سرور بخواهید آن را به‌روز کند.')),
@@ -714,7 +714,8 @@ class _ConnectionState extends State<_Connection> {
   );
 
   /// The server's version, with what this device may do about it: update an older one,
-  /// or restart it. Both ask for the server's SSH login.
+  /// or restart it. With the server's own key that goes through the tunnel; otherwise, or
+  /// when the server cannot, it asks for the server's SSH login.
   Widget _version(BuildContext context, ServerVer ver) {
     final address = s.active?.address ?? '';
     final value = ver.release.isNotEmpty ? ver.release : t('older than 0.12', 'قدیمی‌تر از ۰.۱۲');
@@ -725,7 +726,7 @@ class _ConnectionState extends State<_Connection> {
       action = TextButton(
         onPressed: model.busy
             ? null
-            : () => goTo(context, ServerPage(model, update: address, restart: !ver.outdated)),
+            : () => goTo(context, ServerPage(model, update: address, restart: !ver.outdated, tunnel: ver.owner ? s.active?.id : null)),
         child: Text(ver.outdated ? t('Update', 'به‌روزرسانی') : t('Restart', 'ری‌استارت')),
       );
     }
