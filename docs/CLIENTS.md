@@ -65,7 +65,12 @@ itself, never through a relay. With the server's own token, the app first makes 
 its own for the relays (named `owner-…`, shown in Users as "this owner's device"); the
 relays are offered from the connection after that. The app learns new relays only from
 the server's own answer over the direct route; a token that names relays only keeps its
-relays (ask the owner for a new token when they change).
+relays (ask the owner for a new token when they change). A relay cannot read what it
+carries: each stream is sealed between the app and the server with your own key, and the
+relay sees only sealed bytes, their sizes and timing. With no other route to move to (a
+token with relays only, or a relay chosen by hand), the app says "the relay answers, but
+the server does not answer through it" instead of showing connected, and keeps trying.
+The owner chooses which relays each user may use.
 
 <a id="install"></a>
 

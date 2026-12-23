@@ -80,6 +80,16 @@
   ему не доверяете, смените токен (`edit-foreign --rotate-token`): вместе с ним меняется внешний
   вид сервера, а хабам и вашим приложениям нужен новый токен.
 
+<a id="relays"></a>
+
+## 🔁 Relays (v0.14+)
+
+This section is in English for now: see [Relays in SERVER.md](SERVER.md#relays). In short: a
+relay is a box (usually inside Iran) that carries the apps' pipes to the foreign. It is
+blind: every stream through it is sealed between the app and the foreign with the user's
+own key, which the relay never has. The owner chooses which relays each user may use
+(`users set NAME --relays a,b|all|none`).
+
 <a id="dashboard"></a>
 
 ## ⚙️ Панель управления

@@ -100,7 +100,18 @@ users, quotas, end dates, devices, traffic and the exit to the internet are all 
 relay never resolves names and never dials the internet, so a censor's resolver next to it
 neither learns the names nor answers them with a block page.
 
+**The relay is blind.** Every stream through a relay carries an inner layer between the app
+and the foreign: a fresh X25519 key exchange per stream, authenticated with the user's own
+key (which the relay never has), then ChaCha20-Poly1305 records. Where the stream goes, its
+bytes and the app's device id travel inside it; the relay passes sealed bytes on. A key
+derived for the relay cannot open such a stream, a recorded one cannot be played again, and
+each stream's keys are gone when it ends (forward secrecy). The foreign refuses a stream
+from a relay without the inner layer. It costs one round trip when a stream opens and 19
+bytes per record; on one core it seals about 280 MB/s (2.3 Gbit/s). Direct routes are
+unchanged.
+
     app ──(mimic pipes, the user's key derived for the relay)──▶ RELAY ──(its own pool, the relay key)──▶ FOREIGN ──▶ internet
+       └─────────────────────── inner layer (the user's own key): the relay sees sealed bytes ───────────────────────┘
 
 ### 1. On the foreign: register the relay
 
@@ -110,6 +121,7 @@ neither learns the names nor answers them with a block page.
     sudo hedioum-tunnel relays show tehran                       # the relay token again
     sudo hedioum-tunnel relays remove tehran                     # the relay's pipes close at once
     sudo hedioum-tunnel users set ali --routes relay             # ali only through relays (all | relay | direct)
+    sudo hedioum-tunnel users set ali --relays tehran,tabriz     # which relays ali may come through (all | none | names)
 
 - **Relay token:** `relays add` prints a token with the foreign's address and ports, the
   relay's name and a key of the relay's own (never yours or a user's). It also gives the
@@ -136,6 +148,14 @@ neither learns the names nor answers them with a block page.
 - **Routes per user:** `all` (default: the foreign first, then every relay), `relay` (only
   relays: the token never names the foreign, and the user's key does not open it directly:
   such a connection meets the decoy) or `direct` (never through a relay).
+- **Relays per user:** `users add|set NAME --relays a,b` gives a user some relays only;
+  `all` (the default for every user, relays added later included) or `none`. Only the
+  user's relays get the user's derived key, carry the user and appear in the user's token
+  and account answer; another relay refuses the user like a stranger. `users` and
+  `users show` list them, and the apps' Users page picks them. Taking a relay from a user
+  ends the user's streams through it; `relays remove` takes the relay out of every user's
+  list (a user left with none keeps none). A relay-only user's token needs renewing after
+  a change. The owner's own device users (`owner-…`) are on every relay.
 - **Your own token and the relays:** the relay never receives the owner's key. An app
   connected with your own token learns the relays and makes a user of its own for them,
   over the direct route: `owner-` and 4 hex letters of the device (one per device, no
@@ -147,7 +167,8 @@ neither learns the names nor answers them with a block page.
   They are never shared (Share and Show token refuse them). Until it has one (offline, a
   server older than v0.14), the app does not use the relays.
 - **Devices and limits** work through a relay exactly as on a direct connection: the app's
-  device id travels with each stream, so one phone is one device on either route. A relay
+  device id travels inside each stream's inner layer, so one phone is one device on either
+  route. A relay
   cannot make up devices without end: the foreign keeps at most twice a user's device
   limit (at least 16) of a user's devices behind relays, and 4096 per relay.
 - The relay's own connections count as trusted once they log in, like a hub's, so one relay
@@ -177,10 +198,13 @@ neither learns the names nor answers them with a block page.
 - **Adding a relay again** under the same name (`relays remove`, then `relays add`) is
   safe: it gets a new id, so none of the old box's keys work on it. Relay-only users need a
   new token for it (their token names the old id).
-- **What it could see:** a relay ends the mimic layer, so the traffic it carried was
-  visible to it (where each stream went, and the bytes of anything not encrypted end to
-  end, such as plain HTTP). It never had the users' keys, so it saw nothing of their
-  direct routes.
+- **What it could see:** for each stream, one clear byte (whether it is TCP, UDP, a speed
+  test, the account question...), the user's name, the sizes and timing of the sealed
+  records, and the app's address. Not where the stream went, not its bytes (plain HTTP
+  included), not the device id: those are inside the inner layer, under the user's own key,
+  which the relay never had. A recording of that traffic stays sealed later too: each
+  stream's keys came from a key exchange and are gone. It never had the users' keys, so it
+  saw nothing of their direct routes either.
 
 ### 2. On the relay box: set it up
 
@@ -209,7 +233,16 @@ neither learns the names nor answers them with a block page.
 - `hedioum-tunnel status` shows each upstream (pipes, traffic, last key sync) and the users
   online. The relay fetches the keys at start and keeps a request open on the foreign,
   which answers it when the users change: a user added on the foreign is known on the
-  relay within a moment. Nothing an app or a prober does on the relay's ports makes it
+  relay within a second, and the app can connect through it at once. The relay pings its
+  pipes to the foreign every 10-15 s: when the foreign goes away, `status` shows the
+  upstream down within about 45 s and the apps are told at once that the server does not
+  answer through the relay. After an outage the pipes come back spread over the foreign's
+  mimics.
+- **Speed and pipe health:** a pipe whose cap climbed stays warm (one step down per 90 s
+  idle), and new streams go where the cap has the most room, so a new download gets full
+  speed at once. A pipe whose path goes bad (many segments sent again, or a round trip
+  far above the others', read from the kernel on Linux) takes no new streams and is
+  replaced on another mimic; the same holds for the apps' pipes. Nothing an app or a prober does on the relay's ports makes it
   talk to the foreign: a key it does not know meets the decoy at once. It keeps the last
   list on disk (`0600`), so it can restart while the foreign is down.
 - The relay runs the foreign's sandboxed unit, with no egress rules: it never reaches the

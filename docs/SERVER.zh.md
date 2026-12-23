@@ -74,6 +74,16 @@
   连接，也能管理用户。如果不信任对方，请更换令牌（`edit-foreign --rotate-token`）：服务器的外观会
   随之改变，hub 和你自己的应用都需要新令牌。
 
+<a id="relays"></a>
+
+## 🔁 Relays (v0.14+)
+
+This section is in English for now: see [Relays in SERVER.md](SERVER.md#relays). In short: a
+relay is a box (usually inside Iran) that carries the apps' pipes to the foreign. It is
+blind: every stream through it is sealed between the app and the foreign with the user's
+own key, which the relay never has. The owner chooses which relays each user may use
+(`users set NAME --relays a,b|all|none`).
+
 <a id="dashboard"></a>
 
 ## ⚙️ 管理面板
