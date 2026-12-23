@@ -57,3 +57,27 @@ jobs:
 
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # The splice relay (v0.14) in containers: foreign + relay + client. The script skips
+  # itself, with a notice, while the build's foreign has no relay support (part A).
+  relay-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go (version from go.mod)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o /tmp/hedioum-tunnel ./cmd/hedioum
+          CGO_ENABLED=0 go build -trimpath -o /tmp/hedioum-client ./cmd/hedioum-client
+
+      - name: Relay end to end
+        run: ./scripts/relay-e2e.sh /tmp/hedioum-tunnel /tmp/hedioum-client

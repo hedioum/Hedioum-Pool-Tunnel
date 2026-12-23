@@ -16,6 +16,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/firewall"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/logging"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/relay"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 	"golang.org/x/term"
 )
@@ -137,6 +138,11 @@ func runDaemon(cfg *config.AppConfig) {
 			slog.Error("egress failed to start", "err", err)
 			os.Exit(1)
 		}
+	case "relay":
+		if err := relay.Start(cfg, Version); err != nil {
+			slog.Error("relay failed to start", "err", err)
+			os.Exit(1)
+		}
 	case "iran":
 		if err := ingress.StartIranHub(cfg); err != nil {
 			slog.Error("hub failed to start", "err", err)
@@ -166,7 +172,7 @@ func handleOpenFirewall() {
 		prepareGatewayForwarding(cfg)
 		return
 	}
-	if cfg.Role != "foreign" {
+	if cfg.Role != "foreign" && cfg.Role != "relay" {
 		return
 	}
 	// The sandboxed daemon can write only /etc/hedioum/tls (its certificate
@@ -175,9 +181,16 @@ func handleOpenFirewall() {
 	if err := os.MkdirAll(tlsCacheDir, 0700); err != nil {
 		color.Yellow("[-] Could not create %s: %v", tlsCacheDir, err)
 	}
-	// ... and the users directory (the users file and their usage), which the
-	// daemon writes when the owner's app manages users through the tunnel.
-	if err := os.MkdirAll(config.UsersDir(), 0700); err != nil {
+	if cfg.Role == "relay" {
+		// A relay keeps its users' keys and its status in its state directory.
+		for _, d := range relayStateDirs() {
+			if err := os.MkdirAll(d, 0700); err != nil {
+				color.Yellow("[-] Could not create %s: %v", d, err)
+			}
+		}
+	} else if err := os.MkdirAll(config.UsersDir(), 0700); err != nil {
+		// ... and the users directory (the users file and their usage), which the
+		// daemon writes when the owner's app manages users through the tunnel.
 		color.Yellow("[-] Could not create %s: %v", config.UsersDir(), err)
 	}
 
@@ -304,6 +317,7 @@ func printSetupHint() {
 	color.HiWhite("\nConfigure non-interactively, then start the service:")
 	color.HiWhite("  Foreign: hedioum-tunnel setup-foreign            (auto-picks a persona; prints a pairing token)")
 	color.HiWhite("  Iran:    hedioum-tunnel setup-iran --alias NAME --token <PAIRING_TOKEN> --socks-port N")
+	color.HiWhite("  Relay:   hedioum-tunnel setup-relay --token <RELAY_TOKEN>   (from 'relays add' on the foreign)")
 	color.HiWhite("  Then:    systemctl start hedioum.service")
 	color.HiBlack("  (The pairing token carries the IP, ports and persona — no --target-ip/--mimics needed.)")
 	color.HiBlack("  (Or run 'hedioum-tunnel' on an interactive terminal for the guided wizard.)")

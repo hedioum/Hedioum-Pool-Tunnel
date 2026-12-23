@@ -62,6 +62,14 @@ type YamuxSession struct {
 	id      uint32
 	watched *stallLog
 	wire    *WireConn // the connection below, when its dialer tracks it (wire.go)
+
+	// Adaptive per-pipe cap (capstep.go); only the pool's watchCaps touches these.
+	capSeen  uint64
+	capState CapState
+
+	// Open streams per tag (a relay's user, see pickFor).
+	tagMu sync.Mutex
+	tags  map[string]int
 }
 
 // NewYamuxSession initializes a monitored physical connection with a randomized
@@ -111,13 +119,40 @@ type monitoredStream struct {
 	cancel context.CancelFunc // releases any in-flight rate-limit Wait
 
 	stallState // only used when the pool watches its streams (see stall.go)
+
+	tag   string // the tag the stream counts under on its pipe ("" = none)
+	untag sync.Once
 }
 
 // Close cancels the stream context so a goroutine blocked in the rate limiter's
 // WaitN returns promptly instead of waiting out the full token delay.
 func (m *monitoredStream) Close() error {
 	m.cancel()
+	if m.tag != "" {
+		m.untag.Do(func() { m.parent.addTag(m.tag, -1) })
+	}
 	return m.Conn.Close()
+}
+
+// addTag counts one more (d=1) or one fewer (d=-1) open stream of tag on the pipe.
+func (ys *YamuxSession) addTag(tag string, d int) {
+	ys.tagMu.Lock()
+	defer ys.tagMu.Unlock()
+	if ys.tags == nil {
+		ys.tags = map[string]int{}
+	}
+	if n := ys.tags[tag] + d; n > 0 {
+		ys.tags[tag] = n
+	} else {
+		delete(ys.tags, tag)
+	}
+}
+
+// tagged is how many open streams of tag the pipe carries.
+func (ys *YamuxSession) tagged(tag string) int {
+	ys.tagMu.Lock()
+	defer ys.tagMu.Unlock()
+	return ys.tags[tag]
 }
 
 func (m *monitoredStream) Read(b []byte) (int, error) {
@@ -175,15 +210,21 @@ func (m *monitoredStream) Write(b []byte) (int, error) {
 }
 
 // OpenStream opens a new logical stream, wrapping it in our bandwidth monitor & shaper.
-func (ys *YamuxSession) OpenStream() (net.Conn, error) {
+func (ys *YamuxSession) OpenStream() (net.Conn, error) { return ys.openStreamTagged("") }
+
+// openStreamTagged is OpenStream for a stream that counts under tag while it is open.
+func (ys *YamuxSession) openStreamTagged(tag string) (net.Conn, error) {
 	stream, err := ys.session.OpenStream()
 	if err == nil {
 		ys.mu.Lock()
 		ys.lastActivity = time.Now()
 		ys.mu.Unlock()
+		if tag != "" {
+			ys.addTag(tag, 1)
+		}
 		// Wrap the native stream to intercept, count, and throttle traffic
 		ctx, cancel := context.WithCancel(context.Background())
-		return &monitoredStream{Conn: stream, parent: ys, ctx: ctx, cancel: cancel}, nil
+		return &monitoredStream{Conn: stream, parent: ys, ctx: ctx, cancel: cancel, tag: tag}, nil
 	}
 	return nil, err
 }

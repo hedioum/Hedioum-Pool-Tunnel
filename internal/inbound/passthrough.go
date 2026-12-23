@@ -1,4 +1,4 @@
-package egress
+package inbound
 
 import (
 	"bytes"
@@ -75,7 +75,7 @@ func (r *sniRouter) backendFor(sni string) string {
 }
 
 // handle routes one accepted connection. release frees the pre-auth slot.
-func (r *sniRouter) handle(conn net.Conn, m mimic.ServerMimic, label string, release func()) {
+func (r *sniRouter) handle(s *Server, conn net.Conn, m mimic.ServerMimic, label string, release func()) {
 	sni, ok, prefix, err := peekClientHello(conn, helloPeekTimeout)
 	var ne net.Error
 	if !ok && errors.As(err, &ne) && ne.Timeout() {
@@ -97,7 +97,7 @@ func (r *sniRouter) handle(conn net.Conn, m mimic.ServerMimic, label string, rel
 			}
 		}
 	}
-	handleIncomingConnection(&prefixConn{Conn: conn, r: io.MultiReader(bytes.NewReader(prefix), conn)}, conn, m, label, release)
+	s.HandleConn(&prefixConn{Conn: conn, r: io.MultiReader(bytes.NewReader(prefix), conn)}, conn, m, label, release)
 }
 
 // peekClientHello reads the ClientHello with the standard library's own parser and

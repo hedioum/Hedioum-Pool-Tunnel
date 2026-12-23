@@ -29,7 +29,8 @@ type pipeLoad struct {
 }
 
 func (np *NodePool) watchAdaptive() {
-	for range np.minConnections {
+	minConns, _ := np.sizes()
+	for range minConns {
 		go np.addPipe()
 		time.Sleep(warmupStagger/2 + time.Duration(rand.Int63n(int64(warmupStagger))))
 	}
@@ -83,15 +84,16 @@ func (np *NodePool) watchAdaptive() {
 		loads, last = next, now
 
 		dialing := int(np.dialing.Load())
+		minConns, maxConns := np.sizes()
 		switch {
-		case active+dialing < np.minConnections:
-			for range np.minConnections - active - dialing {
+		case active+dialing < minConns:
+			for range minConns - active - dialing {
 				go np.addPipe()
 			}
-		case quiet < spare && quiet < active && dialing == 0 && active < np.maxConnections && now.Sub(grown) > growPause:
+		case quiet < spare && quiet < active && dialing == 0 && active < maxConns && now.Sub(grown) > growPause:
 			grown = now
 			go np.addPipe()
-			if active+1 < np.maxConnections && quiet == 0 {
+			if active+1 < maxConns && quiet == 0 {
 				go np.addPipe()
 			}
 		}
@@ -146,7 +148,17 @@ func (np *NodePool) probePipe(s *YamuxSession) {
 // carrying the least now, avoiding any that has gone silent. Hub and adaptive pools
 // alike; the hub measures the load every health check, an adaptive pool every second.
 // Caller holds np.mu.
-func (np *NodePool) pick(skip []*YamuxSession) *YamuxSession {
+func (np *NodePool) pick(skip []*YamuxSession) *YamuxSession { return np.pickFor(skip, "") }
+
+// tagWeight is what one open stream of the same tag adds to a pipe's score: a
+// relay's user is spread over the pipes before the load decides, so one user's
+// many streams do not pile onto the pipes everyone else also uses. It is the
+// simple reading of "a user's least-loaded pipes": fewest streams of that user
+// first, then the least traffic.
+const tagWeight = 1.0
+
+// pickFor is pick for a stream of tag ("" = none). Caller holds np.mu.
+func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 	var best *YamuxSession
 	var bestScore float64
 	now := time.Now()
@@ -157,6 +169,9 @@ func (np *NodePool) pick(skip []*YamuxSession) *YamuxSession {
 		// An open stream may be an idle one of a browser, so traffic weighs more; the
 		// count still spreads a burst of new streams.
 		score := s.getLoad() + 0.2*float64(s.ActiveStreams())
+		if tag != "" {
+			score += tagWeight * float64(s.tagged(tag))
+		}
 		if s.silentFor(now) > stallSuspect {
 			score += 1e6
 		}
