@@ -27,6 +27,9 @@ type fakeServer struct {
 	down    int  // questions that fail while it restarts
 	healthy bool // the new program serves
 	noHelp  bool // a server without the helper (or older): unsupported
+	// fetchErr: the release the helper downloads does not check out (its manifest
+	// unsigned, or signed for another version).
+	fetchErr error
 	pending []func()
 }
 
@@ -70,6 +73,9 @@ func (f *fakeServer) helper() *serveradmin.Helper {
 		Listening: func() []string { return nil },
 		Healthy:   func([]string) bool { return f.healthy },
 		Fetch: func(_ context.Context, v, dir string) (string, error) {
+			if f.fetchErr != nil {
+				return "", f.fetchErr
+			}
 			p := filepath.Join(dir, "hedioum-tunnel")
 			return p, os.WriteFile(p, []byte(v), 0o600)
 		},
@@ -154,6 +160,36 @@ func TestTunnelUpdateThatFailsIsReverted(t *testing.T) {
 	ev := TunnelServer(context.Background(), "token", TunnelUpdate, func(SetupEvent) {})
 	if ev.Code != CodeReverted || f.d.Version != "0.0.1" {
 		t.Fatalf("%+v runs %s", ev, f.d.Version)
+	}
+}
+
+// An update whose release does not check out on the server (its manifest unsigned, or
+// signed for an older version than the one asked for) is refused there: the app says
+// why, the server keeps its program, nothing restarts and no undo is armed.
+func TestTunnelUpdateRefusedManifest(t *testing.T) {
+	for name, err := range map[string]error{
+		"unsigned": &update.Error{Code: update.CodeBadSignature, Err: errors.New("the manifest has no signature")},
+		"older":    &update.Error{Code: update.CodeBadSignature, Err: errors.New(`the signature is for "0.0.1", the manifest for 0.0.2`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeServer(t, "0.0.1")
+			f.fetchErr = err
+			useFakeServer(t, f)
+			var st []string
+			ev := TunnelServer(context.Background(), "token", TunnelUpdate, steps(&st))
+			if !ev.Done || ev.Installed != "" || !strings.Contains(ev.Error, "did not do it") || !strings.Contains(ev.Error, err.Error()) {
+				t.Fatalf("%+v", ev)
+			}
+			if b, _ := os.ReadFile(f.l.Bin); string(b) != "0.0.1" || f.d.Version != "0.0.1" || f.boots != 1 {
+				t.Fatalf("program %q, runs %s, boots %d", b, f.d.Version, f.boots)
+			}
+			if _, err := os.Stat(f.l.Undo); err == nil {
+				t.Fatal("an undo was armed for a refused release")
+			}
+			if strings.Join(st, ",") != "connect,download" {
+				t.Fatalf("steps %q", st)
+			}
+		})
 	}
 }
 
