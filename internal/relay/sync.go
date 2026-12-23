@@ -133,7 +133,8 @@ func (u *Upstream) fetch() (tunproto.SyncReply, error) {
 	if err := tunproto.WriteSyncRequest(st, tunproto.SyncRequest{}); err != nil {
 		return rep, err
 	}
-	if err := tunproto.ReadJSON(st, &rep); err != nil {
+	// The answer comes in frames of a few hundred users: ReadSyncReply joins them.
+	if rep, err = tunproto.ReadSyncReply(st); err != nil {
 		return rep, err
 	}
 	if !rep.Full && len(rep.Users) == 0 && rep.Gen == 0 {

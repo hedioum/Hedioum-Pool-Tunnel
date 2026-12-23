@@ -346,7 +346,7 @@ func (r *Relay) serveStream(ap *appPipe, st net.Conn, t byte) {
 	defer out.Close()
 	// The header and the app's type byte in one write: one record, not three.
 	var hdr bytes.Buffer
-	if err := tunproto.WriteAsHeader(&hdr, tunproto.AsHeader{User: user, Device: ap.deviceHex(), Src: ap.src}); err != nil {
+	if err := tunproto.WriteAsHeader(&hdr, tunproto.AsHeader{User: user, Device: ap.deviceHex(), Src: ap.src, KeyID: tunproto.KeyID(ap.key)}); err != nil {
 		return
 	}
 	hdr.WriteByte(t)

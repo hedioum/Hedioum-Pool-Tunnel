@@ -61,14 +61,13 @@ token_line() { grep -oE '[A-Za-z0-9_-]{60,}' | grep '^eyJ' | tail -1; }
 echo "== the foreign, a user and the relay's key =="
 on foreign "/root/hedioum-tunnel install >/dev/null && hedioum-tunnel setup-foreign --move-ssh --http-decoy-port 0 --public-ip $FIP" >"$W/f.log" 2>&1
 check "the foreign runs" eventually 20 on foreign 'systemctl is-active -q hedioum'
+# The relay's ports are fixed here (--mimics below), so the foreign learns them first.
+RELAY_MIMICS=ssh,tls,postgres RELAY_PORTS=ssh=22,tls=443,postgres=5432
 if full; then
-	on foreign "hedioum-tunnel users add alice --public-ip $FIP --no-qr" >"$W/u.log" 2>&1
-	UTOKEN=$(token_line <"$W/u.log")
-	check "a user token" [ -n "$UTOKEN" ]
-	on foreign "hedioum-tunnel relays add r1 --ip $RIP" >"$W/r.log" 2>&1 || on foreign "hedioum-tunnel relays add r1 --ip $RIP --ports ssh=22" >"$W/r.log" 2>&1
+	on foreign "hedioum-tunnel relays add r1 --host $RIP --ports $RELAY_PORTS --public-ip $FIP --no-qr" >"$W/r.log" 2>&1
 	RTOKEN=$(token_line <"$W/r.log")
 	check "a relay token" [ -n "$RTOKEN" ]
-	[ -n "$UTOKEN" ] && [ -n "$RTOKEN" ] || { cat "$W/f.log" "$W/u.log" "$W/r.log"; logs; exit 1; }
+	[ -n "$RTOKEN" ] || { cat "$W/f.log" "$W/r.log"; logs; exit 1; }
 else
 	# A relay token as part A will print it: the foreign's ports, a key of the relay's own.
 	FTOKEN=$(token_line <"$W/f.log")
@@ -83,13 +82,12 @@ P
 fi
 
 echo "== the relay =="
-on relay "/root/hedioum-tunnel install >/dev/null && hedioum-tunnel setup-relay --token $RTOKEN --name nl --move-ssh --http-decoy-port 0 --public-ip $RIP" >"$W/s.log" 2>&1
+on relay "/root/hedioum-tunnel install >/dev/null && hedioum-tunnel setup-relay --token $RTOKEN --name nl --mimics $RELAY_MIMICS --move-ssh --http-decoy-port 0 --public-ip $RIP" >"$W/s.log" 2>&1
 sed 's/^/      /' "$W/s.log" | grep -v eyJ | tail -8
 check "the relay runs under its sandboxed unit" eventually 20 on relay 'systemctl is-active -q hedioum && grep -q ProtectSystem=strict /etc/systemd/system/hedioum.service && ! grep -q "^CapabilityBoundingSet=.*CAP_NET_ADMIN" /etc/systemd/system/hedioum.service'
 # A censor's resolver: blocked names point to its block page. The relay must never ask.
 on relay 'printf "10.10.34.36 www.example.com example.com api.ipify.org\n" >>/etc/hosts; printf "nameserver 10.10.34.36\n" >/etc/resolv.conf'
 check "the relay cannot reach the internet itself" on relay '! curl -m 5 -fsS -o /dev/null https://1.1.1.1/'
-full && check "the relay keeps its users across restarts" eventually 30 on relay 'ls /var/lib/hedioum/relay-users-nl.json && [ $(stat -c %a /var/lib/hedioum/relay-users-nl.json) = 600 ]'
 
 # The SSH host key a client sees on HOST:PORT (a few tries: keyscan gives up fast).
 fp() { local f; for _ in 1 2 3 4 5; do
@@ -111,17 +109,12 @@ if ! full; then
 	exit $FAILED
 fi
 
-# The app's token: the user's own key, pointed at the relay's ports.
-EPS=$(on relay "python3 -c \"import json; c=json.load(open('/etc/hedioum/hedioum.json')); print(json.dumps({m['type']:m['port'] for m in c['mimics']}))\"")
-CTOKEN=$(python3 - "$UTOKEN" "$RIP" "$EPS" <<'P'
-import base64, json, sys
-t = json.loads(base64.urlsafe_b64decode(sys.argv[1] + "=" * (-len(sys.argv[1]) % 4)))
-t.update(ip=sys.argv[2], eps=json.loads(sys.argv[3]))
-for k in ("sni", "persona", "routes"):
-    t.pop(k, None)
-print(base64.urlsafe_b64encode(json.dumps(t).encode()).decode().rstrip("="))
-P
-)
+# The app's token, as the foreign gives it to a relay-only user: the relay first.
+on foreign "hedioum-tunnel users add alice --routes relay --public-ip $FIP --no-qr" >"$W/u.log" 2>&1
+CTOKEN=$(token_line <"$W/u.log")
+TOKIP=$(python3 -c 'import base64,json,sys; t=sys.argv[1]; print(json.loads(base64.urlsafe_b64decode(t+"="*(-len(t)%4)))["ip"])' "$CTOKEN" 2>/dev/null)
+check "a relay-only user's token names the relay ($TOKIP)" same "$TOKIP" "$RIP"
+[ -n "$CTOKEN" ] || { cat "$W/u.log"; logs; exit 1; }
 start_client() {
 	on client "pkill -f 'hedioum-client run'; sleep 1" || true
 	docker exec -d client sh -c "echo '$CTOKEN' | hedioum-client run --mode proxy >>/tmp/client.log 2>&1"
@@ -131,6 +124,8 @@ web() { on client 'curl -fsS -m 15 -o /dev/null --socks5-hostname 127.0.0.1:1080
 
 echo "== through the relay =="
 check "a blocked name works through the relay" eventually 60 web
+# The app's unknown key made the relay sync at once (not in 2 minutes).
+check "the relay keeps its user list, private" on relay 'grep -q alice /var/lib/hedioum/relay-users-nl.json && [ $(stat -c %a /var/lib/hedioum/relay-users-nl.json) = 600 ]'
 FEXIT=$(on foreign 'curl -fsS -m 10 https://api.ipify.org')
 CEXIT=$(on client 'curl -fsS -m 15 --socks5-hostname 127.0.0.1:10808 https://api.ipify.org')
 check "the exit is the foreign ($FEXIT)" same "$FEXIT" "$CEXIT"

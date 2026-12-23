@@ -84,7 +84,7 @@ func (f *fakeForeign) stream(st net.Conn) {
 		down := f.down
 		f.mu.Unlock()
 		if !down {
-			_ = tunproto.WriteJSON(st, rep)
+			_ = tunproto.WriteSyncReply(st, rep)
 		}
 	case tunproto.StreamAs:
 		h, err := tunproto.ReadAsHeader(st)
@@ -247,7 +247,7 @@ func TestRelayCarriesNamesUnresolved(t *testing.T) {
 	if s.inner != tunproto.StreamTCP || s.target != "blocked.example.test:443" {
 		t.Fatalf("the foreign got type %#x target %q, want the name untouched", s.inner, s.target)
 	}
-	if s.hdr.User != "alice" || s.hdr.Src != "198.51.100.7" {
+	if s.hdr.User != "alice" || s.hdr.Src != "198.51.100.7" || s.hdr.KeyID != tunproto.KeyID(aliceKey) {
 		t.Fatalf("header %+v", s.hdr)
 	}
 	// The payload goes through byte for byte, both ways.
@@ -499,8 +499,8 @@ func TestSyncRemovalClosesPipesAndCacheSurvives(t *testing.T) {
 func TestApplySync(t *testing.T) {
 	cur := userList{aliceKey: "alice", bobKey: "bob"}
 	full := applySync(cur, tunproto.SyncReply{Full: true, Users: []tunproto.RelayUser{
-		{Name: "bob", Key: strings.ToUpper(bobKey), Off: true}, // disabled: still let in, the foreign says why
-		{Name: "", Key: aliceKey}, {Name: "x", Key: "nothex"},
+		{Name: "bob", Key: strings.ToUpper(bobKey)},
+		{Name: "", Key: aliceKey}, {Name: "x", Key: "nothex"}, {Name: "gone", Key: seedKey, Off: true},
 	}})
 	if len(full) != 1 || full[bobKey] != "bob" {
 		t.Fatalf("full list: %v", full)

@@ -23,11 +23,9 @@ type userList map[string]string
 // a change list adds or renames the users it names and drops those marked Off.
 // Entries without a usable key or name are skipped.
 //
-// RelayUser.Off is read two ways in the v0.14 notes: "removed, drop the key" (the
-// tunproto comment) and "disabled, the foreign refuses with the reason" (the spec).
-// Both hold here: in a full list every listed user still authenticates, Off or not,
-// so the app reaches the foreign and learns why it is refused; in a change list Off
-// removes the key.
+// RelayUser.Off marks a user removed (in a change list). Disabled or limited users
+// are listed normally: they still get in, and the foreign refuses their streams
+// with the reason.
 func applySync(cur userList, rep tunproto.SyncReply) userList {
 	next := userList{}
 	if !rep.Full {
@@ -40,7 +38,7 @@ func applySync(cur userList, rep tunproto.SyncReply) userList {
 			continue
 		}
 		k := strings.ToLower(u.Key)
-		if u.Off && !rep.Full {
+		if u.Off {
 			delete(next, k)
 			continue
 		}
