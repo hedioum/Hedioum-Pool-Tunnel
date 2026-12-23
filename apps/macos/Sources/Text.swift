@@ -22,6 +22,13 @@ struct T {
 
     /// A count inside a sentence: Persian digits in Persian prose. Addresses, ports and
     /// measurements keep Latin digits everywhere.
+    /// When the next speed test may start: "You can test again in 2:31."
+    func speedAgain(_ s: Int) -> String {
+        let m = String(format: "%d:%02d", s / 60, s % 60)
+        let local = lang == .fa ? String(m.map { c in c.wholeNumberValue.map { Array("۰۱۲۳۴۵۶۷۸۹")[$0] } ?? c }) : m
+        return self("You can test again in \(m).", "\(local) دیگر می‌توانید دوباره تست کنید.")
+    }
+
     func n(_ v: Int) -> String {
         guard lang == .fa else { return String(v) }
         let fa = Array("۰۱۲۳۴۵۶۷۸۹")
