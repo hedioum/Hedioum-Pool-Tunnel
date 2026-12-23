@@ -39,6 +39,24 @@ class ServerVer {
   final bool owner; // the key in use is the server's own
 }
 
+/// An update or restart of a server through the tunnel, as the service runs it; see
+/// internal/client/server_tunnel.go.
+class ServerJob {
+  ServerJob(Map<String, dynamic> j)
+    : id = j['id'] ?? '',
+      action = j['action'] ?? '',
+      seq = j['seq'] ?? 0,
+      step = j['step'] ?? 'connect',
+      done = j['done'] ?? false,
+      installed = j['installed'],
+      code = j['code'],
+      error = j['error'];
+  final String id, action, step;
+  final int seq; // which change: the "server-tunnel" answer names it
+  final bool done;
+  final String? installed, code, error;
+}
+
 /// The updater's state; see the service's "update" status.
 class UpdateInfo {
   UpdateInfo(Map<String, dynamic> j)
@@ -113,6 +131,7 @@ class Status {
       place = json['place'] == null ? null : Place(json['place']),
       speed = json['speed'] == null ? null : SpeedTest(json['speed']),
       update = json['update'] == null ? null : UpdateInfo(json['update']),
+      serverJob = json['server_job'] == null ? null : ServerJob(json['server_job']),
       serverVer = json['server_version'] == null ? null : ServerVer(json['server_version']);
   final Map<String, dynamic> json;
   final List<Server> servers;
@@ -120,6 +139,7 @@ class Status {
   final Place? place;
   final SpeedTest? speed;
   final UpdateInfo? update;
+  final ServerJob? serverJob; // the last update or restart of a server through the tunnel
   final ServerVer? serverVer; // of the connected server
 
   String get state => json['state'] ?? 'disconnected';
@@ -159,7 +179,8 @@ class Status {
   ServerVer? get activeVer => serverVer ?? active?.seen;
 
   /// Whether this device may update or restart the active server: this app installed
-  /// it, or the key in use is the server's own. Either way it takes an SSH login.
+  /// it, or the key in use is the server's own. The server's own key does it through the
+  /// tunnel when the server can; otherwise it takes an SSH login.
   bool get manages => active?.setup == true || activeVer?.owner == true;
   List<String> get direct => [...?settings['direct']];
   List<String> get apps => [...?settings['apps']];

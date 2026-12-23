@@ -45,6 +45,19 @@ struct ServerVer: Codable, Equatable {
     enum CodingKeys: String, CodingKey { case proto = "protocol", release, compat, latest, outdated, owner }
 }
 
+/// An update or restart of a server through the tunnel, as the service runs it; see
+/// internal/client/server_tunnel.go.
+struct ServerJob: Codable, Equatable {
+    var id: String
+    var action: String
+    var seq: Int?  // which change: the "server-tunnel" answer names it
+    var step: String?
+    var done: Bool?
+    var installed: String?
+    var code: String?
+    var error: String?
+}
+
 /// The updater's state; see the service's "update" status.
 struct UpdateInfo: Codable, Equatable {
     struct Rollback: Codable, Equatable { var from: String; var to: String }
@@ -134,13 +147,15 @@ struct Status: Codable, Equatable {
     var servers: [Server] = []
     var settings = Settings()
     var update: UpdateInfo?
+    var serverJob: ServerJob?  // the last update or restart of a server through the tunnel
     var serverVersion: ServerVer?  // of the connected server
 
     var activeServer: Server? { servers.first { $0.id == active } }
     /// What the active server said about itself, now or last time.
     var activeVer: ServerVer? { serverVersion ?? activeServer?.seen }
     /// Whether this Mac may update or restart the active server: this app installed it,
-    /// or the key in use is the server's own. Either way it takes an SSH login.
+    /// or the key in use is the server's own. The server's own key does it through the
+    /// tunnel when the server can; otherwise it takes an SSH login.
     var manages: Bool { activeServer?.setup == true || activeVer?.owner == true }
 }
 
@@ -337,6 +352,11 @@ final class Model: ObservableObject {
     @Published var setupFailure: SetupEvent?
     @Published var updating = false  // the form updates an existing server
     @Published var restarting = false  // or restarts it, changing nothing
+    @Published private(set) var tunnelID: String?  // the server updated or restarted through the tunnel
+    @Published var viaSsh = false  // the server cannot do it through the tunnel: log in instead
+    @Published var tunnelOffer: Server?  // to change through the tunnel, once the owner says yes
+    private var tunnelMisses = 0  // status updates without the job
+    private var tunnelSeq: Int?  // the change the page follows
     /// The version Hedioum was updated to since it was last seen, until the notice is closed.
     @Published var updatedTo: String?
 
@@ -430,6 +450,7 @@ final class Model: ObservableObject {
         }
         last = (now, s.rx, s.tx)
         if s != status { status = s }
+        followTunnel()
         if demo == nil, service == .ready, !s.version.isEmpty {
             let seen = UserDefaults.standard.string(forKey: "seenVersion") ?? ""
             if seen != s.version {
@@ -474,6 +495,8 @@ final class Model: ObservableObject {
         if leaving {
             updating = false
             restarting = false
+            tunnelOffer = nil
+            viaSsh = false
         }
         stage = .form
         setupFailure = nil
@@ -555,14 +578,78 @@ final class Model: ObservableObject {
     }
 
     /// Opens the login form for a server, to update it (or, with restart, to restart it).
+    /// With the server's own key it goes through the tunnel first, with no login.
     func startUpdate(_ server: Server, restart: Bool = false) {
         guard !settingUp else { return }
         form = ServerForm()
         form.host = server.address
         stage = .form
         setupFailure = nil
+        viaSsh = false
         updating = true
         restarting = restart
+        tunnelOffer = status.activeServer?.id == server.id && status.activeVer?.owner == true ? server : nil
+    }
+
+    /// The owner said yes to the change through the tunnel.
+    func confirmTunnel() {
+        guard let s = tunnelOffer else { return }
+        tunnelOffer = nil
+        viaTunnel(s)
+    }
+
+    /// Updates or restarts the server through the tunnel: the service does it with the
+    /// server's own key, and its status follows. A server that cannot falls back to the
+    /// login form.
+    private func viaTunnel(_ server: Server) {
+        tunnelID = server.id
+        tunnelMisses = 0
+        tunnelSeq = nil
+        stage = .running("connect")
+        Task {
+            let r = await ask(request: ["cmd": "server-tunnel", "id": server.id, "action": restarting ? "restart" : "update"])
+            guard let r, r.ok else {
+                tunnelID = nil
+                return tunnelEnded(SetupEvent(code: r?.code ?? "internal", error: r?.error ?? message))
+            }
+            tunnelSeq = r.status?.serverJob?.seq
+            followTunnel()
+        }
+    }
+
+    private func followTunnel() {
+        guard let id = tunnelID else { return }
+        guard let j = status.serverJob, j.id == id, tunnelSeq == nil || j.seq == tunnelSeq else {
+            // The service restarted and forgot the job: the server's version row tells the rest.
+            tunnelMisses += 1
+            if tunnelMisses > 5 {
+                tunnelID = nil
+                let lang = UserDefaults.standard.string(forKey: "language") ?? (Locale.preferredLanguages.first?.hasPrefix("fa") == true ? "fa" : "en")
+                let t = T(lang: Lang(rawValue: lang) ?? .en)
+                tunnelEnded(SetupEvent(code: "internal", error: t("The app lost track of the change. Check the server's version.",
+                                                                   "برنامه پیگیری تغییر را از دست داد. نسخه‌ی سرور را بررسی کنید.")))
+            }
+            return
+        }
+        tunnelMisses = 0
+        guard j.done == true else {
+            let step = j.step ?? "connect"
+            if stage != .running(step) { stage = .running(step) }
+            return
+        }
+        tunnelID = nil
+        tunnelEnded(SetupEvent(installed: j.installed, code: j.code, error: j.error))
+    }
+
+    private func tunnelEnded(_ ev: SetupEvent) {
+        message = nil
+        if ev.code == "tunnel_unsupported" {
+            viaSsh = true
+            stage = .form
+            return
+        }
+        if ev.code != nil { return fail(ev) }
+        stage = .done(ev)
     }
 
     func toggleIfOff() { if !isOn { toggle() } }

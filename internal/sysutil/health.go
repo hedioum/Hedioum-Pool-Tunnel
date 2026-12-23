@@ -93,3 +93,9 @@ func allListening(addrs []string) bool {
 	}
 	return true
 }
+
+// ListeningNow is listeningNow for the updater the owner starts through the tunnel.
+func ListeningNow() []string { return listeningNow() }
+
+// WaitHealthy is waitHealthy with the updater's usual time limit.
+func WaitHealthy(want []string) bool { return waitHealthy(healthTimeout, want) }

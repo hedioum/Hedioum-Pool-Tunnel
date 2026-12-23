@@ -70,6 +70,10 @@ func handleAdminStream(stream net.Conn) {
 	if err := tunproto.ReadJSON(stream, &req); err != nil {
 		return
 	}
+	if users.IsServerOp(req.Op) {
+		answerServerOp(stream, req)
+		return
+	}
 	reply := adminDo(req)
 	_ = tunproto.WriteJSON(stream, reply)
 }
