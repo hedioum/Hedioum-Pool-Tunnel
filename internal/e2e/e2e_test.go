@@ -325,11 +325,20 @@ func TestHandshakeWithNoReply(t *testing.T) {
 	go func() { _, err := c.Write([]byte{typeTCP}); wrote <- err }()
 	select {
 	case err := <-wrote:
-		if err == nil {
-			t.Fatal("a handshake with no reply succeeded")
+		if !errors.Is(err, ErrNoReply) || errors.Is(err, ErrAuth) {
+			t.Fatalf("a handshake with no reply: %v", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the handshake has no deadline")
+	}
+	c.Close()
+
+	// Closed unanswered (a relay that cannot reach the foreign): no reply, not a bad key.
+	a, b = net.Pipe()
+	go func() { _, _ = io.ReadFull(b, make([]byte, 1+helloLen)); b.Close() }()
+	c = Client(a, userKey, relayID, nil)
+	if _, err := c.Write([]byte{typeTCP}); !errors.Is(err, ErrNoReply) {
+		t.Fatalf("closed unanswered: %v", err)
 	}
 	c.Close()
 }

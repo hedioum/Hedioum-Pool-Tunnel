@@ -23,10 +23,18 @@ func (a *Answers) got() {
 	}
 }
 
-// unanswered notes a stream that closed with nothing back.
-func (a *Answers) unanswered(now time.Time) {
-	if a.silent.Add(1) == 1 {
-		a.silentFrom.CompareAndSwap(0, now.UnixNano())
+// unanswered notes a stream that closed with nothing back; opened is when it was opened.
+// The run begins when its earliest stream was opened, not when the first one gave up: a
+// stream through a relay whose foreign is gone waits out the inner layer's handshake
+// before it closes, and the run would otherwise start that much late.
+func (a *Answers) unanswered(opened time.Time) {
+	a.silent.Add(1)
+	at := opened.UnixNano()
+	for {
+		cur := a.silentFrom.Load()
+		if cur != 0 && cur <= at || a.silentFrom.CompareAndSwap(cur, at) {
+			return
+		}
 	}
 }
 

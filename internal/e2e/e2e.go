@@ -70,6 +70,11 @@ const Overhead = 2 + 1 + overhead
 // is not the app's: the stream is closed as if the user were unknown.
 var ErrAuth = errors.New("e2e: authentication failed")
 
+// ErrNoReply: the hello got no reply (closed or timed out). The foreign refuses a hello
+// by closing, but so does a relay that cannot reach the foreign: this says nothing of
+// the key, so it is not ErrAuth.
+var ErrNoReply = errors.New("e2e: no reply from the server through the relay")
+
 // ErrTruncated is a stream that ended without its end record.
 var ErrTruncated = errors.New("e2e: the stream ended early")
 
@@ -189,8 +194,9 @@ func (c *Conn) handshake(t byte) error {
 	_, err = io.ReadFull(c.raw, reply)
 	_ = c.raw.SetReadDeadline(time.Time{})
 	if err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return ErrAuth // the foreign refused the hello, or the relay cut it
+		var ne net.Error
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &ne) && ne.Timeout() {
+			return fmt.Errorf("%w: %v", ErrNoReply, err) // refused, or the relay cut it
 		}
 		return err
 	}

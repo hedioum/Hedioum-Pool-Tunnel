@@ -26,6 +26,11 @@ func TestAnswers(t *testing.T) {
 	if n, from := a.Silence(); n != 1 || !from.Equal(t0.Add(5*time.Second)) {
 		t.Fatal(n, from)
 	}
+	// A stream opened earlier that gave up later moves the start back to its opening.
+	a.unanswered(t0.Add(2 * time.Second))
+	if n, from := a.Silence(); n != 2 || !from.Equal(t0.Add(2*time.Second)) {
+		t.Fatal(n, from)
+	}
 }
 
 // A stream that closes without a byte back counts as silent, once however often it

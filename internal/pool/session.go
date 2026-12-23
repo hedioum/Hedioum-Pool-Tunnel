@@ -127,6 +127,7 @@ type monitoredStream struct {
 	untag sync.Once
 
 	heardBack atomic.Bool // a byte came back on this stream (see Answers)
+	opened    time.Time   // when it was opened
 	ended     atomic.Bool
 }
 
@@ -135,7 +136,11 @@ type monitoredStream struct {
 func (m *monitoredStream) Close() error {
 	m.cancel()
 	if a := m.parent.answers; a != nil && !m.ended.Swap(true) && !m.heardBack.Load() {
-		a.unanswered(time.Now())
+		at := m.opened
+		if at.IsZero() {
+			at = time.Now()
+		}
+		a.unanswered(at)
 	}
 	if m.tag != "" {
 		m.untag.Do(func() { m.parent.addTag(m.tag, -1) })
@@ -237,7 +242,7 @@ func (ys *YamuxSession) openStreamTagged(tag string) (net.Conn, error) {
 		}
 		// Wrap the native stream to intercept, count, and throttle traffic
 		ctx, cancel := context.WithCancel(context.Background())
-		return &monitoredStream{Conn: stream, parent: ys, ctx: ctx, cancel: cancel, tag: tag}, nil
+		return &monitoredStream{Conn: stream, parent: ys, ctx: ctx, cancel: cancel, tag: tag, opened: time.Now()}, nil
 	}
 	return nil, err
 }
