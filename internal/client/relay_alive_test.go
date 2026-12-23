@@ -3,9 +3,13 @@ package client
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 )
 
@@ -103,5 +107,32 @@ func TestRelayOnlyUserIsToldTheServerIsSilent(t *testing.T) {
 	}
 	if !e.relaySilent() {
 		t.Error("a relay-only user is not told that the server does not answer")
+	}
+}
+
+// A relay that answers no port at all fails the route after one whole dial, and says so.
+func TestUnreachableRelayFailsTheRoute(t *testing.T) {
+	ingress.SetPhysicalDialer(func(string, time.Duration) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	})
+	defer ingress.SetPhysicalDialer(nil)
+	node := config.ForeignNode{Alias: "server", TargetIP: "192.0.2.1", AuthToken: "0123456789abcdef0123456789abcdef", MinConnections: 1, MaxConnections: 1,
+		E2EKey: "k", E2ERelayID: "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+		Endpoints: []config.Endpoint{{Target: "192.0.2.1:443", Mimic: "tls"}, {Target: "192.0.2.1:22", Mimic: "ssh"}}}
+	hub := ingress.StartLocalHub(node, 0, 0, nil)
+	defer hub.Close()
+	r := relayRoute("a", "192.0.2.1")
+	e := &engine{hub: hub, using: &r}
+	for range 300 {
+		if hub.Unreachable() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !hub.Unreachable() || e.failedDials() < routeDialFailures {
+		t.Fatalf("unreachable %v, failed dials %d", hub.Unreachable(), e.failedDials())
+	}
+	if err := e.unansweredError(); err.Error() != "the relay did not answer on any port" {
+		t.Fatal(err)
 	}
 }

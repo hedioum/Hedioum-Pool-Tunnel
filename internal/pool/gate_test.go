@@ -220,3 +220,30 @@ func TestEvictPrefersQuietDrainer(t *testing.T) {
 		t.Fatal("a quiet drainer was kept")
 	}
 }
+
+// A dial that failed with ErrRetrySoon waits 2 s, 4 s, then 6 s at most (±20%), however
+// long the failures before it: a key a relay learns a moment later works within ~10 s.
+func TestGateRetrySoon(t *testing.T) {
+	g := newDialGate(1, userDialMaxWait)
+	for range 6 { // a long run of ordinary failures: up to 10 s ±50 %
+		g.slots <- struct{}{}
+		g.release(false)
+	}
+	for _, want := range []time.Duration{6, 6} {
+		g.slots <- struct{}{}
+		g.retrySoon()
+		g.release(false)
+		if w := time.Until(g.until); w > want*time.Second*6/5 || w < want*time.Second*4/5-time.Millisecond {
+			t.Fatalf("waits %v, want about %v s", w, want)
+		}
+	}
+	g = newDialGate(1, userDialMaxWait)
+	for _, want := range []time.Duration{2, 4, 6, 6} {
+		g.slots <- struct{}{}
+		g.retrySoon()
+		g.release(false)
+		if w := time.Until(g.until); w > want*time.Second*6/5 || w < want*time.Second*4/5-10*time.Millisecond {
+			t.Fatalf("waits %v, want about %v s", w, want)
+		}
+	}
+}

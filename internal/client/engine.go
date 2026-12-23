@@ -763,6 +763,23 @@ func (e *engine) refuse(err error) {
 	}
 }
 
+// unansweredError says why no traffic got through: no port answered (of the relay, on a
+// relay route), or pipes are up but nothing is forwarded.
+func (e *engine) unansweredError() error {
+	relay := e.using != nil && e.using.Kind == pairing.RouteRelay
+	switch {
+	case e.hub.Unreachable() || e.hub.Stats().ActiveConns == 0:
+		if relay {
+			return errors.New("the relay did not answer on any port")
+		}
+		return errors.New("the server did not answer on any port")
+	case relay:
+		return errors.New("the relay accepts connections but the server does not answer through it")
+	default:
+		return errors.New("the server accepts connections but does not forward traffic")
+	}
+}
+
 // waitForExit returns the public address seen through the tunnel, retrying until it
 // works. This is the proof that the token is right and the server really forwards.
 func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, error) {
@@ -778,10 +795,7 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 		case ip := <-found:
 			return ip, nil
 		case <-ctx.Done():
-			if e.hub.Stats().ActiveConns > 0 {
-				return "", coded(CodeUnreachable, errors.New("the server accepts connections but does not forward traffic"))
-			}
-			return "", coded(CodeUnreachable, errors.New("the server did not answer on any port"))
+			return "", coded(CodeUnreachable, e.unansweredError())
 		case err := <-e.refused:
 			return "", err
 		case <-failed:
@@ -790,7 +804,7 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 		case <-try.C:
 			if e.hub.Stats().ActiveConns == 0 {
 				if e.giveUpRoute() {
-					return "", coded(CodeUnreachable, errors.New("the server did not answer on any port"))
+					return "", coded(CodeUnreachable, e.unansweredError())
 				}
 				try.Reset(100 * time.Millisecond)
 				continue

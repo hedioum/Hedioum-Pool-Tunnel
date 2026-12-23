@@ -124,6 +124,10 @@ func (h *LocalHub) Switch(node config.ForeignNode) {
 // last opened.
 func (h *LocalHub) DialFailures() int { return int(h.cur.Load().dialer.failRun.Load()) }
 
+// Unreachable reports whether the last whole dial reached no port at all: every port
+// tried timed out or was refused before a handshake began (a blocked relay or server).
+func (h *LocalHub) Unreachable() bool { return h.cur.Load().dialer.unreachable.Load() }
+
 // Suspend drops every pipe and dials none until Reset: there is no network.
 func (h *LocalHub) Suspend() { h.cur.Load().mgr.Close() }
 

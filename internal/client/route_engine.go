@@ -58,6 +58,9 @@ func (e *engine) failedDials() int {
 	if e.hub.Stats().ActiveConns > 0 {
 		return 0
 	}
+	if e.hub.Unreachable() {
+		return routeDialFailures // no port began a handshake: blocked, not slow
+	}
 	return e.hub.DialFailures()
 }
 

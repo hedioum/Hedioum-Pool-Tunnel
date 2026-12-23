@@ -62,13 +62,13 @@ func DialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config) (*yamux.S
 }
 
 func dialEndpoint(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*x509.Certificate)) (*yamux.Session, error) {
-	s, _, err := dialWire(ep, token, cfg, seen)
+	s, _, err := dialWire(ep, token, cfg, seen, connectTimeout)
 	return s, err
 }
 
 // dialWire is dialEndpoint that also returns the connection below the session.
-func dialWire(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*x509.Certificate)) (*yamux.Session, *pool.WireConn, error) {
-	conn, err := dialPhysical(ep.Target, 8*time.Second)
+func dialWire(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*x509.Certificate), timeout time.Duration) (*yamux.Session, *pool.WireConn, error) {
+	conn, err := dialPhysical(ep.Target, timeout)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -127,7 +127,24 @@ type endpointDialer struct {
 	born    time.Time    // when the dialer was made (a connect, a route switch)
 	pings   pingPolicy   // how its pipes are kept alive
 	prefer  string       // the port the next dial tries first (redialHere); under mu
+	// unreachable: the last whole dial reached no port at all (no handshake began).
+	unreachable atomic.Bool
+	// refusedSince is when the run of whole dials refused at the handshake by a relay
+	// began (0: none); under mu. See freshRetry.
+	refusedSince time.Time
 }
+
+// connectTimeout bounds one TCP connect of a pipe; relayConnectTimeout a relay's, which
+// sits in the same country as the app: a relay that answers no port is found within
+// about 20 s (4 ports), and auto moves on (see LocalHub.Unreachable).
+const (
+	connectTimeout      = 8 * time.Second
+	relayConnectTimeout = 5 * time.Second
+	// refusedRetryFor is how long a relay route refused at the handshake keeps the
+	// short retries (pool.ErrRetrySoon): a key the relay learns a moment later works
+	// within about 10 s.
+	refusedRetryFor = time.Minute
+)
 
 type epHealth struct {
 	fails         int
@@ -150,7 +167,7 @@ const (
 	// properly after the window.
 	freshWindow      = 30 * time.Second
 	freshCooldown    = 2 * time.Second
-	freshCooldownMax = 8 * time.Second
+	freshCooldownMax = 6 * time.Second
 )
 
 // dialRank orders fallback attempts by how likely a port is to be reachable from
@@ -308,7 +325,7 @@ func (d *endpointDialer) recordFailure(target string, err error) {
 			back = epCooldownMax
 		}
 		if h.reason == "handshake" && d.node.E2EKey != "" && time.Since(d.born) < freshWindow {
-			// 2 s, 4 s, then 8 s, each ±25%: a few logins in the window, not a burst.
+			// 2 s, 4 s, then 6 s, each ±25%: a few logins in the window, not a burst.
 			back = min(freshCooldown<<uint(min(h.fails-epFailThreshold, 2)), freshCooldownMax)
 			back += time.Duration(mrand.Int64N(int64(back)/2)) - back/4
 		}
@@ -322,14 +339,27 @@ func (d *endpointDialer) recordFailure(target string, err error) {
 // the mimic handshake wins; failures cool the port down so it is skipped next time.
 func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	var lastErr error
-	for _, ep := range d.attemptOrder() {
-		session, wire, err := dialWire(ep, d.node.AuthToken, d.cfg, d.certSeen(ep.ServerName))
+	timeout := connectTimeout
+	if d.node.E2EKey != "" {
+		timeout = relayConnectTimeout
+	}
+	order := d.attemptOrder()
+	reached, refused := false, len(order) > 0
+	for _, ep := range order {
+		session, wire, err := dialWire(ep, d.node.AuthToken, d.cfg, d.certSeen(ep.ServerName), timeout)
 		if err != nil {
 			d.recordFailure(ep.Target, err)
 			slog.Warn("pipe dial failed", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target, "err", err)
 			lastErr = err
+			why := failureReason(err)
+			reached = reached || why == "handshake"
+			refused = refused && why == "handshake"
 			continue
 		}
+		d.unreachable.Store(false)
+		d.mu.Lock()
+		d.refusedSince = time.Time{}
+		d.mu.Unlock()
 		d.recordSuccess(ep.Target)
 		if d.failRun.Swap(0) > 0 {
 			d.outageOver(ep.Target)
@@ -352,7 +382,24 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		lastErr = fmt.Errorf("node %q has no endpoints to dial", d.node.Alias)
 	}
 	d.failRun.Add(1)
+	// Every port tried and none began a handshake: the route is unreachable (blocked),
+	// not slow; auto need not wait for more dials (LocalHub.Unreachable).
+	d.unreachable.Store(!reached && len(order) >= min(len(d.node.Endpoints), dialMaxAttempts))
+	if refused && d.node.E2EKey != "" && d.freshRetry(time.Now()) {
+		lastErr = fmt.Errorf("%w: %w", pool.ErrRetrySoon, lastErr)
+	}
 	return nil, "", lastErr
+}
+
+// freshRetry reports whether a relay route whose every port refused the handshake gets
+// the short retries: during the first refusedRetryFor of the run.
+func (d *endpointDialer) freshRetry(now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.refusedSince.IsZero() {
+		d.refusedSince = now
+	}
+	return now.Sub(d.refusedSince) < refusedRetryFor
 }
 
 // pingWait is the pause between two pings: 20-45 s, drawn each time.
