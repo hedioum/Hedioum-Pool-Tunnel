@@ -649,3 +649,41 @@ func TestAccountWatchNotesSealed(t *testing.T) {
 		t.Fatal("a sealed answer is not marked")
 	}
 }
+
+// Under another route the lock lets the owner's device reach the direct route's
+// addresses (users, Update and Restart go to the server itself); a user's never.
+func TestAdminAddrsOwnerOnly(t *testing.T) {
+	h, _ := newTestHelper(t)
+	tok := routedToken("203.0.113.9", directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1"))
+	if r := h.handle(Request{Cmd: "add", Token: tok}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	id := h.store.Servers[0].ID
+	routes, _ := TokenRoutes(tok)
+	cfg := EngineConfig{Routes: routes}
+	if got := h.adminAddrs(id, "relay:a", cfg, nil); len(got) != 0 {
+		t.Fatalf("a user's device: %v", got)
+	}
+	h.store.Servers[0].Owner = true
+	if got := h.adminAddrs(id, "relay:a", cfg, nil); !slices.Equal(got, []string{"203.0.113.9"}) {
+		t.Fatalf("the owner's device: %v", got)
+	}
+	if got := h.adminAddrs(id, RouteDirect, cfg, nil); len(got) != 0 {
+		t.Fatalf("on the direct route the route's own addresses are enough: %v", got)
+	}
+	// A direct route by name: what it resolved to, latest first, no lookup.
+	named := []pairing.Route{{Kind: pairing.RouteDirect, Host: "vpn.example.com", Endpoints: map[string]int{"tls": 443}}, relayRoute("a", "198.51.100.1")}
+	got := directLockAddrs(named, map[string][]string{RouteDirect: {"203.0.113.10"}}, map[string][]string{RouteDirect: {"203.0.113.11"}})
+	if !slices.Equal(got, []string{"203.0.113.10"}) {
+		t.Fatalf("%v", got)
+	}
+	if got := directLockAddrs(named, nil, map[string][]string{RouteDirect: {"203.0.113.11"}}); !slices.Equal(got, []string{"203.0.113.11"}) {
+		t.Fatalf("%v", got)
+	}
+	// withServer under the lock uses the known addresses only.
+	h.store.Servers[0].Resolved = map[string][]string{RouteDirect: {"203.0.113.12"}}
+	known, locked := h.adminKnown(tok)
+	if locked || !slices.Equal(known, []string{"203.0.113.12"}) {
+		t.Fatalf("%v %v", known, locked)
+	}
+}

@@ -252,3 +252,21 @@ func TestKillSwitchMoveFailsClosed(t *testing.T) {
 		t.Error("disconnecting left the network blocked")
 	}
 }
+
+// The admin addresses are checked like the route's and allowed besides them.
+func TestLockAdminChecked(t *testing.T) {
+	s := lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1"}, Admin: []string{"203.0.113.9"}}
+	if err := s.checkAddrs(); err != nil {
+		t.Fatal(err)
+	}
+	if got := addrStrings(s.allowed()); strings.Join(got, ",") != "198.51.100.1,203.0.113.9" {
+		t.Fatalf("%v", got)
+	}
+	if got := addrStrings(s.addrs()); strings.Join(got, ",") != "198.51.100.1" {
+		t.Fatalf("the route's own addresses changed: %v", got)
+	}
+	s.Admin = []string{"0.0.0.0"}
+	if s.checkAddrs() == nil {
+		t.Fatal("an unusable admin address was taken")
+	}
+}

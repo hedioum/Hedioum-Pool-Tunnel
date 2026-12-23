@@ -27,6 +27,11 @@ type lockState struct {
 	// Servers is every address of the route in use, Server among them; files written
 	// before v0.14 have Server alone.
 	Servers []string `json:"servers,omitempty"`
+	// Admin is the direct route's addresses while another route is in use, for the
+	// owner's own device: managing users, Update and Restart go to the server itself
+	// with the owner's key, never through a relay, and the lock lets them out (only
+	// connections the app makes itself, as for the pipes).
+	Admin   []string `json:"admin,omitempty"`
 	Route   string   `json:"route,omitempty"`    // the key of that route
 	Tun     string   `json:"tun,omitempty"`      // the engine's interface; what enters it is in the tunnel
 	Direct  bool     `json:"direct,omitempty"`   // the user wants some traffic outside the tunnel
@@ -104,6 +109,22 @@ func (s lockState) addrs() []netip.Addr {
 	return out
 }
 
+// allowed is every address the app's own connections may reach: addrs and Admin.
+func (s lockState) allowed() []netip.Addr {
+	out := s.addrs()
+	seen := map[netip.Addr]bool{}
+	for _, a := range out {
+		seen[a] = true
+	}
+	for _, x := range s.Admin {
+		if a, err := netip.ParseAddr(x); err == nil && !seen[a.Unmap()] {
+			seen[a.Unmap()] = true
+			out = append(out, a.Unmap())
+		}
+	}
+	return out
+}
+
 // checkAddrs refuses a lock that would let the pipes reach nothing, or something that is
 // not one plain address (rules are made of them). Loopback and private addresses are
 // what the token names in tests and labs, so they pass.
@@ -112,10 +133,10 @@ func (s lockState) checkAddrs() error {
 	if len(list) == 0 {
 		list = []string{s.Server}
 	}
-	if len(list) > maxRouteAddrs {
-		return fmt.Errorf("too many server addresses for the lock: %d", len(list))
+	if len(list) > maxRouteAddrs || len(s.Admin) > maxRouteAddrs {
+		return fmt.Errorf("too many server addresses for the lock: %d", len(list)+len(s.Admin))
 	}
-	for _, x := range list {
+	for _, x := range append(append([]string(nil), list...), s.Admin...) {
 		a, err := netip.ParseAddr(x)
 		if a = a.Unmap(); err != nil || a.Zone() != "" || a.IsUnspecified() || a.IsMulticast() {
 			return fmt.Errorf("no usable server address for the lock: %q", x)
@@ -126,7 +147,7 @@ func (s lockState) checkAddrs() error {
 
 // v4 and v6 are the addresses of each family, as rule text.
 func (s lockState) byFamily() (v4, v6 []string) {
-	for _, a := range s.addrs() {
+	for _, a := range s.allowed() {
 		if a.Is4() {
 			v4 = append(v4, a.String())
 		} else {
@@ -139,7 +160,7 @@ func (s lockState) byFamily() (v4, v6 []string) {
 // same reports whether o is the lock s describes.
 func (s lockState) same(o lockState) bool {
 	return s.ServerID == o.ServerID && s.Tun == o.Tun && s.Direct == o.Direct && s.PFToken == o.PFToken &&
-		s.Route == o.Route && fmt.Sprint(s.addrs()) == fmt.Sprint(o.addrs())
+		s.Route == o.Route && fmt.Sprint(s.allowed()) == fmt.Sprint(o.allowed())
 }
 
 var tunName = regexp.MustCompile(`^utun[0-9]{1,4}$`)

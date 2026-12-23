@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
@@ -117,7 +118,15 @@ func withServer(ctx context.Context, token string, fn func(context.Context, *ing
 	if !ok {
 		return coded(CodeUsersNotOwner, errors.New("this token reaches the server only through relays; only the server's own token manages it"))
 	}
-	addrs, _ := routeAddrs(ctx, net.DefaultResolver.LookupNetIP, r, nil)
+	var lookup lookupFunc = net.DefaultResolver.LookupNetIP
+	var known []string
+	if f := adminKnown.Load(); f != nil {
+		var locked bool
+		if known, locked = (*f)(token); locked {
+			lookup = nil // the addresses the kill switch lets out (lockState.Admin)
+		}
+	}
+	addrs, _ := routeAddrs(ctx, lookup, r, known)
 	if len(addrs) == 0 {
 		return coded(CodeShareUnreachable, fmt.Errorf("cannot find the server %q", r.Host))
 	}
@@ -134,6 +143,10 @@ func withServer(ctx context.Context, token string, fn func(context.Context, *ing
 	}
 	return fn(ctx, hub)
 }
+
+// adminKnown, when set, gives the direct route's addresses known for a token, and whether
+// the kill switch holds: then only those are used, the ones it lets out.
+var adminKnown atomic.Pointer[func(token string) (known []string, locked bool)]
 
 // hasDirect reports whether rs has the direct route.
 func hasDirect(rs []pairing.Route) bool {

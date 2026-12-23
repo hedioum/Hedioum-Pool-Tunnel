@@ -255,3 +255,15 @@ func TestLinuxLockRouteAddresses(t *testing.T) {
 		t.Error(r)
 	}
 }
+
+// Under a relay route the owner's device may still reach the direct route's addresses
+// with its own (marked) connections: users, Update and Restart go to the server itself.
+func TestLinuxLockAdminAddresses(t *testing.T) {
+	s := lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1"}, Admin: []string{"203.0.113.9", "198.51.100.1"}, Route: "relay:a", Tun: tunDevice}
+	if r := s.nftRules(); !strings.Contains(r, "meta mark 0x6843 ip daddr { 198.51.100.1, 203.0.113.9 } meta l4proto tcp accept") {
+		t.Error(r)
+	}
+	if o := s; o.same(lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1"}, Route: "relay:a", Tun: tunDevice}) {
+		t.Error("a lock without the admin addresses counts as the same")
+	}
+}

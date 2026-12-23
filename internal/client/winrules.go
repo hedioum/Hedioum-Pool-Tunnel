@@ -171,7 +171,7 @@ func killSwitchRules(s lockState) []wfpRule {
 		out = append(out, wfpRule{Name: "service: direct", Permit: true, Weight: 13, Service: true, Protos: []uint8{protoTCP, protoUDP}})
 	} else {
 		var v4, v6 []netip.Prefix
-		for _, a := range s.addrs() {
+		for _, a := range s.allowed() {
 			if a.Is4() {
 				v4 = append(v4, netip.PrefixFrom(a, 32))
 			} else {

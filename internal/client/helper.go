@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/update"
 )
@@ -141,6 +142,13 @@ func NewHelper(dir, logs, exe string) (*Helper, error) {
 	st.ensureDevice()
 	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewSystem(dir), lock: NewKillSwitch(dir), event: Event{State: StateDisconnected}}
 	h.spawn = h.runProcess
+	// The engine runs in a process of its own; what this one dials to the server itself
+	// (users, Update, Restart, the device's own user) leaves by the real network as the
+	// pipes do: never into the tunnel (the server refuses its own address from there)
+	// and through the kill switch (see lockState.Admin).
+	ingress.SetPhysicalDialer(h.adminDial)
+	known := h.adminKnown
+	adminKnown.Store(&known)
 	if update.PublicKey != "" {
 		h.attachUpdater(desktopUpdates(dir))
 	}
@@ -525,7 +533,7 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 				// no moment without one or the other; and before it dials another route,
 				// to move a lock that holds already.
 				if _, held := h.lock.State(); cfg.Settings.locks() && (ev.State == StateConnected || held) {
-					if err := h.close(lockState{ServerID: id, Server: pin[0], Servers: pin, Route: ev.PinRoute, Tun: ev.Tun}, cfg.Settings); err != nil {
+					if err := h.close(lockState{ServerID: id, Server: pin[0], Servers: pin, Admin: h.adminAddrs(id, ev.PinRoute, cfg, ev.Resolved), Route: ev.PinRoute, Tun: ev.Tun}, cfg.Settings); err != nil {
 						lockErr = err
 						stopRun()
 						return
@@ -688,6 +696,70 @@ func (h *Helper) rememberRoute(id, route string, resolved map[string][]string) {
 			}
 		}
 	}
+}
+
+// adminDial opens a connection of this process to the server itself out of the real
+// network interface, as the engine's pipes are.
+func (h *Helper) adminDial(addr string, timeout time.Duration) (net.Conn, error) {
+	p := &Physical{}
+	if n, err := h.conf.Current(); err == nil {
+		if err := h.conf.Pin(p, n); err != nil {
+			slog.Debug("admin dial: not pinned", "err", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return p.DialContext(ctx, "tcp", addr)
+}
+
+// adminKnown is the direct route's addresses known for token, and whether the kill switch
+// holds.
+func (h *Helper) adminKnown(token string) ([]string, bool) {
+	_, locked := h.lock.State()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, s := range h.store.Servers {
+		if s.Token == token {
+			return append([]string(nil), s.Resolved[RouteDirect]...), locked
+		}
+	}
+	return nil, locked
+}
+
+// adminAddrs are the direct route's addresses the lock lets out besides the route in
+// use, for the owner's own device only (its key goes to the server itself, never
+// through a relay); none while the direct route is the one in use.
+func (h *Helper) adminAddrs(id, inUse string, cfg EngineConfig, resolved map[string][]string) []string {
+	if inUse == RouteDirect {
+		return nil
+	}
+	h.mu.Lock()
+	owner := cfg.Owner
+	for _, s := range h.store.Servers {
+		if s.ID == id && s.Owner {
+			owner = true
+		}
+	}
+	h.mu.Unlock()
+	if !owner {
+		return nil
+	}
+	return directLockAddrs(cfg.Routes, resolved, cfg.Resolved)
+}
+
+// directLockAddrs are the direct route's addresses from what is known (no lookup: under
+// the kill switch nothing may ask the network's DNS), the latest answers first.
+func directLockAddrs(rs []pairing.Route, fresh, known map[string][]string) []string {
+	r, ok := findRoute(rs, RouteDirect)
+	if !ok {
+		return nil
+	}
+	have := fresh[RouteDirect]
+	if len(have) == 0 {
+		have = known[RouteDirect]
+	}
+	addrs, _ := routeAddrs(context.Background(), nil, r, have)
+	return addrStrings(addrs)
 }
 
 // lockFor is the lock that lets server srv's pipes out, from what is held: the held
