@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/update"
 )
 
@@ -41,6 +42,8 @@ type Request struct {
 	User string `json:"user,omitempty"`
 	// "users": what to do with the server's users (v0.13+ servers, own token only).
 	Admin *users.AdminRequest `json:"admin,omitempty"`
+	// "route": how server ID is reached: "auto", "direct" or "relay:NAME".
+	Route string `json:"route,omitempty"`
 }
 
 // Response is the helper's one-line answer.
@@ -81,6 +84,10 @@ type ServerInfo struct {
 	Domain  string     `json:"domain,omitempty"`
 	Setup   bool       `json:"setup,omitempty"` // this app installed it, so it can update it
 	Seen    *ServerVer `json:"seen,omitempty"`  // what it said about itself last time
+	// Routes are the ways to the server, never empty; Route is the user's choice among
+	// them: "auto", "direct" or "relay:NAME".
+	Routes []pairing.Route `json:"routes"`
+	Route  string          `json:"route"`
 }
 
 // Helper is the root service: it owns the saved servers, runs one engine process per
@@ -143,11 +150,8 @@ func (h *Helper) Run(ctx context.Context, ln net.Listener) error {
 	held, locked := h.lock.State()
 	if s := h.store.Settings; locked || s.AutoConnect {
 		if srv, _, ok := h.store.active(); ok && s.locks() {
-			if held.ServerID != srv.ID {
-				held.Server = srv.ip()
-			}
-			if held.Server != "" {
-				h.close(lockState{ServerID: srv.ID, Server: held.Server}, s)
+			if l, ok := lockFor(srv, held); ok {
+				h.close(l, s)
 			}
 		}
 		if err := h.up(); err != nil {
@@ -245,6 +249,8 @@ func (h *Helper) handle(req Request) Response {
 			}
 			return nil
 		})
+	case "route":
+		err = h.change(req.ID == h.activeID(), func(s *Store) error { return s.SetRoute(req.ID, req.Route) })
 	case "settings":
 		if req.Settings == nil {
 			err = errors.New("missing settings")
@@ -428,23 +434,21 @@ func (h *Helper) start() error {
 	if !ok {
 		return errors.New("add a server first")
 	}
-	cfg := EngineConfig{Token: srv.Token, Settings: h.store.Settings, StateDir: h.dir, Device: h.store.Device}
+	cfg := EngineConfig{Token: srv.Token, Settings: h.store.Settings, StateDir: h.dir, Device: h.store.Device,
+		Routes: srv.routes(), Route: srv.routeSetting(), LastRoute: srv.LastRoute, Resolved: srv.Resolved, PinAck: true}
 	if b, err := os.ReadFile(h.iranListPath()); err == nil {
 		cfg.IranList = string(b)
 	}
 	if held, locked := h.lock.State(); locked {
 		// Still holding from before this restart: move the lock to what applies now.
-		server := held.Server
-		if held.ServerID != srv.ID {
-			server = srv.ip()
-		}
-		if !cfg.Settings.locks() || server == "" {
+		l, ok := lockFor(srv, held)
+		if !cfg.Settings.locks() || !ok {
 			if err := h.lock.Open(); err != nil {
 				return err
 			}
 		} else {
-			h.close(lockState{ServerID: srv.ID, Server: server}, cfg.Settings)
-			cfg.Server = server
+			h.close(l, cfg.Settings)
+			cfg.Pinned, cfg.PinnedRoute = addrStrings(l.addrs()), l.Route
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -485,16 +489,32 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 			if ev.State == StateConnected {
 				fails = 0
 			}
-			if ev.Server != "" {
+			ask := ev.PinAsk
+			if pin := ev.pinned(); len(pin) > 0 {
 				// The engine sends this right after its routes are in place, so there is
-				// no moment without one or the other.
-				if cfg.Settings.locks() {
-					h.close(lockState{ServerID: id, Server: ev.Server, Tun: ev.Tun}, cfg.Settings)
-					cfg.Server = ev.Server
+				// no moment without one or the other; and before it dials another route,
+				// to move a lock that holds already.
+				if _, held := h.lock.State(); cfg.Settings.locks() && (ev.State == StateConnected || held) {
+					h.close(lockState{ServerID: id, Server: pin[0], Servers: pin, Route: ev.PinRoute, Tun: ev.Tun}, cfg.Settings)
+					cfg.Pinned, cfg.PinnedRoute = pin, ev.PinRoute
 				}
-				ev.Server, ev.Tun = "", ""
+				if ev.State == StateConnected && ev.PinRoute != "" {
+					cfg.LastRoute = ev.PinRoute
+					h.rememberRoute(id, ev.PinRoute, ev.Resolved)
+				}
 			}
+			if ev.Account != nil && len(ev.Account.Routes) > 0 {
+				h.learnRoutes(id, ev.Account.Routes)
+			}
+			ev.Server, ev.Tun, ev.Pin, ev.PinRoute, ev.PinAsk, ev.Resolved = "", "", nil, "", false, nil
 			h.publish(ev)
+			if ask {
+				h.mu.Lock()
+				if h.tell != nil {
+					h.tell("pinned")
+				}
+				h.mu.Unlock()
+			}
 		})
 		if rerr := h.conf.Repair(); rerr != nil {
 			slog.Error("could not restore the network settings", "err", rerr)
@@ -577,6 +597,64 @@ func (h *Helper) remember(v *ServerVer) {
 	}
 }
 
+// learnRoutes saves the routes the Account of server id named.
+func (h *Helper) learnRoutes(id string, learned []pairing.Route) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.store.learnRoutes(id, learned) {
+		if err := h.store.Save(); err != nil {
+			slog.Warn("could not save the server's routes", "err", err)
+		}
+	}
+}
+
+// rememberRoute keeps the route that carried a connection to server id, and what the
+// route host names resolved to, saving only on a change.
+func (h *Helper) rememberRoute(id, route string, resolved map[string][]string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.store.Servers {
+		srv := &h.store.Servers[i]
+		if srv.ID != id {
+			continue
+		}
+		changed := srv.LastRoute != route
+		srv.LastRoute = route
+		for k, v := range resolved {
+			if _, ok := findRoute(srv.routes(), k); !ok || len(v) == 0 || fmt.Sprint(srv.Resolved[k]) == fmt.Sprint(v) {
+				continue
+			}
+			if srv.Resolved == nil {
+				srv.Resolved = map[string][]string{}
+			}
+			srv.Resolved[k] = append([]string(nil), v...)
+			changed = true
+		}
+		if changed {
+			if err := h.store.Save(); err != nil {
+				slog.Warn("could not save the route in use", "err", err)
+			}
+		}
+	}
+}
+
+// lockFor is the lock that lets server srv's pipes out, from what is held: the held
+// addresses while they are this server's, else the addresses its last route names.
+func lockFor(srv Server, held lockState) (lockState, bool) {
+	if held.ServerID == srv.ID && len(held.addrs()) > 0 {
+		return lockState{ServerID: srv.ID, Server: held.addrs()[0].String(), Servers: addrStrings(held.addrs()), Route: held.Route}, true
+	}
+	rs := routeOrder(srv.routes(), srv.routeSetting(), srv.LastRoute)
+	if len(rs) == 0 {
+		return lockState{}, false
+	}
+	addrs, _ := routeAddrs(context.Background(), nil, rs[0], srv.Resolved[routeKey(rs[0])])
+	if len(addrs) == 0 {
+		return lockState{}, false
+	}
+	return lockState{ServerID: srv.ID, Server: addrs[0].String(), Servers: addrStrings(addrs), Route: routeKey(rs[0])}, true
+}
+
 // changed reports the new state; h.mu is held.
 func (h *Helper) changed() {
 	if h.notify != nil {
@@ -602,7 +680,10 @@ func (h *Helper) statusLocked() Status {
 		st.Since = h.since.Unix()
 	}
 	for _, s := range h.store.Servers {
-		info := ServerInfo{ID: s.ID, Name: s.Name, Setup: s.Setup, Seen: s.Seen}
+		info := ServerInfo{ID: s.ID, Name: s.Name, Setup: s.Setup, Seen: s.Seen, Routes: s.routes(), Route: s.routeSetting()}
+		if info.Routes == nil {
+			info.Routes = []pairing.Route{}
+		}
 		if n, err := ParseToken(s.Token); err == nil {
 			info.Address, info.Domain = n.TargetIP, serverDomain(n)
 		}
@@ -687,14 +768,19 @@ func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Eve
 }
 
 // engineMessages gives cfg the channels a running engine listens on and returns what
-// passes a message of the helper to them: "probe", "ping", "speedtest" or
-// "speedtest-stop". A message that finds its channel full is dropped; the user asks
+// passes a message of the helper to them: "probe", "ping", "speedtest",
+// "speedtest-stop" or "pinned". A message that finds its channel full is dropped; the user asks
 // again.
 func engineMessages(cfg *EngineConfig) func(string) {
-	probe, ping, speed := make(chan struct{}, 1), make(chan struct{}, 1), make(chan bool, 4)
-	cfg.Probe, cfg.Ping, cfg.Speed = probe, ping, speed
+	probe, ping, speed, pin := make(chan struct{}, 1), make(chan struct{}, 1), make(chan bool, 4), make(chan struct{}, 1)
+	cfg.Probe, cfg.Ping, cfg.Speed, cfg.Pin = probe, ping, speed, pin
 	return func(msg string) {
 		switch msg {
+		case "pinned":
+			select {
+			case pin <- struct{}{}:
+			default:
+			}
 		case "probe":
 			select {
 			case probe <- struct{}{}:
@@ -828,6 +914,13 @@ func (h *Helper) secrets() []string {
 	var out []string
 	for _, s := range h.store.Servers {
 		out = append(out, s.Token)
+		for _, r := range s.routes() {
+			out = append(out, r.Host, r.SNI)
+			out = append(out, r.IPs...)
+		}
+		for _, v := range s.Resolved {
+			out = append(out, v...)
+		}
 		if n, err := ParseToken(s.Token); err == nil {
 			out = append(out, n.AuthToken, n.TargetIP)
 			for _, ep := range n.Endpoints {
