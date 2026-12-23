@@ -58,6 +58,10 @@ func TestNewRelayAndTokens(t *testing.T) {
 	if _, err := newRelay(cfg, []config.Relay{r}, "TEHRAN", f); err == nil {
 		t.Fatal("the same relay name twice")
 	}
+	// Added again under the same name (after a remove): a new id, so new derived keys.
+	if again, err := newRelay(cfg, nil, "tehran", f); err != nil || again.ID == "" || again.ID == r.ID || again.Key == r.Key {
+		t.Fatalf("added again: %+v %v", again, err)
+	}
 	empty := ""
 	if _, err := newRelay(cfg, nil, "x", relayFlagSet{host: &empty, ips: &empty, ports: &ports, sni: &sni}); err == nil {
 		t.Fatal("a relay without an address")
@@ -88,7 +92,7 @@ func TestNewRelayAndTokens(t *testing.T) {
 	}
 	// Every route: this server first.
 	tok = decode(userToken(cfg, config.User{Name: "ali", Key: key}, "198.51.100.9", []config.Relay{r}))
-	if len(tok.Routes) != 2 || tok.Routes[0].Host != "198.51.100.9" || tok.Routes[1].Name != "tehran" || tok.ExitIP != "198.51.100.9" || tok.AuthKey != key {
+	if len(tok.Routes) != 2 || tok.Routes[0].Host != "198.51.100.9" || tok.Routes[1].Name != "tehran" || tok.Routes[1].ID != r.ID || tok.ExitIP != "198.51.100.9" || tok.AuthKey != key {
 		t.Fatalf("all routes: %+v", tok)
 	}
 	// Relay-only: the token never names this server.
@@ -113,7 +117,7 @@ func TestSetRelay(t *testing.T) {
 	}
 	ports = "ssh=2200,postgres=5432"
 	got, err := setRelay(cfg, r, f, map[string]bool{"ports": true})
-	if err != nil || got.Key != r.Key || !got.Created.Equal(r.Created) || got.Host != "r.example.ir" || len(got.IPs) != 1 ||
+	if err != nil || got.Key != r.Key || r.ID == "" || got.ID != r.ID || !got.Created.Equal(r.Created) || got.Host != "r.example.ir" || len(got.IPs) != 1 ||
 		got.Eps["ssh"] != 2200 || got.Eps["postgres"] != 5432 || len(got.Eps) != 2 {
 		t.Fatalf("%+v %v", got, err)
 	}

@@ -32,7 +32,7 @@ const (
 	rDev   = "0102030405060708090a0b0c0d0e0f10"
 )
 
-var rTehran = config.Relay{Name: "tehran", Key: rRelay, Host: "r.example.ir", Eps: map[string]int{"tls": 443}}
+var rTehran = config.Relay{Name: "tehran", Key: rRelay, ID: "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1", Host: "r.example.ir", Eps: map[string]int{"tls": 443}}
 
 // relayFixture is a foreign with users and one relay, serving the SSH mimic on
 // loopback.
@@ -196,8 +196,8 @@ func TestRelayEndToEnd(t *testing.T) {
 		}
 	}
 	// Each key is the user's key derived for this relay: none of them opens a direct pipe.
-	if got["ali"] != tunproto.RelayAuthKey(rAli, "tehran") || got["only"] != tunproto.RelayAuthKey(rOnly, "tehran") ||
-		got["small"] != tunproto.RelayAuthKey(rSmall, "tehran") || len(got) != 5 {
+	if got["ali"] != tunproto.RelayAuthKey(rAli, rTehran.ID) || got["only"] != tunproto.RelayAuthKey(rOnly, rTehran.ID) ||
+		got["small"] != tunproto.RelayAuthKey(rSmall, rTehran.ID) || len(got) != 5 {
 		t.Fatalf("sync users %v", got)
 	}
 	s, _ = relay.Open()
@@ -212,7 +212,7 @@ func TestRelayEndToEnd(t *testing.T) {
 	// Relayed streams as users.
 	ali := tunproto.AsHeader{User: "ali", Device: rDev, Src: "5.6.7.8:4000", KeyID: rk(rAli)}
 	a, err := asAccount(t, relay, ali)
-	if err != nil || a.User != "ali" || a.Owner || a.State != users.OK || len(a.Routes) != 1 || a.Routes[0].Name != "tehran" {
+	if err != nil || a.User != "ali" || a.Owner || a.State != users.OK || len(a.Routes) != 1 || a.Routes[0].Name != "tehran" || a.Routes[0].ID != rTehran.ID {
 		t.Fatalf("ali through the relay: %+v %v", a, err)
 	}
 	if !asSpeedWorks(t, relay, ali) {
@@ -418,7 +418,7 @@ func TestReloadRelaysRefusesBadFile(t *testing.T) {
 }
 
 // rk is the key id of key derived for the test relay, as a relay names it.
-func rk(key string) string { return tunproto.KeyID(tunproto.RelayAuthKey(key, rTehran.Name)) }
+func rk(key string) string { return tunproto.KeyID(tunproto.RelayAuthKey(key, rTehran.ID)) }
 
 // A relay's long poll: up to date, it gets its answer when the users change, at once.
 func TestSyncLongPoll(t *testing.T) {

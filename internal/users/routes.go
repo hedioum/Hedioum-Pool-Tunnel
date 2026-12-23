@@ -10,7 +10,7 @@ import (
 
 // RelayRoute is the route the apps take through a relay.
 func RelayRoute(r config.Relay) pairing.Route {
-	return pairing.Route{Kind: pairing.RouteRelay, Name: r.Name, Host: r.Host, IPs: append([]string(nil), r.IPs...),
+	return pairing.Route{Kind: pairing.RouteRelay, Name: r.Name, ID: r.ID, Host: r.Host, IPs: append([]string(nil), r.IPs...),
 		SNI: r.SNI, Endpoints: maps.Clone(r.Eps)}
 }
 
@@ -38,7 +38,12 @@ func RoutesFor(u config.User, direct *pairing.Route, relays []config.Relay) []pa
 	return out
 }
 
+// routeUsable: an address and a port, and for a relay its id (the apps' keys for it
+// are derived from it).
 func routeUsable(r pairing.Route) bool {
+	if r.Kind == pairing.RouteRelay && r.ID == "" {
+		return false
+	}
 	return (r.Host != "" || len(r.IPs) > 0) && len(r.Endpoints) > 0
 }
 

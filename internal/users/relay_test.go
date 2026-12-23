@@ -23,7 +23,7 @@ const (
 	devB     = "1112131415161718191a1b1c1d1e1f20"
 )
 
-var testRelay = config.Relay{Name: "tehran", Key: relayKey, Host: "r.example.ir", IPs: []string{"203.0.113.5"},
+var testRelay = config.Relay{Name: "tehran", Key: relayKey, ID: "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1", Host: "r.example.ir", IPs: []string{"203.0.113.5"},
 	SNI: "r.example.ir", Eps: map[string]int{"tls": 443}}
 
 func relayBook(t *testing.T) *Manager {
@@ -88,7 +88,7 @@ func TestRelayKeyAndRelayOnlyUser(t *testing.T) {
 // A relay may not take the master's or a user's key.
 func TestRelayKeyCollision(t *testing.T) {
 	m := New(master, []config.User{newUser("ali", aliKey)}, "")
-	m.SetRelays([]config.Relay{{Name: "x", Key: aliKey}, {Name: "y", Key: master}})
+	m.SetRelays([]config.Relay{{Name: "x", Key: aliKey, ID: "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"}, {Name: "y", Key: master, ID: "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"}})
 	if len(m.Relays()) != 0 {
 		t.Fatal("a relay with a taken key was used")
 	}
@@ -316,7 +316,7 @@ func TestRoutesAndTokens(t *testing.T) {
 
 	relays := []config.Relay{testRelay}
 	tok, err := TokenFor(base, all, direct, relays)
-	if err != nil || len(tok.Routes) != 2 || tok.Routes[0].Kind != pairing.RouteDirect || tok.Routes[1].Name != "tehran" ||
+	if err != nil || len(tok.Routes) != 2 || tok.Routes[0].Kind != pairing.RouteDirect || tok.Routes[1].Name != "tehran" || tok.Routes[1].ID != testRelay.ID ||
 		tok.ExitIP != "198.51.100.9" || tok.Endpoints["ssh"] != 22 {
 		t.Fatalf("all routes: %+v %v", tok, err)
 	}
@@ -444,7 +444,7 @@ func idOf(m *Manager, name string) string {
 
 // rid is the key id an app's stream through the test relay names: that of the user's
 // key derived for the relay.
-func rid(key string) string { return tunproto.KeyID(tunproto.RelayAuthKey(key, testRelay.Name)) }
+func rid(key string) string { return tunproto.KeyID(tunproto.RelayAuthKey(key, testRelay.ID)) }
 
 // A relay holds only keys derived for it: the sync never carries a user's own key,
 // a derived key opens no direct pipe, and a stream must name the key derived for the
@@ -457,12 +457,18 @@ func TestRelayDerivedKeys(t *testing.T) {
 			t.Fatalf("the sync carries a key that opens the server: %+v", u)
 		}
 	}
-	if list[0].Key != tunproto.RelayAuthKey(aliKey, "tehran") {
+	if list[0].Key != tunproto.RelayAuthKey(aliKey, testRelay.ID) {
 		t.Fatalf("ali's relay key %q", list[0].Key)
 	}
+	if _, none := m.RelayUsers("tabriz"); len(none) != 0 {
+		t.Fatalf("a relay not in use gets users: %+v", none)
+	}
+	tabriz := config.Relay{Name: "tabriz", Key: "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5", ID: "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5", Host: "t.example.ir", Eps: map[string]int{"tls": 443}}
+	m.SetRelays([]config.Relay{testRelay, tabriz})
 	if _, other := m.RelayUsers("tabriz"); other[0].Key == list[0].Key {
 		t.Fatal("two relays get the same key for a user")
 	}
+	m.SetRelays([]config.Relay{testRelay})
 	if m.Open(list[0].Key, "x", nil) != nil || hasKey(m, list[0].Key) {
 		t.Fatal("a key derived for a relay opens a direct pipe")
 	}
@@ -537,12 +543,12 @@ func TestRelayedBounds(t *testing.T) {
 // the user's token, and the relay learns no other relay.
 func TestRelayedAccountNamesOnlyItsRelay(t *testing.T) {
 	m := relayBook(t)
-	other := config.Relay{Name: "tabriz", Key: "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4", Host: "t.example.ir", Eps: map[string]int{"tls": 443}}
+	other := config.Relay{Name: "tabriz", Key: "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4", ID: "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4", Host: "t.example.ir", Eps: map[string]int{"tls": 443}}
 	m.SetRelays([]config.Relay{testRelay, other})
 	m.SetDirect(pairing.Route{Host: "198.51.100.9", Endpoints: map[string]int{"tls": 443}})
 	via := m.Open(relayKey, "198.51.100.2", nil)
 	r := m.Relayed(via, "ali", devA, "", rid(aliKey)).Account().Routes
-	if len(r) != 1 || r[0].Kind != pairing.RouteRelay || r[0].Name != "tehran" {
+	if len(r) != 1 || r[0].Kind != pairing.RouteRelay || r[0].Name != "tehran" || r[0].ID != testRelay.ID {
 		t.Fatalf("routes through a relay: %+v", r)
 	}
 	if r := m.Open(aliKey, "x", nil).Account().Routes; len(r) != 3 {
@@ -571,5 +577,49 @@ func TestChangedWakesTheSync(t *testing.T) {
 	case <-ch:
 	case <-time.After(time.Second):
 		t.Fatal("a relays change did not wake the sync")
+	}
+}
+
+// A relay removed and added again under its name gets a new id (and key): none of the
+// keys the old one held lets anybody in, and its sync carries new ones. A relay with no
+// id is left out.
+func TestRelayAddedAgainUnderItsName(t *testing.T) {
+	m := relayBook(t)
+	_, old := m.RelayUsers("tehran")
+	again := testRelay
+	again.Key, again.ID = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6", "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6"
+	m.SetRelays([]config.Relay{again})
+	via := m.Open(again.Key, "198.51.100.2", nil)
+	if via == nil {
+		t.Fatal("the new relay's pipe was refused")
+	}
+	if m.Relayed(via, "ali", devA, "", rid(aliKey)) != nil {
+		t.Fatal("a key the old relay held was taken")
+	}
+	if m.Relayed(via, "ali", devA, "", tunproto.KeyID(tunproto.RelayAuthKey(aliKey, again.ID))) == nil {
+		t.Fatal("the key derived for the new id was refused")
+	}
+	if _, now := m.RelayUsers("tehran"); now[0].Key == old[0].Key {
+		t.Fatal("the sync carries the old relay's keys")
+	}
+	// Only the id changed (a hand edit): the relay's open sessions end too.
+	moved := again
+	moved.ID = "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
+	gen := m.SyncGen()
+	m.SetRelays([]config.Relay{moved})
+	if m.SyncGen() == gen {
+		t.Error("a new id did not move the generation on")
+	}
+	if m.Relayed(via, "ali", devA, "", tunproto.KeyID(tunproto.RelayAuthKey(aliKey, again.ID))) != nil {
+		t.Fatal("a pipe of the relay before its id changed still carries streams")
+	}
+	noID := testRelay
+	noID.ID = ""
+	m.SetRelays([]config.Relay{noID})
+	if len(m.Relays()) != 0 || m.Open(noID.Key, "198.51.100.2", nil) != nil {
+		t.Fatal("a relay without an id was taken")
+	}
+	if _, list := m.RelayUsers("tehran"); len(list) != 0 {
+		t.Fatalf("a relay without an id gets keys: %+v", list)
 	}
 }

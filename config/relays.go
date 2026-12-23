@@ -1,6 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,7 +27,8 @@ type RelayFile struct {
 	DirectHost string `json:"direct_host,omitempty"`
 }
 
-// LoadRelayFile reads the relays file; a missing file is no relays.
+// LoadRelayFile reads the relays file; a missing file is no relays. A relay without
+// an id (a file from before ids) gets one and the file is written back with it.
 func LoadRelayFile() (RelayFile, error) {
 	var f RelayFile
 	b, err := os.ReadFile(RelaysPath())
@@ -35,7 +41,51 @@ func LoadRelayFile() (RelayFile, error) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		return RelayFile{}, fmt.Errorf("%s is damaged: %w", RelaysPath(), err)
 	}
+	if fillRelayIDs(f.Relays) {
+		writeBackRelayIDs(b, f)
+	}
 	return f, nil
+}
+
+// NewRelayID is a new random relay id.
+func NewRelayID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// legacyRelayID is the id of a relay from before ids. It comes from the relay's own
+// key, so every process that reads the old file gives the relay the same id (the
+// server and the CLI may both read it before either writes it back), and a relay
+// added again, with a new key, still gets another.
+func legacyRelayID(key string) string {
+	b, _ := hkdf.Key(sha256.New, []byte(key), nil, "hedioum relay id v1", 16)
+	return hex.EncodeToString(b)
+}
+
+// fillRelayIDs gives each relay without an id its legacy id; it reports a change.
+func fillRelayIDs(list []Relay) bool {
+	changed := false
+	for i := range list {
+		if list[i].ID == "" && list[i].Key != "" {
+			list[i].ID, changed = legacyRelayID(list[i].Key), true
+		}
+	}
+	return changed
+}
+
+// writeBackRelayIDs writes f, read from old, back with the ids it was given. It is
+// best effort (the ids are the same on every read until it is written) and it is
+// skipped when the file changed since it was read (the CLI wrote it).
+func writeBackRelayIDs(old []byte, f RelayFile) {
+	out, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return
+	}
+	if now, err := os.ReadFile(RelaysPath()); err != nil || !bytes.Equal(now, old) {
+		return
+	}
+	_ = writeAtomic(RelaysPath(), out, 0o600)
 }
 
 // LoadRelays reads the relays; a missing file is no relays.
@@ -57,6 +107,7 @@ func SaveRelays(master string, users []User, list []Relay) error {
 // SaveRelayFile checks the relays against the master key and the users and writes
 // the file atomically (0600), next to the users.
 func SaveRelayFile(master string, users []User, f RelayFile) error {
+	fillRelayIDs(f.Relays)
 	if err := ValidateRelays(master, users, f.Relays); err != nil {
 		return fmt.Errorf("not saved: %w", err)
 	}
@@ -77,8 +128,9 @@ func SaveRelayFile(master string, users []User, f RelayFile) error {
 }
 
 // ValidateRelays checks names (the same form as user names, unique among the
-// relays), keys (32 lower-case hex, unique, never the master key or a user's key)
-// and what the relays advertise to the apps (an address and valid ports).
+// relays), keys (32 lower-case hex, unique, never the master key or a user's key),
+// ids (32 lower-case hex, unique: two relays with one id would share the users'
+// derived keys) and what the relays advertise to the apps (an address and valid ports).
 func ValidateRelays(master string, users []User, list []Relay) error {
 	if len(list) > MaxRelays {
 		return fmt.Errorf("a server holds at most %d relays", MaxRelays)
@@ -87,7 +139,7 @@ func ValidateRelays(master string, users []User, list []Relay) error {
 	for _, u := range users {
 		taken[strings.ToLower(u.Key)] = "user " + u.Name
 	}
-	names := map[string]bool{}
+	names, ids := map[string]bool{}, map[string]bool{}
 	for _, r := range list {
 		if err := ValidUserName(r.Name); err != nil {
 			return fmt.Errorf("relay: %w", err)
@@ -103,6 +155,13 @@ func ValidateRelays(master string, users []User, list []Relay) error {
 			return fmt.Errorf("relay %q: the key is already used by %s", r.Name, who)
 		}
 		taken[r.Key] = "relay " + r.Name
+		if !userKeyForm.MatchString(r.ID) {
+			return fmt.Errorf("relay %q: the id must be 32 lower-case hex characters", r.Name)
+		}
+		if ids[r.ID] {
+			return fmt.Errorf("relay %q: the id is already used by another relay", r.Name)
+		}
+		ids[r.ID] = true
 		if err := validRelayRoute(r); err != nil {
 			return fmt.Errorf("relay %q: %w", r.Name, err)
 		}

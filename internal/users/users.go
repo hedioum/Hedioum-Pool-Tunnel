@@ -208,8 +208,8 @@ func (m *Manager) Update(list []config.User) {
 }
 
 // SetRelays replaces the relays (a reload). The pipes of removed relays, and of
-// relays whose key changed, are closed. A relay whose key is the master's or a
-// user's is left out.
+// relays whose key or id changed, are closed. A relay without an id, or whose key is
+// the master's or a user's, is left out.
 func (m *Manager) SetRelays(list []config.Relay) {
 	m.mu.Lock()
 	next := make(map[string]*relay, len(list))
@@ -220,7 +220,17 @@ func (m *Manager) SetRelays(list []config.Relay) {
 			slog.Warn("a relay's key is already in use; the relay is left out", "relay", cr.Name)
 			continue
 		}
+		if cr.ID == "" {
+			slog.Warn("a relay has no id; the relay is left out", "relay", cr.Name)
+			continue
+		}
 		r := m.relays[cr.Key]
+		if r != nil && r.cfg.ID != cr.ID {
+			for s := range r.sessions {
+				drop = append(drop, s)
+			}
+			r = nil
+		}
 		if r == nil {
 			r = &relay{sessions: map[*Session]struct{}{}}
 		}
@@ -319,16 +329,26 @@ func (m *Manager) SyncGen() int64 { return m.gen.Load() }
 // RelayUsers lists the users relay name may let in (every route but direct-only, the
 // disabled and limited ones too: the foreign refuses their streams with the reason)
 // with the generation they belong to. Each key is the user's RelayAuthKey for that
-// relay, never the user's own key, and the master key is never among them.
+// relay (from its id), never the user's own key, and the master key is never among
+// them. A relay not in use gets nobody.
 func (m *Manager) RelayUsers(name string) (int64, []tunproto.RelayUser) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []tunproto.RelayUser{}
+	id := ""
+	for _, r := range m.relayList {
+		if r.Name == name {
+			id = r.ID
+		}
+	}
+	if id == "" {
+		return m.gen.Load(), out
+	}
 	for _, u := range m.users {
 		if u.cfg.Routes == config.RoutesDirect || u.cfg.Key == m.master {
 			continue
 		}
-		out = append(out, tunproto.RelayUser{Name: u.cfg.Name, Key: tunproto.RelayAuthKey(u.cfg.Key, name)})
+		out = append(out, tunproto.RelayUser{Name: u.cfg.Name, Key: tunproto.RelayAuthKey(u.cfg.Key, id)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return m.gen.Load(), out
@@ -433,7 +453,7 @@ func (m *Manager) Relayed(via *Session, name, device, src, keyID string) *Sessio
 	if u == nil || u.cfg.Routes == config.RoutesDirect {
 		return nil
 	}
-	if keyID == "" || keyID != tunproto.KeyID(tunproto.RelayAuthKey(u.cfg.Key, via.relay.cfg.Name)) {
+	if keyID == "" || keyID != tunproto.KeyID(tunproto.RelayAuthKey(u.cfg.Key, via.relay.cfg.ID)) {
 		return nil // no key named, a key of no relay of this user, or a reset one
 	}
 	// What the relay says of the app is checked: an address, or nothing.

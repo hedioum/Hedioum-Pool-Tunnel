@@ -274,12 +274,19 @@ func (e *engine) usable(rs []pairing.Route) []pairing.Route {
 // its own for relays yet).
 var errOwnerKeyToRelay = coded(CodeUnreachable, errors.New("the server's own key is not used through a relay"))
 
+// errRelayNoID: a relay route without an id (a token from before relay ids) has no key
+// to log in with; the server's next answer brings it.
+var errRelayNoID = coded(CodeUnreachable, errors.New("this relay route has no id; connect directly once, or ask for a new token"))
+
 // node is routeNode with the key route r dials with. On a relay that is the key derived
-// for that relay (tunproto.RelayAuthKey) from the user's key, or from this device's own
-// user's on the owner's server; the owner's key itself never goes to a relay.
+// for that relay's id (tunproto.RelayAuthKey) from the user's key, or from this device's
+// own user's on the owner's server; the owner's key itself never goes to a relay.
 func (e *engine) node(r pairing.Route, addr netip.Addr) (config.ForeignNode, error) {
 	n := routeNode(e.base, r, addr)
 	if r.Kind == pairing.RouteRelay {
+		if r.ID == "" {
+			return config.ForeignNode{}, errRelayNoID
+		}
 		key := n.AuthToken
 		if e.cfg.Owner {
 			if e.cfg.RelayKey == "" {
@@ -287,7 +294,7 @@ func (e *engine) node(r pairing.Route, addr netip.Addr) (config.ForeignNode, err
 			}
 			key = e.cfg.RelayKey
 		}
-		n.AuthToken = tunproto.RelayAuthKey(key, r.Name)
+		n.AuthToken = tunproto.RelayAuthKey(key, r.ID)
 		// The device id comes from the key itself, so one phone is one device on every
 		// route of the user.
 		n.DeviceKey = key

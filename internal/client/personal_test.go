@@ -118,7 +118,7 @@ func TestPersonalRelayKey(t *testing.T) {
 
 	e := &engine{cfg: EngineConfig{Owner: true, RelayKey: srv.Personal.Key}, base: config.ForeignNode{AuthToken: testKey}}
 	a := netip.MustParseAddr("203.0.113.5")
-	if n, err := e.node(relayRoute("a", "203.0.113.5"), a); err != nil || n.AuthToken != tunproto.RelayAuthKey(srv.Personal.Key, "a") {
+	if n, err := e.node(relayRoute("a", "203.0.113.5"), a); err != nil || n.AuthToken != tunproto.RelayAuthKey(srv.Personal.Key, relayID("a")) {
 		t.Fatal("the relay route dials without this device's own key derived for the relay")
 	}
 	if n, err := e.node(directRoute("198.51.100.4"), a); err != nil || n.AuthToken != testKey {
@@ -136,8 +136,19 @@ func TestPersonalRelayKey(t *testing.T) {
 	}
 	// A user's token: relays dial with the user's key derived for each relay.
 	u := &engine{base: config.ForeignNode{AuthToken: testKey}}
-	if n, err := u.node(relayRoute("a", "203.0.113.5"), a); err != nil || n.AuthToken != tunproto.RelayAuthKey(testKey, "a") || n.AuthToken == testKey {
+	if n, err := u.node(relayRoute("a", "203.0.113.5"), a); err != nil || n.AuthToken != tunproto.RelayAuthKey(testKey, relayID("a")) || n.AuthToken == testKey {
 		t.Fatalf("a user's relay key %q", n.AuthToken)
+	}
+	// The key comes from the relay's id, not its name: a relay added again under its
+	// name (a new id) gets another key, and a route without an id gets none.
+	again := relayRoute("a", "203.0.113.5")
+	again.ID = relayID("a again")
+	if n, err := u.node(again, a); err != nil || n.AuthToken != tunproto.RelayAuthKey(testKey, again.ID) {
+		t.Fatalf("a relay added again: %q %v", n.AuthToken, err)
+	}
+	again.ID = ""
+	if n, err := u.node(again, a); err == nil || n.AuthToken != "" {
+		t.Fatalf("a relay route without an id dialed with %q", n.AuthToken)
 	}
 	// The personal key never goes into the token the server is shared or managed with.
 	if tk, _, _ := pairing.Decode(srv.Token); tk.AuthKey != testKey {

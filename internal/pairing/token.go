@@ -37,6 +37,7 @@ type Token struct {
 type Route struct {
 	Kind      string         `json:"kind"`           // RouteDirect or RouteRelay
 	Name      string         `json:"name,omitempty"` // the relay's name, for the apps
+	ID        string         `json:"rid,omitempty"`  // a relay's id: the app's key for it is derived from it
 	Host      string         `json:"host,omitempty"` // a name or address
 	IPs       []string       `json:"ips,omitempty"`  // tried in order after Host
 	SNI       string         `json:"sni,omitempty"`

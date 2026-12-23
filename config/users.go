@@ -54,6 +54,10 @@ const (
 type Relay struct {
 	Name string `json:"name"`
 	Key  string `json:"key"` // 32 hex: the relay principal's auth key, never a user's or the owner's
+	// ID (32 hex) is what the users' keys for this relay are derived from
+	// (tunproto.RelayAuthKey). It is new for every relay added, so a relay removed and
+	// added again under the same name accepts none of the keys the old one held.
+	ID string `json:"id,omitempty"`
 	// What app tokens and the Account stream advertise for this relay.
 	Host    string         `json:"host,omitempty"` // a name or address the apps dial
 	IPs     []string       `json:"ips,omitempty"`  // addresses tried after Host (NAT: the public ones)

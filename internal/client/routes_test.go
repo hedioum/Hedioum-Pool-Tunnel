@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +23,13 @@ import (
 )
 
 func relayRoute(name, host string, ips ...string) pairing.Route {
-	return pairing.Route{Kind: pairing.RouteRelay, Name: name, Host: host, IPs: ips, SNI: "relay.example", Endpoints: map[string]int{"tls": 8443}}
+	return pairing.Route{Kind: pairing.RouteRelay, Name: name, ID: relayID(name), Host: host, IPs: ips, SNI: "relay.example", Endpoints: map[string]int{"tls": 8443}}
+}
+
+// relayID is the id the test relay called name has.
+func relayID(name string) string {
+	h := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(h[:16])
 }
 
 func directRoute(host string) pairing.Route {
@@ -236,6 +244,12 @@ func TestMergeRoutes(t *testing.T) {
 	}
 	if _, changed := mergeRoutes(got, learned); changed {
 		t.Error("the same routes counted as a change")
+	}
+	// A relay added again under its name: the new id replaces the old.
+	readded := []pairing.Route{relayRoute("a", "relay-a.example"), relayRoute("new", "198.51.100.6")}
+	readded[0].ID = relayID("a again")
+	if now, changed := mergeRoutes(got, readded); !changed || now[1].ID != readded[0].ID {
+		t.Errorf("the new id was not taken: %+v", now)
 	}
 }
 

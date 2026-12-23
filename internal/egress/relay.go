@@ -55,11 +55,11 @@ func reloadRelays() {
 		slog.Error("the relays file cannot be used; only its removals apply", "path", config.RelaysPath(), "err", err)
 		keep := map[string]bool{}
 		for _, r := range f.Relays {
-			keep[r.Key] = true
+			keep[r.Key+"|"+r.ID] = true
 		}
 		var still []config.Relay
 		for _, r := range accounts.Relays() {
-			if keep[r.Key] {
+			if keep[r.Key+"|"+r.ID] {
 				still = append(still, r)
 			}
 		}

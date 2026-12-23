@@ -72,13 +72,14 @@ func KeyID(key string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// RelayAuthKey is the key an app logs in to relay name with instead of its own key:
+// RelayAuthKey is the key an app logs in to a relay with instead of its own key:
 // HKDF-SHA256 of the user's key (as written) with "hedioum relay auth v1|" and the
-// relay's name, as 32 hex. The foreign syncs each relay only these keys, and accepts
+// relay's id (random, new for every relay added: a relay added again under an old name
+// accepts none of the old one's keys), as 32 hex. The foreign syncs each relay only these keys, and accepts
 // only a user's own key on its direct pipes, so a seized relay holds nothing that opens
 // the foreign or reads a user's direct sessions, nor a key of another relay.
-func RelayAuthKey(userKey, relayName string) string {
-	k, err := hkdf.Key(sha256.New, []byte(userKey), nil, "hedioum relay auth v1|"+relayName, 16)
+func RelayAuthKey(userKey, relayID string) string {
+	k, err := hkdf.Key(sha256.New, []byte(userKey), nil, "hedioum relay auth v1|"+relayID, 16)
 	if err != nil {
 		panic(err) // a fixed hash and length: never
 	}

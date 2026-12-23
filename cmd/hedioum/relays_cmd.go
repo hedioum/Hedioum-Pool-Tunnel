@@ -194,12 +194,13 @@ func splitList(s string) []string {
 	return out
 }
 
-// newRelay makes the relay the flags describe, with a new key.
+// newRelay makes the relay the flags describe, with a new key and a new id (so a relay
+// added again under an old name accepts none of the old one's keys).
 func newRelay(cfg *config.AppConfig, list []config.Relay, name string, f relayFlagSet) (config.Relay, error) {
 	if config.RelayIndex(list, name) >= 0 {
 		return config.Relay{}, fmt.Errorf("relay %q already exists", name)
 	}
-	r := config.Relay{Name: name, Key: users.NewKey(), Host: strings.TrimSpace(*f.host), SNI: strings.TrimSpace(*f.sni),
+	r := config.Relay{Name: name, Key: users.NewKey(), ID: config.NewRelayID(), Host: strings.TrimSpace(*f.host), SNI: strings.TrimSpace(*f.sni),
 		Created: time.Now().UTC().Truncate(time.Second)}
 	r.IPs = splitList(*f.ips)
 	if r.Host == "" && len(r.IPs) == 0 {
