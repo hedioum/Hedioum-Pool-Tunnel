@@ -183,6 +183,8 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 		}
 		if s.silentFor(now) > stallSuspect || s.health.avoid.Load() {
 			score += 1e6 // a bad pipe takes a stream only when every pipe is bad
+		} else if np.capAdaptive && s.ShouldRetire() {
+			score += 1e3 // it drains at the next check: a download would end on a pipe on its way out
 		}
 		if best == nil || score < bestScore {
 			best, bestScore = s, score
@@ -210,7 +212,7 @@ const (
 func capRoom(s *YamuxSession) float64 {
 	c := float64(s.CurrentCap())
 	room := c - s.getLoad()
-	if at := s.freedAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < warmHold {
+	if at := s.freedAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < warmHold && !s.health.avoid.Load() && !s.IsDraining() {
 		room += float64(s.freedKbps.Load()) / 1000
 	}
 	return min(max(room, 0), c)

@@ -144,6 +144,13 @@ func TestNewDownloadGetsTheWarmPipe(t *testing.T) {
 	if got := np.pickFor(nil, "alice"); got != coldPipe {
 		t.Fatal("the hold did not end")
 	}
+	// A warm pipe on its way out (its lifetime or byte budget used up: it drains at the
+	// next check) does not draw the next download.
+	warmPipe.streamEnded(80<<20, 10*time.Second)
+	warmPipe.retireAfter = time.Nanosecond
+	if got := np.pickFor(nil, "alice"); got != coldPipe {
+		t.Fatal("the next download went to a pipe about to drain")
+	}
 }
 
 func TestRelayUDPPipes(t *testing.T) {
