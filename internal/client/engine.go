@@ -610,9 +610,8 @@ func (e *engine) supervise(ctx context.Context) error {
 		} else if noPipe.IsZero() {
 			noPipe = time.Now()
 		}
-		if e.autoSwitches() && switchDue(e.hub.DialFailures(), noPipe, time.Now()) {
-			slog.Warn("the route stopped working, trying the next", "route", routeKey(*e.using))
-			e.picker.next()
+		if e.autoSwitches() && switchDue(e.failedDials(), noPipe, time.Now()) {
+			e.leaveRoute()
 			if err := e.reconnect(ctx); err != nil {
 				return err
 			}

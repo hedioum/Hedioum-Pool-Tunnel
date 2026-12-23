@@ -102,6 +102,9 @@ func (h *LocalHub) probe(gentle bool) {
 	}
 	var wg sync.WaitGroup
 	for _, ep := range cur.dialer.node.Endpoints {
+		if h.cur.Load() != cur {
+			break // the pool moved to another node: these ports are not used any more
+		}
 		if pipes[ep.Mimic] > 0 {
 			continue
 		}
@@ -115,6 +118,9 @@ func (h *LocalHub) probe(gentle bool) {
 		}
 		try := func() {
 			for range tries {
+				if h.cur.Load() != cur {
+					return
+				}
 				rtt, err := ProbeEndpoint(ep, cur.dialer.node.AuthToken)
 				if err == nil {
 					cur.dialer.recordSuccess(ep.Target)

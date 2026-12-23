@@ -161,7 +161,7 @@ func (s *Store) Add(name, token string) (Server, error) {
 	srv := Server{ID: hex.EncodeToString(id[:]), Name: name, Token: token}
 	replaced := false
 	for i, old := range s.Servers {
-		if o, err := ParseToken(old.Token); err == nil && o.TargetIP == node.TargetIP {
+		if sameServer(old.Token, token) {
 			srv.ID, srv.Setup = old.ID, old.Setup
 			// A new token brings its own routes; the user's choice stays while it names one.
 			if _, ok := findRoute(srv.routes(), old.Route); ok {
@@ -176,6 +176,26 @@ func (s *Store) Add(name, token string) (Server, error) {
 	}
 	s.Active = srv.ID
 	return srv, nil
+}
+
+// sameServer reports whether two tokens open the same server: the same direct address
+// when both name one, else the same first address and key (one relay can serve several
+// servers, so its address alone says nothing).
+func sameServer(a, b string) bool {
+	ta, va, err := pairing.Decode(a)
+	if err != nil || !va {
+		return false
+	}
+	tb, vb, err := pairing.Decode(b)
+	if err != nil || !vb {
+		return false
+	}
+	da, okA := findRoute(tokenRoutes(ta), RouteDirect)
+	db, okB := findRoute(tokenRoutes(tb), RouteDirect)
+	if okA && okB {
+		return da.Host == db.Host
+	}
+	return ta.ExitIP == tb.ExitIP && ta.AuthKey == tb.AuthKey
 }
 
 // SetRoute changes how server id is reached: "auto", "direct" or "relay:NAME", which

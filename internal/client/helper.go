@@ -503,6 +503,9 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 					h.rememberRoute(id, ev.PinRoute, ev.Resolved)
 				}
 			}
+			if ev.Account != nil && len(ev.Account.Routes) > 0 {
+				h.learnRoutes(id, ev.Account.Routes, ev.Route)
+			}
 			ev.Server, ev.Tun, ev.Pin, ev.PinRoute, ev.PinAsk, ev.Resolved = "", "", nil, "", false, nil
 			h.publish(ev)
 			if ask {
@@ -571,17 +574,6 @@ func (h *Helper) publish(ev Event) {
 	}
 	h.event = ev
 	h.remember(ev.ServerVer)
-	if ev.Account != nil && len(ev.Account.Routes) > 0 {
-		using := ""
-		if ev.Route != nil {
-			using = routeKey(pairing.Route{Kind: ev.Route.Kind, Name: ev.Route.Name})
-		}
-		if h.store.learnRoutes(h.store.Active, ev.Account.Routes, using) {
-			if err := h.store.Save(); err != nil {
-				slog.Warn("could not save the server's routes", "err", err)
-			}
-		}
-	}
 	if ev.State == StateConnected {
 		h.upd.connected()
 	}
@@ -601,6 +593,21 @@ func (h *Helper) remember(v *ServerVer) {
 		srv.Seen = v
 		if err := h.store.Save(); err != nil {
 			slog.Warn("could not save the server's version", "err", err)
+		}
+	}
+}
+
+// learnRoutes saves the routes the Account of server id named, keeping the one in use.
+func (h *Helper) learnRoutes(id string, learned []pairing.Route, using *RouteInUse) {
+	key := ""
+	if using != nil {
+		key = routeKey(pairing.Route{Kind: using.Kind, Name: using.Name})
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.store.learnRoutes(id, learned, key) {
+		if err := h.store.Save(); err != nil {
+			slog.Warn("could not save the server's routes", "err", err)
 		}
 	}
 }

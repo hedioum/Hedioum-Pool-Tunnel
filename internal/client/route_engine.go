@@ -51,10 +51,30 @@ func (e *engine) autoSwitches() bool {
 	return e.picker != nil && e.picker.auto && len(e.picker.order) > 1 && e.using != nil
 }
 
+// failedDials counts the whole dials in a row that failed while the pool has no pipe:
+// with pipes up, a failed top-up is no reason to leave a route that works.
+func (e *engine) failedDials() int {
+	if e.hub.Stats().ActiveConns > 0 {
+		return 0
+	}
+	return e.hub.DialFailures()
+}
+
+// leaveRoute moves auto to the next route after the one in use failed, unless the
+// network is gone or another one: then every route looks dead, and the route that
+// worked stays first.
+func (e *engine) leaveRoute() bool {
+	if n, err := e.conf.Current(); err != nil || n.id() != e.network.id() {
+		return false
+	}
+	slog.Warn("the route stopped working, trying the next", "route", routeKey(*e.using))
+	return e.picker.next()
+}
+
 // giveUpRoute is true while connecting when auto has another route to try and this one
 // failed routeDialFailures whole dials in a row.
 func (e *engine) giveUpRoute() bool {
-	return e.autoSwitches() && e.hub.DialFailures() >= routeDialFailures
+	return e.autoSwitches() && e.failedDials() >= routeDialFailures
 }
 
 // underLock reports whether the kill switch may hold the network now, so that the
@@ -199,6 +219,9 @@ func (e *engine) connect(ctx context.Context, ln net.Listener) (string, error) {
 	var last error
 	for range max(1, len(e.picker.order)) {
 		r, _ := e.picker.current()
+		if e.hub != nil {
+			e.hub.Suspend() // no pipe of the old pool while the lock moves and r is tried
+		}
 		node, err := e.prepare(ctx, r)
 		if err == nil {
 			if e.hub == nil {

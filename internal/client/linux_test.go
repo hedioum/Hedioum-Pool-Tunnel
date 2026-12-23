@@ -241,3 +241,17 @@ func TestAnswerStepsAroundTheService(t *testing.T) {
 		t.Error("a bad request was accepted")
 	}
 }
+
+// The lock lets the pipes reach every address of the route in use, of both families.
+func TestLinuxLockRouteAddresses(t *testing.T) {
+	s := lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1", "198.51.100.2", "2001:db8::1"}, Route: "relay:a", Tun: tunDevice}
+	r := s.nftRules()
+	if !strings.Contains(r, "meta mark 0x6843 ip daddr { 198.51.100.1, 198.51.100.2 } meta l4proto tcp accept") ||
+		!strings.Contains(r, "meta mark 0x6843 ip6 daddr { 2001:db8::1 } meta l4proto tcp accept") {
+		t.Error(r)
+	}
+	s.Servers = []string{"198.51.100.1"}
+	if r := s.nftRules(); strings.Contains(r, "0x6843 ip6") {
+		t.Error(r)
+	}
+}

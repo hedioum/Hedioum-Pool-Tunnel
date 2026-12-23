@@ -245,7 +245,21 @@ func TestAccountRoutesSaved(t *testing.T) {
 		t.Fatal(r.Error)
 	}
 	acc := &Account{User: "sara", Routes: []pairing.Route{relayRoute("b", "198.51.100.2")}}
-	h.publish(Event{State: StateConnected, Account: acc, Route: &RouteInUse{Kind: pairing.RouteRelay, Name: "a", Host: "198.51.100.1"}})
+	in := make(chan Event)
+	h.spawn = func(ctx context.Context, _ EngineConfig, emit func(Event)) error {
+		for {
+			select {
+			case ev := <-in:
+				emit(ev)
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	}
+	h.handle(Request{Cmd: "up"})
+	in <- Event{State: StateConnected, Account: acc, Route: &RouteInUse{Kind: pairing.RouteRelay, Name: "a", Host: "198.51.100.1"}}
+	waitState(t, h, StateConnected)
+	in <- Event{State: StateConnected} // the one before has been handled once this is taken
 	srv := h.status().Servers[0]
 	if !slices.Equal(keys(srv.Routes), []string{"relay:b", "relay:a"}) {
 		t.Fatalf("%v", keys(srv.Routes))
@@ -255,10 +269,12 @@ func TestAccountRoutesSaved(t *testing.T) {
 		t.Fatalf("not saved: %+v %v", s.Servers, err)
 	}
 	// An Account of a server before v0.14 changes nothing.
-	h.publish(Event{State: StateConnected, Account: &Account{User: "sara"}})
+	in <- Event{State: StateConnected, Account: &Account{User: "sara"}}
+	in <- Event{State: StateConnected}
 	if got := keys(h.status().Servers[0].Routes); len(got) != 2 {
 		t.Errorf("%v", got)
 	}
+	h.handle(Request{Cmd: "down"})
 }
 
 func TestLockCoversTheRoute(t *testing.T) {
@@ -389,19 +405,22 @@ func TestEngineRouteFailover(t *testing.T) {
 	defer ingress.SetPhysicalDialer(nil)
 	probed := []string{}
 	probeRoute = func(n config.ForeignNode) (time.Duration, error) {
+		mu.Lock()
+		dials = append(dials, "probe "+n.TargetIP)
+		mu.Unlock()
 		probed = append(probed, n.TargetIP)
-		if n.TargetIP == "198.51.100.2" {
+		if n.TargetIP == "198.51.100.2" || n.TargetIP == "203.0.113.10" && len(probed) > 4 {
 			return 30 * time.Millisecond, nil
 		}
 		return 0, errors.New("silent")
 	}
 	defer func() { probeRoute = defaultProbeRoute }()
 
-	rs := []pairing.Route{directRoute("203.0.113.9"), relayRoute("a", "relay.example")}
+	rs := []pairing.Route{directRoute("server.example"), relayRoute("a", "relay.example")}
 	node, _ := ParseToken(testToken("203.0.113.9"))
 	e := newEngine(EngineConfig{Token: testToken("203.0.113.9"), Settings: DefaultSettings()}, func(Event) {})
 	e.base, e.routes, e.resolved = node, rs, map[string][]string{}
-	e.lookup = fakeLookup(map[string][]string{"ip4 relay.example": {"198.51.100.1", "198.51.100.2"}})
+	e.lookup = fakeLookup(map[string][]string{"ip4 relay.example": {"198.51.100.1", "198.51.100.2"}, "ip4 server.example": {"203.0.113.9", "203.0.113.10"}})
 	e.picker = newRoutePicker(rs, RouteAuto, "")
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -409,7 +428,7 @@ func TestEngineRouteFailover(t *testing.T) {
 	}
 	e.measureRoutes(context.Background())
 	// The direct route did not answer; the relay did, at its second address.
-	if r, _ := e.picker.current(); routeKey(r) != "relay:a" || fmt.Sprint(probed) != "[203.0.113.9 198.51.100.1 198.51.100.2]" {
+	if r, _ := e.picker.current(); routeKey(r) != "relay:a" || fmt.Sprint(probed) != "[203.0.113.9 203.0.113.10 198.51.100.1 198.51.100.2]" {
 		t.Fatalf("measured %v, first %s", probed, routeKey(r))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -420,15 +439,84 @@ func TestEngineRouteFailover(t *testing.T) {
 	e.hub.Close()
 	mu.Lock()
 	defer mu.Unlock()
-	// Every dial to the relay comes before every dial to the server itself.
-	first := slices.IndexFunc(dials, func(a string) bool { return strings.HasPrefix(a, "203.0.113.9:") })
-	if first < 3 {
-		t.Fatalf("dials %v", dials)
+	// The relay's pool dials first; once the server itself is tried (a handshake per
+	// address, then its pool at the address that answered), nothing goes to the relay.
+	pool := slices.Index(dials, "198.51.100.2:8443")
+	direct := slices.Index(dials[max(pool, 0):], "probe 203.0.113.9") + max(pool, 0)
+	if pool < 0 || direct < pool {
+		t.Fatalf("dials %q", dials)
 	}
-	for i, a := range dials {
+	for i, a := range dials[pool:] {
 		relay := a == "198.51.100.2:8443"
-		if i < first && !relay || i >= first && !strings.HasPrefix(a, "203.0.113.9:") {
-			t.Fatalf("dial %d to %s: %v", i, a, dials)
+		if pool+i < direct && !relay || pool+i >= direct && relay {
+			t.Fatalf("dial %d to %s: %q", pool+i, a, dials)
 		}
+	}
+	if !slices.Contains(dials[direct:], "203.0.113.10:443") || slices.Contains(dials[direct:], "203.0.113.9:443") {
+		t.Errorf("the server's pool is not at the address that answered: %q", dials[direct:])
+	}
+}
+
+// Without the network every route looks dead: the one that worked stays.
+func TestOfflineKeepsTheRoute(t *testing.T) {
+	online := true
+	conf := &NetConf{run: func(_, name string, _ ...string) (string, error) {
+		if !online {
+			return "", errors.New("no network")
+		}
+		return "<dictionary> {\n  PrimaryInterface : en0\n  Router : 192.168.1.1\n}\n", nil
+	}, journal: filepath.Join(t.TempDir(), "j")}
+	rs := []pairing.Route{directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1")}
+	e := newEngine(EngineConfig{Token: testToken("203.0.113.9"), Settings: DefaultSettings(), System: nil}, func(Event) {})
+	e.conf = conf
+	e.picker = newRoutePicker(rs, RouteAuto, "direct")
+	r, _ := e.picker.current()
+	e.using = &r
+	var err error
+	if e.network, err = conf.Current(); err != nil {
+		t.Fatal(err)
+	}
+	online = false
+	if e.leaveRoute() {
+		t.Error("left the route while offline")
+	}
+	online = true
+	if !e.leaveRoute() {
+		t.Error("kept a route that failed on a working network")
+	}
+	if r, _ := e.picker.current(); routeKey(r) != "relay:a" {
+		t.Errorf("now on %s", routeKey(r))
+	}
+}
+
+// Under the lock the network's DNS is never asked when an address is known.
+func TestNoLookupUnderTheLock(t *testing.T) {
+	e := newEngine(EngineConfig{Token: testToken("203.0.113.9"), Settings: DefaultSettings(),
+		Pinned: []string{"198.51.100.1"}, PinnedRoute: "relay:a"}, func(Event) {})
+	e.resolved = map[string][]string{"direct": {"203.0.113.9"}}
+	e.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Error("looked a name up under the lock")
+		return nil, errors.New("no")
+	}
+	if got := e.addrsOf(context.Background(), relayRoute("a", "relay.example")); fmt.Sprint(got) != "[198.51.100.1]" {
+		t.Errorf("relay: %v", got)
+	}
+	if got := e.addrsOf(context.Background(), directRoute("server.example")); fmt.Sprint(got) != "[203.0.113.9]" {
+		t.Errorf("direct: %v", got)
+	}
+}
+
+// One relay may serve several servers: its address alone does not make two tokens one.
+func TestSameServer(t *testing.T) {
+	relayOnly := func(key string) string {
+		return pairing.Encode(pairing.Token{ExitIP: "198.51.100.1", AuthKey: key, Endpoints: map[string]int{"tls": 8443}, Routes: []pairing.Route{relayRoute("a", "198.51.100.1")}})
+	}
+	other := "fedcba9876543210fedcba9876543210"
+	if sameServer(relayOnly(testKey), relayOnly(other)) || !sameServer(relayOnly(testKey), relayOnly(testKey)) {
+		t.Error("relay-only tokens")
+	}
+	a := routedToken("198.51.100.1", relayRoute("a", "198.51.100.1"), directRoute("203.0.113.9"))
+	if !sameServer(a, testToken("203.0.113.9")) || sameServer(a, testToken("203.0.113.10")) {
+		t.Error("tokens with the server's own address")
 	}
 }
