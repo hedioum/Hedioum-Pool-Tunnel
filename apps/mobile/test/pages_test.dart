@@ -204,6 +204,7 @@ void main() {
     expect(find.text('This owner\'s device'), findsOneWidget);
     await tester.tap(find.text('owner-1a2b'));
     await tester.pumpAndSettle();
+    expect(find.text('Show token'), findsNothing); // never handed on
     await tester.scrollUntilVisible(find.text('Remove user'), 100, scrollable: find.byType(Scrollable).last);
     await tester.tap(find.text('Remove user'));
     await tester.pumpAndSettle();

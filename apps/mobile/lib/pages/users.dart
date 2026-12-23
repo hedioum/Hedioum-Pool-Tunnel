@@ -88,7 +88,9 @@ class _UsersPageState extends State<UsersPage> {
     final r = await _admin(admin);
     if (r['ok'] != true) return;
     await _load();
-    if (admin['op'] == 'reset_key' && mounted) goTo(context, SharePage(model, widget.server, user: admin['name']));
+    // A user of the owner's own device is never handed on: it takes its new key itself.
+    final personal = RegExp(r'^owner-[0-9a-f]{4}$').hasMatch('${admin['name']}');
+    if (admin['op'] == 'reset_key' && mounted && !personal) goTo(context, SharePage(model, widget.server, user: admin['name']));
   }
 
   Future<void> _add(T t) async {
@@ -343,15 +345,17 @@ class _EditSheetState extends State<_EditSheet> {
             const SizedBox(height: Sp.s),
             FilledButton(onPressed: _save, child: Text(u == null ? t('Add', 'افزودن') : t('Save', 'ذخیره'))),
             if (u != null) ...[
-              const SizedBox(height: Sp.s),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.qr_code),
-                label: Text(t('Show token', 'نمایش توکن')),
-                onPressed: () {
-                  Navigator.pop(context);
-                  goTo(context, SharePage(widget.model!, widget.server!, user: u.name));
-                },
-              ),
+              if (!u.personal) ...[
+                const SizedBox(height: Sp.s),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.qr_code),
+                  label: Text(t('Show token', 'نمایش توکن')),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    goTo(context, SharePage(widget.model!, widget.server!, user: u.name));
+                  },
+                ),
+              ],
               const SizedBox(height: Sp.s),
               Row(
                 children: [

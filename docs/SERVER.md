@@ -126,8 +126,8 @@ neither learns the names nor answers them with a block page.
   answer over the direct route only (a relay could answer in its stead). That answer never
   changes the direct route: it comes from the token. Through a relay the account answer
   names only that relay. A relay-only user's app learns nothing and keeps the relays of
-  its token: give such a user a new token when the relays change. Older apps keep using
-  the first route of the token.
+  its token: give such a user a new token when the relays change. Apps older than v0.14
+  cannot log in to a relay: they use the token's first route, which must be the foreign.
 - **The foreign's own address for the apps:** the domain when there is one, else the address
   in the last relay token (`relays add`, auto-detected or `--public-ip`). It is kept in
   `relays.json` as `direct_host`.
@@ -158,19 +158,22 @@ neither learns the names nor answers them with a block page.
 ### A relay was seized or is no longer trusted
 
     sudo hedioum-tunnel relays remove tehran
+    sudo hedioum-tunnel users reset-key NAME      # each user whose app lists that relay
 
-- Its pipes close at once and its relay token stops working.
-- **What it held:** the keys derived for it, never the users' own keys or yours. The users'
-  direct connections (and their tokens) stay safe: nothing a relay holds opens the foreign
-  or reads a direct session, and the keys do not work on another relay. Users who reached
-  the server only through that relay need a new token naming another relay.
+- Its pipes to the foreign close at once and its relay token stops working.
+- **What it held:** the keys derived for it, never the users' own keys or yours. Nothing
+  it holds opens the foreign or reads a user's direct sessions, and the keys do not work
+  on another relay.
+- **What it can still do:** apps that list it keep dialing it, and it can still let them
+  in (it has their keys for it), though it can no longer carry anything to the foreign.
+  So reset the key of every user whose token or app lists that relay (at least the
+  relay-only ones, who reach the server through relays alone): their new tokens no
+  longer name it. Never give a new relay the name of a removed one: the keys are derived
+  from the name, so the old box's keys would work on it again.
 - **What it could see:** a relay ends the mimic layer, so the traffic it carried was
-  visible to it (where each stream went, and the bytes of anything not encrypted end to end,
-  such as plain HTTP). It never had the users' keys, so it could not decrypt anything sent
-  over their direct routes.
-- To be safe, reset the keys of the users who used it (`users reset-key NAME`) only if the
-  box may have been tampered with before you trusted it; it is not needed for the reasons
-  above.
+  visible to it (where each stream went, and the bytes of anything not encrypted end to
+  end, such as plain HTTP). It never had the users' keys, so it saw nothing of their
+  direct routes.
 
 ### 2. On the relay box: set it up
 
@@ -184,9 +187,10 @@ neither learns the names nor answers them with a block page.
 
       hedioum-tunnel relays set tehran --ports ssh=22,tls=443,postgres=5432
 
-  Run it on the foreign; the apps learn the relay's real ports on their next connect. The
-  host given at `relays add` (a name, a CDN, a NAT address) is kept unless the line says
-  `--host`.
+  Run it on the foreign before you hand out tokens: apps learn a relay's ports later only
+  from the foreign's answer over the direct route (a relay-only user's app never does).
+  The host given at `relays add` (a name, a CDN, a NAT address) is kept unless the line
+  says `--host`.
 - **Behind NAT** (a box whose public address is not on its interface): pass `--public-ip`
   with the public address, or set `--host` on the foreign to the name or address the apps
   can reach. Forward the relay's mimic ports from the public address to the box.

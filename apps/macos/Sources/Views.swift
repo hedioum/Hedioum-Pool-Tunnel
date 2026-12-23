@@ -1104,7 +1104,8 @@ struct UsersPage: View {
         guard let r, r.ok else { return }
         editing = nil
         await load()
-        if op == "reset_key" { model.shareUser = u.name; page = .share }
+        // A user of the owner's own device is never handed on: it takes its new key itself.
+        if op == "reset_key" && !u.personal { model.shareUser = u.name; page = .share }
     }
 
     private func field(_ label: String, _ text: Binding<String>, _ hint: String) -> some View {
@@ -1142,8 +1143,10 @@ struct UsersPage: View {
             }
             .disabled(model.busy)
             if let u {
-                Button { model.shareUser = u.name; page = .share } label: { Label(t("Show token", "نمایش توکن"), systemImage: "qrcode") }
-                    .buttonStyle(OutlinedStyle())
+                if !u.personal {
+                    Button { model.shareUser = u.name; page = .share } label: { Label(t("Show token", "نمایش توکن"), systemImage: "qrcode") }
+                        .buttonStyle(OutlinedStyle())
+                }
                 switch asking ?? "" {
                 case "reset_usage": confirm(t("Set \(u.name)'s used traffic back to zero?", "حجم مصرف‌شده‌ی \(u.name) صفر شود؟"), "reset_usage", u)
                 case "reset_key": confirm(t("Give \(u.name) a new token? The old one stops working.", "به \(u.name) توکن جدید داده شود؟ توکن قبلی دیگر کار نمی‌کند."), "reset_key", u)
