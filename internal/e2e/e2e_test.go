@@ -148,8 +148,8 @@ func TestForgeriesRefused(t *testing.T) {
 		t.Errorf("plain stream: %v", s.err)
 	}
 
-	// A replayed hello: the foreign answers, but without the app's private key the
-	// relay cannot send the first record, so the stream never counts.
+	// A replayed hello: refused at once (the foreign remembers it), and even later
+	// without the app's private key the relay cannot send the first record.
 	a, b = net.Pipe()
 	rec := &tap{Conn: a}
 	got = serve(b, userKey)
@@ -161,9 +161,11 @@ func TestForgeriesRefused(t *testing.T) {
 	hello := rec.bytes()[:1+helloLen]
 	a2, b2 := net.Pipe()
 	got = serve(b2, userKey)
+	answered := make(chan bool, 1)
 	go func() {
 		_, _ = a2.Write(hello)
-		_, _ = io.ReadFull(a2, make([]byte, replyLen))
+		_, err := io.ReadFull(a2, make([]byte, replyLen))
+		answered <- err == nil
 		junk := make([]byte, 40)
 		_, _ = rand.Read(junk)
 		junk[0], junk[1] = 0, 38
@@ -172,6 +174,26 @@ func TestForgeriesRefused(t *testing.T) {
 	}()
 	if s := <-got; !errors.Is(s.err, ErrAuth) {
 		t.Errorf("replayed hello: %v", s.err)
+	}
+	b2.Close()
+	if <-answered {
+		t.Error("a replayed hello was answered")
+	}
+}
+
+// The foreign remembers a hello's key for helloWindow, per relay.
+func TestHelloWindow(t *testing.T) {
+	h := &seenHellos{seen: map[string]time.Time{}}
+	now := time.Now()
+	pub := []byte("k")
+	if !h.fresh("r1", pub, now) || h.fresh("r1", pub, now.Add(helloWindow-time.Second)) {
+		t.Fatal("a replay within the window was taken")
+	}
+	if !h.fresh("r2", pub, now) {
+		t.Fatal("the window is not per relay")
+	}
+	if !h.fresh("r1", pub, now.Add(helloWindow)) {
+		t.Fatal("remembered past the window")
 	}
 }
 

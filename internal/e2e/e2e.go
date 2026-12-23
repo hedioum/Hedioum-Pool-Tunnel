@@ -227,6 +227,9 @@ func Server(raw net.Conn, t byte, key, relayID string) (*Conn, []byte, error) {
 	if hello[0] != Version || !hmac.Equal(hello[1+pubLen:], mac(mk, []byte("c"), []byte(relayID), tb, pub)) {
 		return nil, nil, ErrAuth
 	}
+	if !hellos.fresh(relayID, pub, time.Now()) {
+		return nil, nil, ErrAuth // a replay: refused before any key exchange
+	}
 	pk, err := ecdh.X25519().NewPublicKey(pub)
 	if err != nil {
 		return nil, nil, ErrAuth
@@ -263,6 +266,41 @@ func Server(raw net.Conn, t byte, key, relayID string) (*Conn, []byte, error) {
 		return c, nil, nil
 	}
 	return c, data, nil
+}
+
+// helloWindow is how long the foreign remembers a hello's public key: one replayed
+// within it is refused at once. A replay later still fails (the relay never has the
+// app's private key); this only makes it cheap.
+const helloWindow = 60 * time.Second
+
+// maxHellos bounds the memory; past it the oldest half is forgotten.
+const maxHellos = 1 << 16
+
+// seenHellos is the hellos of the last helloWindow, per relay.
+type seenHellos struct {
+	mu   sync.Mutex
+	seen map[string]time.Time // relay id + public key
+}
+
+var hellos = &seenHellos{seen: map[string]time.Time{}}
+
+// fresh reports whether pub was not seen through relayID within helloWindow, and notes it.
+func (h *seenHellos) fresh(relayID string, pub []byte, now time.Time) bool {
+	k := relayID + "\x00" + string(pub)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if at, ok := h.seen[k]; ok && now.Sub(at) < helloWindow {
+		return false
+	}
+	if len(h.seen) >= maxHellos {
+		for key, at := range h.seen {
+			if now.Sub(at) >= helloWindow || len(h.seen) >= maxHellos/2 {
+				delete(h.seen, key)
+			}
+		}
+	}
+	h.seen[k] = now
+	return true
 }
 
 func (c *Conn) writeRecord(kind byte, data []byte) error {
