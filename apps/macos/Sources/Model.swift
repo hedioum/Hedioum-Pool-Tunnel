@@ -353,6 +353,8 @@ final class Model: ObservableObject {
     @Published var restarting = false  // or restarts it, changing nothing
     @Published private(set) var tunnelID: String?  // the server updated or restarted through the tunnel
     @Published var viaSsh = false  // the server cannot do it through the tunnel: log in instead
+    @Published var tunnelOffer: Server?  // to change through the tunnel, once the owner says yes
+    private var tunnelMisses = 0  // status updates without the job
     /// The version Hedioum was updated to since it was last seen, until the notice is closed.
     @Published var updatedTo: String?
 
@@ -491,6 +493,8 @@ final class Model: ObservableObject {
         if leaving {
             updating = false
             restarting = false
+            tunnelOffer = nil
+            viaSsh = false
         }
         stage = .form
         setupFailure = nil
@@ -582,7 +586,14 @@ final class Model: ObservableObject {
         viaSsh = false
         updating = true
         restarting = restart
-        if status.activeServer?.id == server.id, status.activeVer?.owner == true { viaTunnel(server) }
+        tunnelOffer = status.activeServer?.id == server.id && status.activeVer?.owner == true ? server : nil
+    }
+
+    /// The owner said yes to the change through the tunnel.
+    func confirmTunnel() {
+        guard let s = tunnelOffer else { return }
+        tunnelOffer = nil
+        viaTunnel(s)
     }
 
     /// Updates or restarts the server through the tunnel: the service does it with the
@@ -590,6 +601,7 @@ final class Model: ObservableObject {
     /// login form.
     private func viaTunnel(_ server: Server) {
         tunnelID = server.id
+        tunnelMisses = 0
         stage = .running("connect")
         Task {
             let r = await ask(request: ["cmd": "server-tunnel", "id": server.id, "action": restarting ? "restart" : "update"])
@@ -602,7 +614,20 @@ final class Model: ObservableObject {
     }
 
     private func followTunnel() {
-        guard let id = tunnelID, let j = status.serverJob, j.id == id else { return }
+        guard let id = tunnelID else { return }
+        guard let j = status.serverJob, j.id == id else {
+            // The service restarted and forgot the job: the server's version row tells the rest.
+            tunnelMisses += 1
+            if tunnelMisses > 5 {
+                tunnelID = nil
+                let lang = UserDefaults.standard.string(forKey: "language") ?? (Locale.preferredLanguages.first?.hasPrefix("fa") == true ? "fa" : "en")
+                let t = T(lang: Lang(rawValue: lang) ?? .en)
+                tunnelEnded(SetupEvent(code: "internal", error: t("The app lost track of the change. Check the server's version.",
+                                                                   "برنامه پیگیری تغییر را از دست داد. نسخه‌ی سرور را بررسی کنید.")))
+            }
+            return
+        }
+        tunnelMisses = 0
         guard j.done == true else {
             let step = j.step ?? "connect"
             if stage != .running(step) { stage = .running(step) }

@@ -416,6 +416,8 @@ void main() {
     expect(find.text('0.12.4'), findsOneWidget);
     await tester.tap(find.widgetWithText(TextButton, 'Update'));
     await opened();
+    await tester.tap(find.widgetWithText(FilledButton, 'Update server'));
+    await opened();
     expect(find.text('Update server'), findsOneWidget);
     expect(find.text('198.51.100.4'), findsOneWidget);
     expect(find.textContaining('cannot do this through the tunnel'), findsOneWidget);
@@ -423,6 +425,8 @@ void main() {
     await home({'protocol': 3, 'release': '0.13.1', 'latest': '0.13.1', 'owner': true});
     expect(find.widgetWithText(TextButton, 'Update'), findsNothing);
     await tester.tap(find.widgetWithText(TextButton, 'Restart'));
+    await opened();
+    await tester.tap(find.widgetWithText(FilledButton, 'Restart'));
     await opened();
     expect(find.text('Restart server'), findsOneWidget);
     expect(find.text('I have a domain for this server'), findsNothing);
@@ -471,7 +475,15 @@ void main() {
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      // No login is asked for: the service does it with the server's own key.
+      // No login is asked for, but the owner says yes first.
+      expect(find.text(restart ? 'Restart Hedioum on this server?' : 'Update Hedioum on this server?'), findsOneWidget);
+      expect(find.widgetWithText(TextField, 'Password'), findsNothing);
+      expect(link.asked.where((r) => r['cmd'] == 'server-tunnel'), isEmpty);
+      await tester.tap(find.widgetWithText(FilledButton, restart ? 'Restart' : 'Update server'));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      // The service does it with the server's own key.
       expect(link.asked.last, {'cmd': 'server-tunnel', 'id': 'a', 'action': action});
       expect(find.widgetWithText(TextField, 'Password'), findsNothing);
       expect(find.text('Step 1 of 3'), findsOneWidget);

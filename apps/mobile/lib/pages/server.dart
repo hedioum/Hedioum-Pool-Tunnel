@@ -26,12 +26,16 @@ class _ServerPageState extends State<ServerPage> {
   final _key = TextEditingController(), _domain = TextEditingController();
   bool _useKey = false, _hasDomain = false, _badFile = false;
 
-  _Stage _stage = _Stage.form;
+  late _Stage _stage = widget.tunnel != null ? _Stage.confirm : _Stage.form;
   String _step = 'connect', _hostKey = '';
   SetupEvent _found = SetupEvent({});
   SetupEvent? _failure;
   bool _updated = false; // the last run updated an existing server
+  bool _tunnelOver = false; // the try through the tunnel failed: SSH from here on
   bool _viaSsh = false; // the server cannot do it through the tunnel: log in instead
+  int _misses = 0; // status updates without the job
+
+  bool get _tunnel => widget.tunnel != null && !_tunnelOver;
 
   Model get model => widget.model;
 
@@ -42,7 +46,6 @@ class _ServerPageState extends State<ServerPage> {
     for (final c in [_host, _port, _user, _password, _key, _domain]) {
       c.addListener(() => setState(() {}));
     }
-    if (widget.tunnel != null) WidgetsBinding.instance.addPostFrameCallback((_) => _viaTunnel());
   }
 
   @override
@@ -118,8 +121,23 @@ class _ServerPageState extends State<ServerPage> {
   }
 
   void _follow() {
+    if (!mounted) return;
     final j = model.status.serverJob;
-    if (!mounted || j == null || j.id != widget.tunnel) return;
+    if (j == null || j.id != widget.tunnel) {
+      // The service restarted and forgot the job: the server's version row tells the rest.
+      if (++_misses > 5) {
+        model.removeListener(_follow);
+        final t = T(model.lang);
+        _tunnelEnded(
+          SetupEvent.failed(
+            'internal',
+            t('The app lost track of the change. Check the server\'s version.', 'برنامه پیگیری تغییر را از دست داد. نسخه‌ی سرور را بررسی کنید.'),
+          ),
+        );
+      }
+      return;
+    }
+    _misses = 0;
     if (!j.done) {
       if (j.step != _step) setState(() => _step = j.step);
       return;
@@ -130,6 +148,7 @@ class _ServerPageState extends State<ServerPage> {
 
   void _tunnelEnded(SetupEvent e) {
     model.message = null;
+    if (e.code != null) _tunnelOver = true;
     if (e.code == 'tunnel_unsupported') {
       _viaSsh = true;
       return _to(_Stage.form);
@@ -232,12 +251,12 @@ class _ServerPageState extends State<ServerPage> {
     child: Text(text, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
   );
 
-  Widget _buttons(T t, String go, VoidCallback action) => Padding(
+  Widget _buttons(T t, String go, VoidCallback action, {VoidCallback? cancel}) => Padding(
     padding: const EdgeInsets.only(top: 20),
     child: Row(
       children: [
         Expanded(
-          child: OutlinedButton(onPressed: () => _to(_Stage.form), child: Text(t('Cancel', 'انصراف'))),
+          child: OutlinedButton(onPressed: cancel ?? () => _to(_Stage.form), child: Text(t('Cancel', 'انصراف'))),
         ),
         const SizedBox(width: 12),
         Expanded(
@@ -353,6 +372,33 @@ class _ServerPageState extends State<ServerPage> {
 
   List<Widget> _confirm(T t) {
     final domain = _domain.text.trim();
+    if (_tunnel) {
+      void cancel() => Navigator.of(context).maybePop();
+      if (widget.restart) {
+        return [
+          _head(t('Restart Hedioum on this server?', 'هدیوم روی این سرور ری‌استارت شود؟')),
+          Text(
+            t(
+              'Nothing on the server changes. The tunnel drops for a few seconds and comes back by itself.',
+              'چیزی روی سرور تغییر نمی‌کند. تانل چند ثانیه قطع می‌شود و خودش برمی‌گردد.',
+            ),
+          ),
+          _buttons(t, t('Restart', 'ری‌استارت'), _viaTunnel, cancel: cancel),
+        ];
+      }
+      final v = model.status.activeVer?.latest ?? '';
+      return [
+        _head(t('Update Hedioum on this server?', 'هدیوم روی این سرور به‌روز شود؟')),
+        if (v.isNotEmpty) Ltr(child: Text(v, style: Typo.mono)),
+        Text(
+          t(
+            'The server downloads this version, checks Hedioum\'s signature and restarts with it; no login is needed. The tunnel stops for a moment. If the new version does not start, or this app cannot reach it, the server goes back to the old one by itself.',
+            'سرور این نسخه را دانلود می‌کند، امضای هدیوم را بررسی می‌کند و با آن از نو شروع می‌شود؛ ورود به سرور لازم نیست. تانل چند لحظه قطع می‌شود. اگر نسخه‌ی تازه بالا نیاید یا این برنامه به آن نرسد، سرور خودش به نسخه‌ی قبلی برمی‌گردد.',
+          ),
+        ),
+        _buttons(t, t('Update server', 'به‌روزرسانی سرور'), _viaTunnel, cancel: cancel),
+      ];
+    }
     if (widget.restart) {
       if (_found.token == null) {
         return [
@@ -442,7 +488,7 @@ class _ServerPageState extends State<ServerPage> {
     final p = Palette.of(context);
     final steps = widget.restart
         ? T.restartSteps
-        : widget.tunnel != null && !_viaSsh
+        : _tunnel
         ? T.tunnelSteps
         : T.steps;
     final now = steps.indexOf(_step).clamp(0, steps.length - 1);
