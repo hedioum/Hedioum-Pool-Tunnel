@@ -407,15 +407,7 @@ func IsClientAuth(token string, b []byte) bool {
 // the replay filter. Every key is tried, so the time taken does not tell which one
 // matched. With one key it is exactly ServerHandshake.
 func ServerHandshakeKeys(conn net.Conn, br *bufio.Reader, keys []string, filter *ReplayFilter) (*SecureConn, string, error) {
-	return ServerHandshakeMoreKeys(conn, br, keys, filter, nil)
-}
-
-// ServerHandshakeMoreKeys is ServerHandshakeKeys with a second chance: when the client's
-// first frame opens with none of keys, more (if set) may wait a little for new keys (a
-// relay's sync) and returns them; they are tried once, on the same bytes (only peeked,
-// so nothing is lost, and the replay filter has not seen them yet).
-func ServerHandshakeMoreKeys(conn net.Conn, br *bufio.Reader, keys []string, filter *ReplayFilter, more func() []string) (*SecureConn, string, error) {
-	if len(keys) == 1 && more == nil {
+	if len(keys) == 1 {
 		sc, err := ServerHandshake(conn, br, keys[0], filter)
 		return sc, keys[0], err
 	}
@@ -426,22 +418,6 @@ func ServerHandshakeMoreKeys(conn net.Conn, br *bufio.Reader, keys []string, fil
 		return nil, "", fmt.Errorf("read client salt: %w", err)
 	}
 	salt, sealed := head[:saltSize], head[saltSize:]
-	match := matchKey(keys, salt, sealed)
-	if match < 0 && more != nil {
-		if keys = more(); len(keys) > 0 {
-			match = matchKey(keys, salt, sealed)
-		}
-	}
-	if match < 0 {
-		return nil, "", ErrAuth
-	}
-	sc, err := ServerHandshake(conn, br, keys[match], filter)
-	return sc, keys[match], err
-}
-
-// matchKey is the index of the key that opens the sealed length of a first frame with
-// this salt, or -1. Every key is tried, so the time taken does not tell which one.
-func matchKey(keys []string, salt, sealed []byte) int {
 	var zero [nonceSize]byte
 	buf := make([]byte, 0, lenHdrLen)
 	match := -1
@@ -458,5 +434,9 @@ func matchKey(keys []string, salt, sealed []byte) int {
 			match = i
 		}
 	}
-	return match
+	if match < 0 {
+		return nil, "", ErrAuth
+	}
+	sc, err := ServerHandshake(conn, br, keys[match], filter)
+	return sc, keys[match], err
 }

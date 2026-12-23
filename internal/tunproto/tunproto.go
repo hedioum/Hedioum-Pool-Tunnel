@@ -15,6 +15,7 @@
 package tunproto
 
 import (
+	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -58,8 +59,8 @@ type AsHeader struct {
 	User   string `json:"u"`           // the user the app authenticated as on the relay
 	Device string `json:"d,omitempty"` // hex of the app's StreamDevice id; "" = the app named none
 	Src    string `json:"s,omitempty"` // the app's address as the relay saw it (PROXY protocol included)
-	// KeyID is KeyID of the key the app authenticated with on the relay, so the foreign
-	// refuses a key the user no longer has (a reset key) before the relay's next sync.
+	// KeyID is KeyID of the key the app authenticated with on the relay (its RelayAuthKey
+	// for that relay), so the foreign refuses a reset key before the relay's next sync.
 	// Required: the foreign closes a StreamAs without it like one of an unknown user.
 	KeyID string `json:"k,omitempty"`
 }
@@ -71,10 +72,30 @@ func KeyID(key string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// RelayAuthKey is the key an app logs in to relay name with instead of its own key:
+// HKDF-SHA256 of the user's key (as written) with "hedioum relay auth v1|" and the
+// relay's name, as 32 hex. The foreign syncs each relay only these keys, and accepts
+// only a user's own key on its direct pipes, so a seized relay holds nothing that opens
+// the foreign or reads a user's direct sessions, nor a key of another relay.
+func RelayAuthKey(userKey, relayName string) string {
+	k, err := hkdf.Key(sha256.New, []byte(userKey), nil, "hedioum relay auth v1|"+relayName, 16)
+	if err != nil {
+		panic(err) // a fixed hash and length: never
+	}
+	return hex.EncodeToString(k)
+}
+
 // SyncRequest asks the foreign for its relay users.
 type SyncRequest struct {
 	Since int64 `json:"since,omitempty"` // the generation the relay holds; 0 = send the full list
+	// Wait (seconds, at most MaxSyncWait): when Since is the current generation, the
+	// foreign holds the answer until the users change or Wait runs out (a long poll), so
+	// a user added on the foreign is known on the relay within a moment.
+	Wait int `json:"wait,omitempty"`
 }
+
+// MaxSyncWait bounds SyncRequest.Wait, in seconds.
+const MaxSyncWait = 60
 
 // SyncReply lists the users a relay may let in. It never carries the owner's key.
 type SyncReply struct {
@@ -105,7 +126,7 @@ func WriteAsHeader(w io.Writer, h AsHeader) error {
 // ReadAsHeader reads the header of a StreamAs stream (its type byte already consumed).
 func ReadAsHeader(r io.Reader) (AsHeader, error) {
 	var h AsHeader
-	if err := ReadJSON(r, &h); err != nil {
+	if err := readJSONMax(r, &h, maxAsHeader); err != nil {
 		return h, err
 	}
 	if h.User == "" {
@@ -200,10 +221,18 @@ func WriteJSON(w io.Writer, v any) error {
 }
 
 // ReadJSON reads one length-prefixed JSON frame into v.
-func ReadJSON(r io.Reader, v any) error {
+func ReadJSON(r io.Reader, v any) error { return readJSONMax(r, v, maxJSONFrame) }
+
+// maxAsHeader bounds a StreamAs header: a user name, a device id, an address and a key id.
+const maxAsHeader = 512
+
+func readJSONMax(r io.Reader, v any, max int) error {
 	var n [2]byte
 	if _, err := io.ReadFull(r, n[:]); err != nil {
 		return err
+	}
+	if int(binary.BigEndian.Uint16(n[:])) > max {
+		return errors.New("tunproto: JSON frame too long")
 	}
 	b := make([]byte, binary.BigEndian.Uint16(n[:]))
 	if _, err := io.ReadFull(r, b); err != nil {

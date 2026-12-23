@@ -9,46 +9,31 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 )
 
-// Key sync timing (tunproto.StreamRelaySync).
+// Key sync timing (tunproto.StreamRelaySync). The relay holds a long poll open on each
+// foreign: the foreign answers it when its users change (a user added there is known
+// here within a moment) or after the wait, and the relay asks again. Nothing an app or
+// a prober does on the relay's ports makes it talk to the foreign: an unknown key goes
+// to the decoy at once, like on any server.
 const (
-	// syncEvery is how often each foreign is asked for its users.
+	// syncWait is how long (seconds) the foreign may hold a long poll; a little is
+	// taken off at random each time, so two relays never share a rhythm.
+	syncWait = 50
+	// syncEvery is the pause between two polls when the foreign answered a long poll at
+	// once with no change (one that does not wait): a plain poll then.
 	syncEvery = 2 * time.Minute
-	// syncPokeGap is the shortest time between two syncs a stranger asked for: a
-	// failed handshake may be a user the relay does not know yet, or a scanner.
-	syncPokeGap = 10 * time.Second
 	// syncRetry is how soon a sync that failed is tried again.
 	syncRetry = 5 * time.Second
-	// syncTimeout bounds one sync.
+	// syncTimeout bounds one sync beyond the time the foreign may hold it.
 	syncTimeout = 15 * time.Second
 )
 
 // syncTiming is the sync rhythm of one relay (the constants above; tests shorten it).
-type syncTiming struct{ every, pokeGap, retry time.Duration }
-
-var defaultSyncTiming = syncTiming{every: syncEvery, pokeGap: syncPokeGap, retry: syncRetry}
-
-// Poke asks every upstream for its users soon, at most once per syncPokeGap each:
-// someone failed to authenticate, maybe with a key the relay has not seen yet.
-func (r *Relay) Poke() {
-	for _, u := range r.Upstreams() {
-		select {
-		case u.poke <- struct{}{}:
-		default:
-		}
-	}
+type syncTiming struct {
+	wait         int // seconds the foreign may hold a poll
+	every, retry time.Duration
 }
 
-// pokeLogin is Poke for a well-formed login with a key the relay does not know (WaitKeys).
-// It has a gap of its own: strangers' pokes (Poke) cannot hold back the sync that lets
-// a new user in, and logins cannot sync more than once per gap either.
-func (r *Relay) pokeLogin(ups []*Upstream) {
-	for _, u := range ups {
-		select {
-		case u.loginPoke <- struct{}{}:
-		default:
-		}
-	}
-}
+var defaultSyncTiming = syncTiming{wait: syncWait, every: syncEvery, retry: syncRetry}
 
 // Run keeps every upstream's list in sync until stop closes.
 func (r *Relay) Run(stop <-chan struct{}) {
@@ -57,59 +42,40 @@ func (r *Relay) Run(stop <-chan struct{}) {
 	}
 }
 
-// syncLoop syncs u at once, then every syncEvery (a little jitter, so two relays
-// never share a rhythm), sooner after a failure or a poke.
+// syncLoop fetches u's whole list at once and after every failure, then holds a long
+// poll on it: each answer with changes is applied, and the next poll starts at once.
 func (r *Relay) syncLoop(u *Upstream, stop <-chan struct{}) {
-	var last, lastLogin time.Time // the last sync, and the last one a login asked for
-	wait := time.Duration(0)
+	full := true
 	for {
-		timer := time.NewTimer(wait)
-		poked, login := false, false
 		select {
 		case <-stop:
-			timer.Stop()
 			return
-		case <-timer.C:
-		case <-u.poke:
-			timer.Stop()
-			poked = true
-		case <-u.loginPoke:
-			timer.Stop()
-			login = true
+		default:
 		}
-		since := last
-		if login {
-			since = lastLogin
+		since, wait := int64(0), 0
+		if !full {
+			u.mu.Lock()
+			since = u.gen
+			u.mu.Unlock()
+			wait = max(1, r.timing.wait-rand.IntN(max(1, r.timing.wait/5)))
 		}
-		if gap := r.timing.pokeGap - time.Since(since); (poked || login) && gap > 0 {
-			// Too soon after the last one: sync once the gap is over. That sync
-			// answers the pokes that came meanwhile too.
-			if !sleepUnless(stop, gap) {
+		began := time.Now()
+		changed, err := r.sync(u, since, wait)
+		if err != nil {
+			slog.Debug("relay: sync failed", "upstream", u.Name, "err", err)
+			full = true
+			if !sleepUnless(stop, r.timing.retry) {
+				return
+			}
+			continue
+		}
+		full = false
+		if wait > 0 && !changed && time.Since(began) < time.Duration(wait)*time.Second/2 {
+			// The foreign did not hold the poll: ask again later, not in a loop.
+			if !sleepUnless(stop, r.timing.every+time.Duration(rand.Int64N(int64(10*time.Second)))) {
 				return
 			}
 		}
-		if poked || login {
-			for _, ch := range []chan struct{}{u.poke, u.loginPoke} {
-				select {
-				case <-ch:
-					login = login || ch == u.loginPoke
-				default:
-				}
-			}
-		}
-		last = time.Now()
-		if login {
-			lastLogin = last
-			u.mu.Lock()
-			u.loginBegan = last
-			u.mu.Unlock()
-		}
-		if err := r.SyncOnce(u); err != nil {
-			slog.Debug("relay: sync failed", "upstream", u.Name, "err", err)
-			wait = r.timing.retry
-			continue
-		}
-		wait = r.timing.every + time.Duration(rand.Int64N(int64(10*time.Second)))
 	}
 }
 
@@ -124,20 +90,29 @@ func sleepUnless(stop <-chan struct{}, d time.Duration) bool {
 	}
 }
 
-// SyncOnce asks u for its users over its pool and applies the answer: the keys
-// it no longer lists stop working, and their pipes close.
+// SyncOnce asks u for its whole user list over its pool and applies the answer: the
+// keys it no longer lists stop working, and their pipes close.
 func (r *Relay) SyncOnce(u *Upstream) error {
-	began := time.Now()
-	u.mu.Lock()
-	u.syncBegan = began
-	u.mu.Unlock()
-	defer u.syncEnded(began)
-	rep, err := u.fetch()
+	_, err := r.sync(u, 0, 0)
+	return err
+}
+
+// sync runs one exchange with u: the whole list (since 0), or a long poll from
+// generation since held up to wait seconds. changed says the answer carried a list.
+func (r *Relay) sync(u *Upstream, since int64, wait int) (changed bool, err error) {
+	rep, err := u.fetch(since, wait)
 	if err != nil {
 		u.mu.Lock()
 		u.syncErr = err.Error()
 		u.mu.Unlock()
-		return err
+		return false, err
+	}
+	if !rep.Full {
+		// No change since the generation it holds.
+		u.mu.Lock()
+		u.lastSync, u.syncErr = time.Now(), ""
+		u.mu.Unlock()
+		return false, nil
 	}
 	u.mu.Lock()
 	before := len(u.users)
@@ -152,99 +127,29 @@ func (r *Relay) SyncOnce(u *Upstream) error {
 			slog.Warn("relay: the user list cannot be cached; a restart while the foreign is down will let nobody in", "path", u.cachePath, "err", err)
 		}
 	}
-	return nil
+	return true, nil
 }
 
-// fetch runs one StreamRelaySync exchange. It always asks for the full list: the
-// relay then never misses a removal, whatever it held before.
-func (u *Upstream) fetch() (tunproto.SyncReply, error) {
+// fetch runs one StreamRelaySync exchange: since 0 asks for the full list, so the relay
+// never misses a removal whatever it held before; a later poll gets the full list
+// again whenever anything changed.
+func (u *Upstream) fetch(since int64, wait int) (tunproto.SyncReply, error) {
 	var rep tunproto.SyncReply
 	st, err := u.open(false, "")
 	if err != nil {
 		return rep, err
 	}
 	defer st.Close()
-	_ = st.SetDeadline(time.Now().Add(syncTimeout))
-	if err := tunproto.WriteSyncRequest(st, tunproto.SyncRequest{}); err != nil {
+	_ = st.SetDeadline(time.Now().Add(time.Duration(wait)*time.Second + syncTimeout))
+	if err := tunproto.WriteSyncRequest(st, tunproto.SyncRequest{Since: since, Wait: wait}); err != nil {
 		return rep, err
 	}
 	// The answer comes in frames of a few hundred users: ReadSyncReply joins them.
 	if rep, err = tunproto.ReadSyncReply(st); err != nil {
 		return rep, err
 	}
-	if !rep.Full && len(rep.Users) == 0 && rep.Gen == 0 {
-		return rep, errors.New("empty sync reply")
+	if !rep.Full && (rep.Gen == 0 || since == 0 || rep.Gen != since) {
+		return rep, errors.New("sync reply without a list for a generation the relay does not hold")
 	}
 	return rep, nil
 }
-
-// syncEnded wakes the handshakes waiting for a sync (WaitKeys).
-func (u *Upstream) syncEnded(began time.Time) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.doneBegan = began
-	close(u.synced)
-	u.synced = make(chan struct{})
-}
-
-// keyWaitMin and keyWaitMax bound how long a handshake with an unknown key waits for
-// the relay's next sync (a random time between the two each time): a user added on the
-// foreign a moment ago gets in on the first try rather than after the next one.
-var keyWaitMin, keyWaitMax = 2 * time.Second, 3 * time.Second
-
-// WaitKeys is the mimics' MoreKeys on a relay: a well-formed tunnel login matched no
-// key. It asks every upstream for its users at once (pokeLogin) and waits until each one
-// that can sync before the deadline has done a sync begun after this call, or until the
-// deadline, then returns the keys as they are now (nil when no sync can come in time;
-// the login then goes to the decoy at once, as it would on any server).
-//
-// To a prober this is a server that took a moment to answer, within the bound: the
-// wait ends with the sync (a round trip to the foreign) or the jittered deadline.
-func (r *Relay) WaitKeys() []string {
-	start := time.Now()
-	deadline := start.Add(keyWaitMin + rand.N(keyWaitMax-keyWaitMin+1))
-	var due []*Upstream
-	for _, u := range r.Upstreams() {
-		u.mu.Lock()
-		// The sync loop leaves pokeGap between two syncs logins asked for.
-		next := u.loginBegan.Add(r.timing.pokeGap)
-		u.mu.Unlock()
-		if next.Before(deadline) {
-			due = append(due, u)
-		}
-	}
-	if len(due) == 0 {
-		return nil
-	}
-	r.pokeLogin(due)
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	for _, u := range due {
-		for {
-			u.mu.Lock()
-			done, ch := !u.doneBegan.Before(start), u.synced
-			u.mu.Unlock()
-			if done {
-				break
-			}
-			select {
-			case <-ch:
-				continue
-			case <-timer.C:
-				return r.Keys()
-			}
-		}
-	}
-	// The answer does not leave the moment the sync lands: a little jitter, within the
-	// deadline, so the end of the wait does not time the relay's round trip.
-	if left := time.Until(deadline); left > 0 {
-		select {
-		case <-time.After(min(left, time.Duration(rand.Int64N(int64(keyReleaseJitter))))):
-		case <-timer.C:
-		}
-	}
-	return r.Keys()
-}
-
-// keyReleaseJitter is the most a held login waits after the sync landed.
-const keyReleaseJitter = 300 * time.Millisecond

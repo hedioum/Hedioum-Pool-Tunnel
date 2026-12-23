@@ -91,3 +91,34 @@ func TestKeyID(t *testing.T) {
 		t.Fatalf("KeyID lost on the wire: %+v %v", out, err)
 	}
 }
+
+// A relay key is the user's key derived for one relay: fixed, 32 hex, other for each
+// relay, and never the key itself.
+func TestRelayAuthKey(t *testing.T) {
+	const user = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	k := RelayAuthKey(user, "tehran")
+	if len(k) != 32 || strings.Trim(k, "0123456789abcdef") != "" || k == user {
+		t.Fatalf("%q", k)
+	}
+	if RelayAuthKey(user, "tehran") != k || RelayAuthKey(user, "tabriz") == k || RelayAuthKey("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "tehran") == k {
+		t.Fatal("not one key per user and relay")
+	}
+}
+
+// A StreamAs header is small: a relay cannot make the foreign read a long one.
+func TestAsHeaderBounded(t *testing.T) {
+	var b bytes.Buffer
+	if err := WriteAsHeader(&b, AsHeader{User: "ali", Device: strings.Repeat("a", 32), Src: "203.0.113.5:443", KeyID: "0123456789abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	b.Next(1)
+	if _, err := ReadAsHeader(&b); err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	_ = WriteAsHeader(&b, AsHeader{User: "ali", Src: strings.Repeat("x", 2000), KeyID: "k"})
+	b.Next(1)
+	if _, err := ReadAsHeader(&b); err == nil {
+		t.Fatal("a long header was read")
+	}
+}

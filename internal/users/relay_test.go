@@ -3,6 +3,7 @@ package users
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -108,13 +109,13 @@ func (c *trackConn) Close() error { c.closed.Add(1); return nil }
 func TestRelayedSessions(t *testing.T) {
 	m := relayBook(t)
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	if m.Relayed(via, "nobody", devA, "", tunproto.KeyID(aliKey)) != nil {
+	if m.Relayed(via, "nobody", devA, "", rid(aliKey)) != nil {
 		t.Fatal("an unknown user was carried")
 	}
 	if m.Relayed(via, "home", devA, "", idOf(m, "home")) != nil {
 		t.Fatal("a direct-only user was carried through a relay")
 	}
-	if m.Relayed(m.Open(aliKey, "x", nil), "ali", devA, "", tunproto.KeyID(aliKey)) != nil {
+	if m.Relayed(m.Open(aliKey, "x", nil), "ali", devA, "", rid(aliKey)) != nil {
 		t.Fatal("a user's own pipe carried another stream as a relay")
 	}
 	a := m.Relayed(via, "ali", devA, "5.6.7.8:1000", idOf(m, "ali"))
@@ -273,7 +274,7 @@ func TestRelayedSessionReleased(t *testing.T) {
 
 func TestRelayUsersAndGeneration(t *testing.T) {
 	m := relayBook(t)
-	g0, list := m.RelayUsers()
+	g0, list := m.RelayUsers("tehran")
 	if len(list) != 2 || list[0].Name != "ali" || list[1].Name != "only" {
 		t.Fatalf("relay users %+v", list)
 	}
@@ -283,7 +284,7 @@ func TestRelayUsersAndGeneration(t *testing.T) {
 		}
 	}
 	m.Update([]config.User{newUser("ali", aliKey), {Name: "off", Key: onlyKey, Disabled: true}})
-	g1, list := m.RelayUsers()
+	g1, list := m.RelayUsers("tehran")
 	if g1 == g0 || len(list) != 2 {
 		t.Fatalf("after a users change: gen %d→%d, %+v", g0, g1, list)
 	}
@@ -358,7 +359,7 @@ func TestAccountRoutes(t *testing.T) {
 	if a := m.Open(master, "x", nil).Account(); !a.Owner || len(a.Routes) != 2 || a.Routes[0].Kind != pairing.RouteDirect || a.Routes[1].Kind != pairing.RouteRelay {
 		t.Fatalf("the owner's account routes: %+v", a)
 	}
-	if _, list := m.RelayUsers(); slices.ContainsFunc(list, func(u tunproto.RelayUser) bool { return u.Key == master }) {
+	if _, list := m.RelayUsers("tehran"); slices.ContainsFunc(list, func(u tunproto.RelayUser) bool { return u.Key == master }) {
 		t.Fatal("a relay may learn the owner key")
 	}
 	if info := m.Info(config.User{Name: "only", Key: onlyKey, Routes: config.RoutesRelay}); len(info.TokenRoutes) != 1 {
@@ -416,27 +417,159 @@ func TestRelayedTrackAfterRemoval(t *testing.T) {
 func TestRelayedKeyID(t *testing.T) {
 	m := relayBook(t)
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	if m.Relayed(via, "ali", devA, "", tunproto.KeyID(aliKey)) == nil {
+	if m.Relayed(via, "ali", devA, "", rid(aliKey)) == nil {
 		t.Fatal("the current key was refused")
 	}
 	if m.Relayed(via, "ali", devB, "", "") != nil {
 		t.Fatal("a stream without a key id was accepted")
 	}
 	m.Update([]config.User{newUser("ali", "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9")})
-	if m.Relayed(via, "ali", devA, "", tunproto.KeyID(aliKey)) != nil {
+	if m.Relayed(via, "ali", devA, "", rid(aliKey)) != nil {
 		t.Fatal("the old key still works through the relay after a reset")
 	}
-	if m.Relayed(via, "ali", devA, "", tunproto.KeyID("e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9")) == nil {
+	if m.Relayed(via, "ali", devA, "", rid("e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9")) == nil {
 		t.Fatal("the new key was refused")
 	}
 }
 
-// idOf is the key id of user name's current key.
+// idOf is the key id of user name's current key, as it reaches the test relay.
 func idOf(m *Manager, name string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if u := m.byName[name]; u != nil {
-		return tunproto.KeyID(u.cfg.Key)
+		return rid(u.cfg.Key)
 	}
 	return ""
+}
+
+// rid is the key id an app's stream through the test relay names: that of the user's
+// key derived for the relay.
+func rid(key string) string { return tunproto.KeyID(tunproto.RelayAuthKey(key, testRelay.Name)) }
+
+// A relay holds only keys derived for it: the sync never carries a user's own key,
+// a derived key opens no direct pipe, and a stream must name the key derived for the
+// relay it came through (not the user's own, not another relay's).
+func TestRelayDerivedKeys(t *testing.T) {
+	m := relayBook(t)
+	_, list := m.RelayUsers("tehran")
+	for _, u := range list {
+		if u.Key == aliKey || u.Key == onlyKey || u.Key == master {
+			t.Fatalf("the sync carries a key that opens the server: %+v", u)
+		}
+	}
+	if list[0].Key != tunproto.RelayAuthKey(aliKey, "tehran") {
+		t.Fatalf("ali's relay key %q", list[0].Key)
+	}
+	if _, other := m.RelayUsers("tabriz"); other[0].Key == list[0].Key {
+		t.Fatal("two relays get the same key for a user")
+	}
+	if m.Open(list[0].Key, "x", nil) != nil || hasKey(m, list[0].Key) {
+		t.Fatal("a key derived for a relay opens a direct pipe")
+	}
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	if m.Relayed(via, "ali", devA, "", tunproto.KeyID(aliKey)) != nil {
+		t.Fatal("a stream named the user's own key")
+	}
+	if m.Relayed(via, "ali", devA, "", tunproto.KeyID(tunproto.RelayAuthKey(aliKey, "tabriz"))) != nil {
+		t.Fatal("a stream named another relay's key")
+	}
+	if m.Relayed(via, "ali", devA, "", rid(aliKey)) == nil {
+		t.Fatal("the key derived for this relay was refused")
+	}
+}
+
+// What a relay says of an app is checked, and a relay cannot make a user (or itself)
+// hold an endless number of devices.
+func TestRelayedBounds(t *testing.T) {
+	m := relayBook(t)
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	if s := m.Relayed(via, "ali", "", "not an address", rid(aliKey)); s == nil || s.ip != "" || s.device != "relay:tehran" {
+		t.Fatalf("a bad address: %+v", s)
+	}
+	if s := m.Relayed(via, "ali", "zz", "[fe80::1%eth0]:5", rid(aliKey)); s == nil || s.ip != "" {
+		t.Fatalf("an address with a zone: %+v", s)
+	}
+	if s := m.Relayed(via, "ali", "", "[::ffff:5.6.7.8]:1", rid(aliKey)); s == nil || s.ip != "5.6.7.8" {
+		t.Fatalf("a mapped address: %+v", s)
+	}
+	n := 0
+	for i := range 100 {
+		dev := fmt.Sprintf("%032x", i+1)
+		if m.Relayed(via, "ali", dev, "", rid(aliKey)) != nil {
+			n++
+		}
+	}
+	m.mu.Lock()
+	held := len(m.byName["ali"].relayed)
+	m.mu.Unlock()
+	if held != maxRelayedDevices(0) || n != held-2 { // two from the addresses above
+		t.Fatalf("ali holds %d device sessions behind the relay (%d new), want %d", held, n, maxRelayedDevices(0))
+	}
+	old := MaxRelayedPerRelay
+	MaxRelayedPerRelay = held + 3
+	defer func() { MaxRelayedPerRelay = old }()
+	n = 0
+	for i := range 10 {
+		if m.Relayed(via, "only", fmt.Sprintf("%032x", 1000+i), "", rid(onlyKey)) != nil {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Fatalf("the relay got %d more devices, want 3", n)
+	}
+	// A device that left frees its place.
+	m.mu.Lock()
+	for _, s := range m.byName["only"].relayed {
+		m.forgetLocked(s)
+		break
+	}
+	m.mu.Unlock()
+	if m.Relayed(via, "only", fmt.Sprintf("%032x", 2000), "", rid(onlyKey)) == nil {
+		t.Fatal("a freed place was not given again")
+	}
+	m.Update([]config.User{newUser("ali", aliKey)}) // "only" removed: its places go too
+	if s := m.Relayed(via, "ali", fmt.Sprintf("%032x", 1), "", rid(aliKey)); s == nil {
+		t.Fatal("ali lost a device session it holds")
+	}
+}
+
+// Through a relay a user's account names only that relay; the direct route comes from
+// the user's token, and the relay learns no other relay.
+func TestRelayedAccountNamesOnlyItsRelay(t *testing.T) {
+	m := relayBook(t)
+	other := config.Relay{Name: "tabriz", Key: "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4", Host: "t.example.ir", Eps: map[string]int{"tls": 443}}
+	m.SetRelays([]config.Relay{testRelay, other})
+	m.SetDirect(pairing.Route{Host: "198.51.100.9", Endpoints: map[string]int{"tls": 443}})
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	r := m.Relayed(via, "ali", devA, "", rid(aliKey)).Account().Routes
+	if len(r) != 1 || r[0].Kind != pairing.RouteRelay || r[0].Name != "tehran" {
+		t.Fatalf("routes through a relay: %+v", r)
+	}
+	if r := m.Open(aliKey, "x", nil).Account().Routes; len(r) != 3 {
+		t.Fatalf("routes on a direct pipe: %+v", r)
+	}
+}
+
+// Changed wakes a relay's long poll on every change of users or relays.
+func TestChangedWakesTheSync(t *testing.T) {
+	m := relayBook(t)
+	ch := m.Changed()
+	select {
+	case <-ch:
+		t.Fatal("woke without a change")
+	default:
+	}
+	m.Update([]config.User{newUser("ali", aliKey)})
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("a users change did not wake the sync")
+	}
+	ch = m.Changed()
+	m.SetRelays(nil)
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("a relays change did not wake the sync")
+	}
 }

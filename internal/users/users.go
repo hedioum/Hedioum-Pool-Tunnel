@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -60,12 +61,14 @@ type Manager struct {
 	relays    map[string]*relay // by key
 	relayList []config.Relay    // the relays in use, in file order
 	gen       atomic.Int64      // changes with every change of users or relays (SyncGen)
+	genCh     chan struct{}     // closed (and replaced) when gen moves on; under mu
 	direct    atomic.Pointer[pairing.Route]
 }
 
 type relay struct {
 	cfg      config.Relay
 	sessions map[*Session]struct{}
+	relayed  int // the users' device sessions behind this relay, under m.mu
 }
 
 type user struct {
@@ -181,6 +184,7 @@ func (m *Manager) Update(list []config.User) {
 		if next[k] == nil {
 			for s := range u.sessions {
 				drop = append(drop, s)
+				m.forgetLocked(s)
 			}
 		}
 	}
@@ -255,6 +259,29 @@ func (m *Manager) rekeyLocked() {
 	}
 	m.keys.Store(&keys)
 	m.gen.Add(1)
+	if m.genCh != nil {
+		close(m.genCh)
+	}
+	m.genCh = make(chan struct{})
+}
+
+// Changed is closed once the users or relays change after the call (a relay's sync
+// waits on it: a long poll).
+func (m *Manager) Changed() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.genCh
+}
+
+// UserConfigs lists the users in use.
+func (m *Manager) UserConfigs() []config.User {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]config.User, 0, len(m.users))
+	for _, u := range m.users {
+		out = append(out, u.cfg)
+	}
+	return out
 }
 
 // Relays lists the relays in use, in file order.
@@ -289,10 +316,11 @@ func (m *Manager) RoutesOf(u config.User) []pairing.Route {
 // SyncGen is the generation of the users and relays: it changes with every change.
 func (m *Manager) SyncGen() int64 { return m.gen.Load() }
 
-// RelayUsers lists the users a relay may let in (every route but direct-only, the
+// RelayUsers lists the users relay name may let in (every route but direct-only, the
 // disabled and limited ones too: the foreign refuses their streams with the reason)
-// with the generation they belong to. The master key is never among them.
-func (m *Manager) RelayUsers() (int64, []tunproto.RelayUser) {
+// with the generation they belong to. Each key is the user's RelayAuthKey for that
+// relay, never the user's own key, and the master key is never among them.
+func (m *Manager) RelayUsers(name string) (int64, []tunproto.RelayUser) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []tunproto.RelayUser{}
@@ -300,7 +328,7 @@ func (m *Manager) RelayUsers() (int64, []tunproto.RelayUser) {
 		if u.cfg.Routes == config.RoutesDirect || u.cfg.Key == m.master {
 			continue
 		}
-		out = append(out, tunproto.RelayUser{Name: u.cfg.Name, Key: u.cfg.Key})
+		out = append(out, tunproto.RelayUser{Name: u.cfg.Name, Key: tunproto.RelayAuthKey(u.cfg.Key, name)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return m.gen.Load(), out
@@ -322,6 +350,8 @@ type Session struct {
 
 	relay   *relay                // set on a relay's own pipe (the relay principal)
 	relayed bool                  // a user's device behind a relay: shared by its streams
+	via     *relay                // relayed: the relay it came through first (counted there)
+	cur     *relay                // relayed: the relay of its last stream, under m.mu
 	streams map[net.Conn]struct{} // relayed: the open streams, under m.mu
 	open    atomic.Int32          // relayed: how many streams are open
 }
@@ -403,12 +433,18 @@ func (m *Manager) Relayed(via *Session, name, device, src, keyID string) *Sessio
 	if u == nil || u.cfg.Routes == config.RoutesDirect {
 		return nil
 	}
-	if keyID == "" || keyID != tunproto.KeyID(u.cfg.Key) {
-		return nil // no key named, or one the user no longer has (reset)
+	if keyID == "" || keyID != tunproto.KeyID(tunproto.RelayAuthKey(u.cfg.Key, via.relay.cfg.Name)) {
+		return nil // no key named, a key of no relay of this user, or a reset one
 	}
+	// What the relay says of the app is checked: an address, or nothing.
 	ip := src
 	if h, _, err := net.SplitHostPort(src); err == nil {
 		ip = h
+	}
+	if a, err := netip.ParseAddr(ip); err != nil || a.Zone() != "" {
+		ip = ""
+	} else {
+		ip = a.Unmap().String()
 	}
 	dev, named := "", false
 	if id, err := hex.DecodeString(device); err == nil && len(id) == tunproto.DeviceIDLen {
@@ -426,13 +462,21 @@ func (m *Manager) Relayed(via *Session, name, device, src, keyID string) *Sessio
 			s.admitted.Store(false)
 		}
 		s.active.Store(now.UnixNano()) // not released before its stream is tracked
+		s.cur = via.relay
 		return s
 	}
+	// A relay names devices at will: a new one is refused once the user, or the relay,
+	// has as many as any real use needs.
+	if len(u.relayed) >= maxRelayedDevices(u.cfg.MaxDevices) || via.relay.relayed >= MaxRelayedPerRelay {
+		slog.Debug("a relay named too many devices", "relay", via.relay.cfg.Name, "user", u.cfg.Name)
+		return nil
+	}
 	s := &Session{m: m, u: u, name: u.cfg.Name, usage: u.usage, ip: ip, device: dev, named: named,
-		relayed: true, streams: map[net.Conn]struct{}{}}
+		relayed: true, via: via.relay, cur: via.relay, streams: map[net.Conn]struct{}{}}
 	s.active.Store(time.Now().UnixNano())
 	u.sessions[s] = struct{}{}
 	u.relayed[dev] = s
+	via.relay.relayed++
 	u.usage.Seen.Store(time.Now().Unix())
 	m.dirty = true
 	return s
@@ -482,7 +526,19 @@ func (m *Manager) forgetLocked(s *Session) {
 	delete(s.u.sessions, s)
 	if s.u.relayed[s.device] == s {
 		delete(s.u.relayed, s.device)
+		if s.via != nil {
+			s.via.relayed--
+		}
 	}
+}
+
+// MaxRelayedPerRelay bounds the device sessions one relay may hold open on the foreign.
+var MaxRelayedPerRelay = 4096
+
+// maxRelayedDevices bounds one user's device sessions behind relays: twice the device
+// limit, and never fewer than 16 (devices that went quiet still hold one for a while).
+func maxRelayedDevices(maxDevices int) int {
+	return max(2*maxDevices, 16)
 }
 
 // User is the session's user name ("" for the owner).
@@ -592,12 +648,18 @@ func (s *Session) check(admit bool) Status {
 
 // otherDevicesLocked counts the addresses, other than s's, that hold a device slot
 // of s's user and are in use.
+// It stops counting at the user's limit, and a user's sessions are bounded (pipes, and
+// maxRelayedDevices behind relays).
 func (m *Manager) otherDevicesLocked(s *Session) int {
 	cutoff := time.Now().Add(-activeWindow).UnixNano()
-	devs := map[string]bool{}
+	limit := s.u.cfg.MaxDevices
+	devs := make(map[string]bool, limit)
 	for o := range s.u.sessions {
-		if o.device != s.device && o.admitted.Load() && o.inUse(cutoff) {
+		if o.device != s.device && !devs[o.device] && o.admitted.Load() && o.inUse(cutoff) {
 			devs[o.device] = true
+			if limit > 0 && len(devs) >= limit {
+				break
+			}
 		}
 	}
 	return len(devs)
@@ -776,9 +838,19 @@ func (s *Session) Account() Account {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 	c := s.u.cfg
+	routes := RoutesFor(c, s.m.direct.Load(), s.m.relayList)
+	if s.relayed {
+		// Through a relay: only that relay. The direct route comes from the token, and
+		// a relay does not learn the others.
+		routes = nil
+		if s.cur != nil && s.m.relays[s.cur.cfg.Key] == s.cur {
+			if r := RelayRoute(s.cur.cfg); routeUsable(r) {
+				routes = []pairing.Route{r}
+			}
+		}
+	}
 	return Account{User: c.Name, State: st, Used: s.usage.Up.Load() + s.usage.Down.Load(),
-		QuotaBytes: c.QuotaBytes, Expires: c.Expires, MaxDevices: c.MaxDevices,
-		Routes: RoutesFor(c, s.m.direct.Load(), s.m.relayList)}
+		QuotaBytes: c.QuotaBytes, Expires: c.Expires, MaxDevices: c.MaxDevices, Routes: routes}
 }
 
 func writeAtomic(path string, data []byte) error {

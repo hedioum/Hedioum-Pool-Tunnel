@@ -35,18 +35,34 @@ func startRelays(cfg *config.AppConfig) {
 	go watchFile(config.RelaysPath(), reloadRelays)
 }
 
-// reloadRelays reads the relays file; a file that cannot be used leaves the relays
-// as they are.
+// reloadRelays reads the relays file. The users it is checked against are the users
+// file, or, when that cannot be read, the users in use. A file that cannot be used adds
+// and changes nothing, but a relay it no longer lists is removed all the same: a
+// removal never waits for a file that is fixed later.
 func reloadRelays() {
 	f, err := config.LoadRelayFile()
-	if err == nil {
-		var ul []config.User
-		if ul, err = config.LoadUsers(); err == nil {
-			err = config.ValidateRelays(masterKey, ul, f.Relays)
-		}
-	}
 	if err != nil {
-		slog.Warn("the relays file cannot be used; relays unchanged", "path", config.RelaysPath(), "err", err)
+		slog.Error("the relays file cannot be read; relays unchanged", "path", config.RelaysPath(), "err", err)
+		return
+	}
+	ul, uerr := config.LoadUsers()
+	if uerr != nil {
+		slog.Warn("the users file cannot be read; the relays are checked against the users in use", "err", uerr)
+		ul = accounts.UserConfigs()
+	}
+	if err := config.ValidateRelays(masterKey, ul, f.Relays); err != nil {
+		slog.Error("the relays file cannot be used; only its removals apply", "path", config.RelaysPath(), "err", err)
+		keep := map[string]bool{}
+		for _, r := range f.Relays {
+			keep[r.Key] = true
+		}
+		var still []config.Relay
+		for _, r := range accounts.Relays() {
+			if keep[r.Key] {
+				still = append(still, r)
+			}
+		}
+		accounts.SetRelays(still)
 		return
 	}
 	direct := directBase
@@ -97,19 +113,16 @@ func directRoute(cfg *config.AppConfig) pairing.Route {
 
 // serveRelayStream serves a stream on a relay's own pipe: the relayed app streams
 // and the sync. A relay is no user and no owner: every other stream type but the
-// version and the speed test is closed.
+// version is closed (a speed test of its own would be traffic no user is counted for).
 func serveRelayStream(stream net.Conn, streamType byte, via *users.Session) {
 	switch streamType {
 	case tunproto.StreamAs:
 		handleAsStream(stream, via)
 	case tunproto.StreamRelaySync:
-		handleSyncStream(stream)
+		handleSyncStream(stream, via.Relay())
 	case tunproto.StreamVersion:
 		_ = stream.SetReadDeadline(time.Time{})
 		handleVersionStream(stream)
-	case tunproto.StreamSpeedtest:
-		_ = stream.SetReadDeadline(time.Time{})
-		handleSpeedtestStream(stream)
 	default:
 		slog.Debug("a relay sent a stream it may not", "relay", via.Relay(), "type", streamType)
 	}
@@ -148,19 +161,33 @@ func handleAsStream(stream net.Conn, via *users.Session) {
 // syncTimeout bounds one sync question and its answer.
 const syncTimeout = 20 * time.Second
 
-// handleSyncStream answers a relay's sync: the users it may let in (never the
-// owner's key), or, when the relay already holds the current generation, no changes.
-func handleSyncStream(stream net.Conn) {
+// handleSyncStream answers relay name's sync: the users it may let in, with the keys
+// derived for it (never a user's own key, never the owner's), or, when the relay already
+// holds the current generation, no changes. With Wait, a relay that is up to date gets
+// its answer when the users change, or empty when Wait runs out (a long poll).
+func handleSyncStream(stream net.Conn, name string) {
 	_ = stream.SetDeadline(time.Now().Add(syncTimeout))
 	var req tunproto.SyncRequest
 	if err := tunproto.ReadJSON(stream, &req); err != nil {
 		return
 	}
-	_ = tunproto.WriteSyncReply(stream, syncReply(req.Since))
+	if wait := min(req.Wait, tunproto.MaxSyncWait); wait > 0 && req.Since != 0 {
+		changed := accounts.Changed() // before the generation is read: no change is missed
+		if accounts.SyncGen() == req.Since {
+			_ = stream.SetDeadline(time.Now().Add(time.Duration(wait)*time.Second + syncTimeout))
+			timer := time.NewTimer(time.Duration(wait) * time.Second)
+			select {
+			case <-changed:
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
+	}
+	_ = tunproto.WriteSyncReply(stream, syncReply(req.Since, name))
 }
 
-func syncReply(since int64) tunproto.SyncReply {
-	gen, list := accounts.RelayUsers()
+func syncReply(since int64, name string) tunproto.SyncReply {
+	gen, list := accounts.RelayUsers(name)
 	if since != 0 && since == gen {
 		return tunproto.SyncReply{Gen: gen, Users: []tunproto.RelayUser{}}
 	}

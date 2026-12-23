@@ -110,7 +110,7 @@ func appDial(port int, key string) (*yamux.Session, error) {
 
 // The whole relay in one process: an app with a user's key reaches a foreign's real
 // camouflage through the relay's real camouflage and its pool; a key the relay has
-// not seen gets the decoy and makes the relay ask the foreign at once; the relay
+// not seen gets the decoy and the relay asks the foreign nothing; the relay
 // shows its own certificate, not the foreign's.
 func TestRelayInProcess(t *testing.T) {
 	failResolver(t)
@@ -123,7 +123,7 @@ func TestRelayInProcess(t *testing.T) {
 			MinConnections: 2, MaxConnections: 4, BandwidthLimitMbps: 8, BandwidthJitterMbps: 2,
 			Endpoints: []config.Endpoint{{Target: "127.0.0.1:" + strconv.Itoa(fPort), Mimic: "tls"}}}}}
 	state := t.TempDir()
-	stop, err := launch(cfg, "v-test", state, t.TempDir(), syncTiming{every: time.Hour, pokeGap: 200 * time.Millisecond, retry: 200 * time.Millisecond})
+	stop, err := launch(cfg, "v-test", state, t.TempDir(), syncTiming{wait: 30, every: time.Hour, retry: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,25 +146,26 @@ func TestRelayInProcess(t *testing.T) {
 		t.Fatalf("header %+v", s.hdr)
 	}
 
-	// carol is new on the foreign: her first login waits for the sync it starts and
-	// gets in at once, long before the 2-minute sync.
+	// carol is new on the foreign: the relay's long poll brings her key within a
+	// moment, and her first login gets in.
 	ff.setUsers(tunproto.RelayUser{Name: "alice", Key: aliceKey}, tunproto.RelayUser{Name: "carol", Key: carolKey})
-	time.Sleep(250 * time.Millisecond) // past the gap after the last sync
-	// A web client on the port is no login: it makes the relay ask for nothing.
+	began := time.Now()
+	waitCached(t, state, carolKey)
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("carol was known on the relay only after %v", took)
+	}
+	// A web client on the port makes the relay ask the foreign nothing.
 	syncs := ff.syncs1()
 	stranger(t, rPort)
+	time.Sleep(100 * time.Millisecond)
 	if ff.syncs1() != syncs {
 		t.Error("a web client made the relay sync")
 	}
-	began := time.Now()
 	carol, err := appDial(rPort, carolKey)
 	if err != nil {
 		t.Fatalf("carol did not get in on her first try: %v", err)
 	}
 	carol.Close()
-	if took := time.Since(began); took >= keyWaitMin {
-		t.Errorf("carol's first login took %v", took)
-	}
 
 	// The relay looks like another machine.
 	if certFingerprint(t, rPort) == certFingerprint(t, fPort) {

@@ -319,7 +319,7 @@ func PerformServerHandshake(conn net.Conn, expectedToken string, filter *secures
 var errRealSSHClient = errors.New("ssh: real SSH client (KEXINIT)")
 
 // keys lists every key that opens the server (nil = only expectedToken, the master).
-func performServerHandshake(conn net.Conn, expectedToken string, keys []string, filter *securestream.ReplayFilter, serverBanner string, compat *Compat, more ...func() []string) (secure net.Conn, replay net.Conn, err error) {
+func performServerHandshake(conn net.Conn, expectedToken string, keys []string, filter *securestream.ReplayFilter, serverBanner string, compat *Compat) (secure net.Conn, replay net.Conn, err error) {
 	if len(keys) == 0 {
 		keys = []string{expectedToken}
 	}
@@ -388,11 +388,7 @@ func performServerHandshake(conn net.Conn, expectedToken string, keys []string, 
 
 	// 2. Authenticate over the encrypted transport (writes to conn, reads via br).
 	// A wrong PSK (or a probe not speaking our protocol) fails the AEAD tag -> decoy.
-	var moreKeys func() []string
-	if len(more) > 0 {
-		moreKeys = more[0]
-	}
-	sc, key, err := securestream.ServerHandshakeMoreKeys(conn, br, keys, filter, moreKeys)
+	sc, key, err := securestream.ServerHandshakeKeys(conn, br, keys, filter)
 	if err != nil {
 		return nil, buildReplayConn(conn, rec), err
 	}

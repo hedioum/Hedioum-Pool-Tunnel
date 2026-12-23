@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -194,7 +195,9 @@ func TestRelayEndToEnd(t *testing.T) {
 			t.Fatalf("sync carried the key of %s", u.Name)
 		}
 	}
-	if got["ali"] != rAli || got["only"] != rOnly || got["small"] != rSmall || got["old"] != rOld || len(got) != 5 {
+	// Each key is the user's key derived for this relay: none of them opens a direct pipe.
+	if got["ali"] != tunproto.RelayAuthKey(rAli, "tehran") || got["only"] != tunproto.RelayAuthKey(rOnly, "tehran") ||
+		got["small"] != tunproto.RelayAuthKey(rSmall, "tehran") || len(got) != 5 {
 		t.Fatalf("sync users %v", got)
 	}
 	s, _ = relay.Open()
@@ -207,34 +210,34 @@ func TestRelayEndToEnd(t *testing.T) {
 	}
 
 	// Relayed streams as users.
-	ali := tunproto.AsHeader{User: "ali", Device: rDev, Src: "5.6.7.8:4000", KeyID: tunproto.KeyID(rAli)}
+	ali := tunproto.AsHeader{User: "ali", Device: rDev, Src: "5.6.7.8:4000", KeyID: rk(rAli)}
 	a, err := asAccount(t, relay, ali)
-	if err != nil || a.User != "ali" || a.Owner || a.State != users.OK || len(a.Routes) != 2 {
+	if err != nil || a.User != "ali" || a.Owner || a.State != users.OK || len(a.Routes) != 1 || a.Routes[0].Name != "tehran" {
 		t.Fatalf("ali through the relay: %+v %v", a, err)
 	}
 	if !asSpeedWorks(t, relay, ali) {
 		t.Fatal("ali's relayed stream was not served")
 	}
-	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "only", KeyID: tunproto.KeyID(rOnly)}); err != nil || a.User != "only" || len(a.Routes) != 1 ||
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "only", KeyID: rk(rOnly)}); err != nil || a.User != "only" || len(a.Routes) != 1 ||
 		a.Routes[0].Kind != pairing.RouteRelay {
 		t.Fatalf("relay-only user through the relay: %+v %v", a, err)
 	}
-	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "small", KeyID: tunproto.KeyID(rSmall)}); err != nil || a.State != users.Quota {
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "small", KeyID: rk(rSmall)}); err != nil || a.State != users.Quota {
 		t.Fatalf("a user out of quota is not told why: %+v %v", a, err)
 	}
-	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "small", KeyID: tunproto.KeyID(rSmall)}) {
+	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "small", KeyID: rk(rSmall)}) {
 		t.Fatal("a user out of quota got a stream through the relay")
 	}
-	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "old", KeyID: tunproto.KeyID(rOld)}); err != nil || a.State != users.Expired {
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "old", KeyID: rk(rOld)}); err != nil || a.State != users.Expired {
 		t.Fatalf("an expired user is not told why: %+v %v", a, err)
 	}
-	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "old", KeyID: tunproto.KeyID(rOld)}) {
+	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "old", KeyID: rk(rOld)}) {
 		t.Fatal("an expired user got a stream through the relay")
 	}
 	// Device limit: two devices of "one" behind the relay; the second is refused and
 	// told why, the first keeps working.
-	one1 := tunproto.AsHeader{User: "one", Device: rDev, KeyID: tunproto.KeyID(rOne)}
-	one2 := tunproto.AsHeader{User: "one", Device: "1112131415161718191a1b1c1d1e1f20", KeyID: tunproto.KeyID(rOne)}
+	one1 := tunproto.AsHeader{User: "one", Device: rDev, KeyID: rk(rOne)}
+	one2 := tunproto.AsHeader{User: "one", Device: "1112131415161718191a1b1c1d1e1f20", KeyID: rk(rOne)}
 	if !asSpeedWorks(t, relay, one1) {
 		t.Fatal("the first device of a one-device user was refused")
 	}
@@ -248,17 +251,17 @@ func TestRelayEndToEnd(t *testing.T) {
 		t.Fatal("the first device lost its slot")
 	}
 	// The key the app used: the current one is served, an old one (reset) is not.
-	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "ali", KeyID: tunproto.KeyID(rAli)}); err != nil || a.User != "ali" {
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "ali", KeyID: rk(rAli)}); err != nil || a.User != "ali" {
 		t.Fatalf("ali with the current key id: %+v %v", a, err)
 	}
-	if _, err := asAccount(t, relay, tunproto.AsHeader{User: "ali", KeyID: tunproto.KeyID(rOnly)}); err == nil {
+	if _, err := asAccount(t, relay, tunproto.AsHeader{User: "ali", KeyID: rk(rOnly)}); err == nil {
 		t.Fatal("ali was served with a key id that is not ali's key")
 	}
 	if _, err := asAccount(t, relay, tunproto.AsHeader{User: "ali"}); err == nil {
 		t.Fatal("ali was served with no key id")
 	}
 	for name, key := range map[string]string{"nobody": rAli, "home": rHome} {
-		if _, err := asAccount(t, relay, tunproto.AsHeader{User: name, KeyID: tunproto.KeyID(key)}); err == nil {
+		if _, err := asAccount(t, relay, tunproto.AsHeader{User: name, KeyID: rk(key)}); err == nil {
 			t.Fatalf("%s was carried through the relay", name)
 		}
 	}
@@ -273,10 +276,14 @@ func TestRelayEndToEnd(t *testing.T) {
 		st.Close()
 	}
 	// The relay itself is no user and no owner.
-	for _, ty := range []byte{tunproto.StreamAdmin, tunproto.StreamAccount, tunproto.StreamTCP, tunproto.StreamUDP} {
+	for _, ty := range []byte{tunproto.StreamAdmin, tunproto.StreamAccount, tunproto.StreamTCP, tunproto.StreamUDP, tunproto.StreamSpeedtest} {
 		st, _ := relay.Open()
 		_, _ = st.Write([]byte{ty})
-		_ = tunproto.WriteJSON(st, users.AdminRequest{Op: "list"})
+		if ty == tunproto.StreamSpeedtest {
+			_ = tunproto.WriteSpeedtestHeader(st, 0x01, 1)
+		} else {
+			_ = tunproto.WriteJSON(st, users.AdminRequest{Op: "list"})
+		}
 		if !closedUnanswered(st) {
 			t.Fatalf("the relay's own stream 0x%02x was answered", ty)
 		}
@@ -323,7 +330,7 @@ func TestRelayFramesOnlyFromRelays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		st := openAs(t, p, tunproto.AsHeader{User: "ali", KeyID: tunproto.KeyID(rAli)})
+		st := openAs(t, p, tunproto.AsHeader{User: "ali", KeyID: rk(rAli)})
 		_, _ = st.Write([]byte{tunproto.StreamAccount})
 		if !closedUnanswered(st) {
 			t.Fatalf("StreamAs from a non-relay pipe (%s) was served", key[:4])
@@ -377,15 +384,86 @@ func TestDirectRoute(t *testing.T) {
 	}
 }
 
-// A users file a relay's key now collides with keeps the relays as they were; a
-// relays file that cannot be used is not taken.
+// A relays file that cannot be used adds and changes nothing, but its removals apply
+// (a removal never waits for a fix); an unreadable users file does not stop a reload.
 func TestReloadRelaysRefusesBadFile(t *testing.T) {
 	relayFixture(t)
-	if err := os.WriteFile(config.RelaysPath(), []byte(`{"relays":[{"name":"x","key":"`+rOwner+`","host":"h","eps":{"tls":1}}]}`), 0o600); err != nil {
+	bad := `{"name":"x","key":"` + rOwner + `","host":"h","eps":{"tls":1}}`
+	tehran, _ := json.Marshal(rTehran)
+	if err := os.WriteFile(config.RelaysPath(), []byte(`{"relays":[`+string(tehran)+`,`+bad+`]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	reloadRelays()
 	if rs := accounts.Relays(); len(rs) != 1 || rs[0].Name != "tehran" {
 		t.Fatalf("a bad relays file was taken: %+v", rs)
+	}
+	if err := os.WriteFile(config.RelaysPath(), []byte(`{"relays":[`+bad+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloadRelays()
+	if rs := accounts.Relays(); len(rs) != 0 {
+		t.Fatalf("a relay the bad file no longer lists stayed: %+v", rs)
+	}
+	// The users file broken: the relays file is checked against the users in use.
+	if err := config.SaveRelayFile(rOwner, nil, config.RelayFile{Relays: []config.Relay{rTehran}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.UsersPath(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloadRelays()
+	if rs := accounts.Relays(); len(rs) != 1 {
+		t.Fatalf("a broken users file stopped the relays: %+v", rs)
+	}
+}
+
+// rk is the key id of key derived for the test relay, as a relay names it.
+func rk(key string) string { return tunproto.KeyID(tunproto.RelayAuthKey(key, rTehran.Name)) }
+
+// A relay's long poll: up to date, it gets its answer when the users change, at once.
+func TestSyncLongPoll(t *testing.T) {
+	addr := relayFixture(t)
+	relay, err := pipeFor(t, addr, rRelay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := relay.Open()
+	_ = tunproto.WriteSyncRequest(s, tunproto.SyncRequest{})
+	_ = s.SetDeadline(time.Now().Add(5 * time.Second))
+	first, err := tunproto.ReadSyncReply(s)
+	s.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ = relay.Open()
+	defer s.Close()
+	_ = tunproto.WriteSyncRequest(s, tunproto.SyncRequest{Since: first.Gen, Wait: 30})
+	got := make(chan tunproto.SyncReply, 1)
+	go func() {
+		_ = s.SetDeadline(time.Now().Add(10 * time.Second))
+		rep, _ := tunproto.ReadSyncReply(s)
+		got <- rep
+	}()
+	select {
+	case rep := <-got:
+		t.Fatalf("answered before any change: %+v", rep)
+	case <-time.After(300 * time.Millisecond):
+	}
+	list, err := config.LoadUsers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	accounts.Update(list[:len(list)-1])
+	select {
+	case rep := <-got:
+		if !rep.Full || rep.Gen == first.Gen || len(rep.Users) != len(first.Users)-1 && len(rep.Users) != len(first.Users) {
+			t.Fatalf("after a change: %+v", rep)
+		}
+		if time.Since(began) > time.Second {
+			t.Fatal("the change took too long to reach the relay")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the long poll was not answered on a change")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,16 +44,25 @@ type fakeForeign struct {
 	got   chan seen
 	other chan byte // stream types other than StreamAs/StreamRelaySync
 	syncs int
-	down  bool // refuse syncs (the foreign is unreachable)
+	down  bool          // refuse syncs (the foreign is unreachable)
+	moved chan struct{} // closed and replaced by setUsers (long polls wait on it)
+}
+
+func (f *fakeForeign) syncs1() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.syncs
 }
 
 func newFakeForeign(t *testing.T, users ...tunproto.RelayUser) *fakeForeign {
-	return &fakeForeign{t: t, users: users, gen: 1, got: make(chan seen, 64), other: make(chan byte, 64)}
+	return &fakeForeign{t: t, users: users, gen: 1, got: make(chan seen, 64), other: make(chan byte, 64), moved: make(chan struct{})}
 }
 
 func (f *fakeForeign) setUsers(users ...tunproto.RelayUser) {
 	f.mu.Lock()
 	f.users, f.gen = users, f.gen+1
+	close(f.moved)
+	f.moved = make(chan struct{})
 	f.mu.Unlock()
 }
 
@@ -80,6 +90,18 @@ func (f *fakeForeign) stream(st net.Conn) {
 		}
 		f.mu.Lock()
 		f.syncs++
+		if q.Wait > 0 && q.Since == f.gen && !f.down {
+			// A long poll, as the foreign holds it: until the users change.
+			moved := f.moved
+			f.mu.Unlock()
+			select {
+			case <-moved:
+			case <-time.After(time.Duration(q.Wait) * time.Second):
+				_ = tunproto.WriteSyncReply(st, tunproto.SyncReply{Gen: q.Since, Users: []tunproto.RelayUser{}})
+				return
+			}
+			f.mu.Lock()
+		}
 		rep := tunproto.SyncReply{Gen: f.gen, Full: true, Users: append([]tunproto.RelayUser{}, f.users...)}
 		down := f.down
 		f.mu.Unlock()
@@ -520,34 +542,44 @@ func TestApplySync(t *testing.T) {
 	}
 }
 
-// A poke (a stranger failed to authenticate) syncs at once, but never twice within
-// the gap.
-func TestPokeIsRateLimited(t *testing.T) {
-	ff := newFakeForeign(t)
+// The relay holds a long poll on the foreign: a user added there is known on the
+// relay within a moment, with no poll in between and nothing asked of it by the apps.
+func TestLongPollLearnsNewUsers(t *testing.T) {
+	ff := newFakeForeign(t, tunproto.RelayUser{Name: "alice", Key: aliceKey})
 	r := New(seedKey)
-	r.timing = syncTiming{every: time.Hour, pokeGap: 400 * time.Millisecond, retry: time.Hour}
+	r.timing = syncTiming{wait: 30, every: time.Hour, retry: time.Hour}
 	o := &opener{sess: link(t, ff.serve)}
 	r.AddUpstream("nl", o.open, "", nil)
 	stop := make(chan struct{})
 	defer close(stop)
 	r.Run(stop)
-	syncs := func() int { ff.mu.Lock(); defer ff.mu.Unlock(); return ff.syncs }
-	for range 50 {
-		if syncs() == 1 {
-			break
+	has := func(k string) bool { return slices.Contains(r.Keys(), k) }
+	for end := time.Now().Add(5 * time.Second); !has(aliceKey); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the first sync never came")
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	for range 20 {
-		r.Poke()
-		time.Sleep(10 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // the long poll is open now
+	before := ff.syncs1()
+	began := time.Now()
+	ff.setUsers(tunproto.RelayUser{Name: "alice", Key: aliceKey}, tunproto.RelayUser{Name: "bob", Key: bobKey})
+	for !has(bobKey) {
+		if time.Since(began) > time.Second {
+			t.Fatal("a new user was not known within a second")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	if n := syncs(); n != 1 {
-		t.Fatalf("%d syncs within the gap, want 1", n)
+	// One answer to the poll that was open, and a new poll: no rush of syncs.
+	time.Sleep(100 * time.Millisecond)
+	if n := ff.syncs1() - before; n > 1 {
+		t.Fatalf("%d syncs for one change", n)
 	}
-	time.Sleep(600 * time.Millisecond)
-	if n := syncs(); n != 2 {
-		t.Fatalf("%d syncs after the gap, want 2", n)
+	// A removal comes the same way.
+	ff.setUsers(tunproto.RelayUser{Name: "bob", Key: bobKey})
+	for end := time.Now().Add(time.Second); has(aliceKey); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a removed user still opens the relay")
+		}
 	}
 }
 
