@@ -300,6 +300,9 @@ func TestLockCoversTheRoute(t *testing.T) {
 	if err := s.checkAddrs(); err != nil {
 		t.Fatal(err)
 	}
+	if err := (lockState{Server: "127.0.0.1"}).checkAddrs(); err != nil {
+		t.Error("refused the loopback server of a lab:", err)
+	}
 	pf := s.rules()
 	if !strings.Contains(pf, "inet proto tcp from any to { 198.51.100.1 198.51.100.2 } no state") || !strings.Contains(pf, "inet6 proto tcp from any to { 2001:db8::1 } no state") {
 		t.Error(pf)
@@ -324,7 +327,7 @@ func TestLockCoversTheRoute(t *testing.T) {
 	if !old.same(lockState{ServerID: "a", Server: "203.0.113.1", Servers: []string{"203.0.113.1"}, Tun: "utun7"}) || old.same(s) {
 		t.Error("same")
 	}
-	for _, bad := range []lockState{{}, {Server: "relay.example"}, {Servers: []string{"198.51.100.1", "127.0.0.1"}}, {Servers: []string{"fe80::1%en0"}}} {
+	for _, bad := range []lockState{{}, {Server: "relay.example"}, {Servers: []string{"198.51.100.1", "224.0.0.1"}}, {Servers: []string{"0.0.0.0"}}, {Servers: []string{"fe80::1%en0"}}} {
 		if bad.checkAddrs() == nil {
 			t.Errorf("accepted %+v", bad)
 		}

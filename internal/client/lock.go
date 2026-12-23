@@ -105,7 +105,8 @@ func (s lockState) addrs() []netip.Addr {
 }
 
 // checkAddrs refuses a lock that would let the pipes reach nothing, or something that is
-// not one plain address (rules are made of them).
+// not one plain address (rules are made of them). Loopback and private addresses are
+// what the token names in tests and labs, so they pass.
 func (s lockState) checkAddrs() error {
 	list := s.Servers
 	if len(list) == 0 {
@@ -116,7 +117,7 @@ func (s lockState) checkAddrs() error {
 	}
 	for _, x := range list {
 		a, err := netip.ParseAddr(x)
-		if err != nil || a.Zone() != "" || !a.Unmap().IsGlobalUnicast() && !a.Unmap().IsPrivate() {
+		if a = a.Unmap(); err != nil || a.Zone() != "" || a.IsUnspecified() || a.IsMulticast() {
 			return fmt.Errorf("no usable server address for the lock: %q", x)
 		}
 	}
