@@ -31,6 +31,25 @@ struct T {
     /// Kept left to right inside right-to-left text.
     func ltr(_ s: String) -> String { "\u{2066}" + s + "\u{2069}" }
 
+    /// The way the tunnel goes: "Relay · tehran-1" or "Direct".
+    func route(_ r: ServerRoute) -> String { r.relay ? relay(r.name ?? "") : self("Direct", "مستقیم") }
+
+    private func relay(_ name: String) -> String { self("Relay · ", "رله · ") + ltr(name) }
+
+    /// One choice of the Route setting: "auto", "direct" or "relay:NAME".
+    func routeChoice(_ key: String) -> String {
+        switch key {
+        case "auto": return self("Auto (recommended)", "خودکار (پیشنهادی)")
+        case "direct": return self("Direct", "مستقیم")
+        default: return relay(String(key.dropFirst("relay:".count)))
+        }
+    }
+
+    var routeHelp: String {
+        self("Auto picks the route that works and is faster, and sticks to it. Direct goes straight to the server. A relay goes through a server inside Iran.",
+             "خودکار راهی را که کار می‌کند و سریع‌تر است انتخاب می‌کند و روی آن می‌ماند. مستقیم یک‌راست به سرور می‌رود. رله از یک سرور داخل ایران می‌گذرد.")
+    }
+
     func ms(_ v: Int?) -> String { v.map { $0 > 0 ? ltr("\($0) ms") : "—" } ?? "…" }
 
     func portsOk(_ ok: Int, _ all: Int) -> String { self("\(ok) of \(all) ports OK", "\(n(ok)) از \(n(all)) پورت سالم") }

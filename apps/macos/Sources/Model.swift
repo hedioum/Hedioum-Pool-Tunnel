@@ -69,6 +69,30 @@ struct Server: Codable, Identifiable, Equatable {
     var domain: String?
     var setup: Bool?  // this app installed it, so it can update it
     var seen: ServerVer?  // what it said about itself last time
+    var routes: [ServerRoute]?  // the ways to it; none (an older service): the direct one
+    var route: String?  // the user's choice: "auto", "direct" or "relay:NAME"
+
+    /// The Route setting, auto when the service does not say.
+    var routeSetting: String { (route ?? "").isEmpty ? "auto" : route! }
+    /// Whether some way to it goes through a relay.
+    var hasRelays: Bool { (routes ?? []).contains { $0.relay } }
+    /// Whether there is a way to choose: more than one route.
+    var choosesRoute: Bool { (routes ?? []).count > 1 }
+    /// The choices of the Route setting: auto, then each route.
+    var routeChoices: [String] { ["auto"] + (routes ?? []).map(\.key) }
+}
+
+/// One way to reach a server: the server itself, or a relay inside Iran; see
+/// internal/pairing/token.go. Every field may be missing, so one odd route never hides
+/// the whole status.
+struct ServerRoute: Codable, Equatable {
+    var kind: String?
+    var name: String?
+    var host: String?
+
+    var relay: Bool { kind == "relay" }
+    /// What the service calls it in the "route" command: "direct" or "relay:NAME".
+    var key: String { relay ? "relay:" + (name ?? "") : "direct" }
 }
 
 /// One entry point of the server as seen from this Mac.
@@ -135,6 +159,7 @@ struct Status: Codable, Equatable {
     var settings = Settings()
     var update: UpdateInfo?
     var serverVersion: ServerVer?  // of the connected server
+    var route: ServerRoute?  // the way the tunnel goes now, or is being tried
 
     var activeServer: Server? { servers.first { $0.id == active } }
     /// What the active server said about itself, now or last time.

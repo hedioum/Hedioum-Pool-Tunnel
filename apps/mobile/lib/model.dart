@@ -15,11 +15,34 @@ class Server {
       address = j['address'] ?? '',
       domain = j['domain'],
       setup = j['setup'] ?? false,
-      seen = j['seen'] == null ? null : ServerVer(j['seen']);
+      seen = j['seen'] == null ? null : ServerVer(j['seen']),
+      routes = [for (final r in j['routes'] ?? []) ServerRoute(r)],
+      route = (j['route'] as String?)?.isNotEmpty == true ? j['route'] : ServerRoute.auto;
   final String id, name, address;
   final String? domain;
   final bool setup; // this app installed it, so it can update it
   final ServerVer? seen; // what it said about itself last time
+  final List<ServerRoute> routes; // the ways to it; empty (an older service): the direct one
+  final String route; // the user's choice: 'auto', 'direct' or 'relay:NAME'
+
+  /// Whether some way to it goes through a relay.
+  bool get hasRelays => routes.any((r) => r.relay);
+
+  /// Whether there is a way to choose: more than one route.
+  bool get choosesRoute => routes.length > 1;
+}
+
+/// One way to reach a server: the server itself, or a relay inside Iran; see
+/// internal/pairing/token.go.
+class ServerRoute {
+  ServerRoute(Map<String, dynamic> j) : kind = j['kind'] ?? direct, name = j['name'] ?? '', host = j['host'] ?? '';
+  final String kind, name, host;
+
+  static const auto = 'auto', direct = 'direct';
+  bool get relay => kind == 'relay';
+
+  /// What the service calls it in the "route" command: 'direct' or 'relay:NAME'.
+  String get key => relay ? 'relay:$name' : direct;
 }
 
 /// What a server says about itself inside the tunnel; see internal/client/compat.go.
@@ -121,6 +144,9 @@ class Status {
   final SpeedTest? speed;
   final UpdateInfo? update;
   final ServerVer? serverVer; // of the connected server
+
+  /// The way the tunnel goes now, or is being tried; null before v0.14.
+  ServerRoute? get route => json['route'] == null ? null : ServerRoute(json['route']);
 
   String get state => json['state'] ?? 'disconnected';
   String? get code => json['code'];

@@ -264,6 +264,26 @@ class T {
   );
 
   String times(int v) => this(v == 1 ? 'once' : '$v times', '${n(v)} بار');
+
+  /// The way the tunnel goes: "Relay · tehran-1" or "Direct". The relay's name stays left
+  /// to right inside right-to-left text.
+  String route(ServerRoute r) => r.relay ? _relay(r.name) : this('Direct', 'مستقیم');
+
+  String _relay(String name) => this('Relay · \u2066$name\u2069', 'رله · \u2066$name\u2069');
+
+  /// One choice of the Route setting: 'auto', 'direct' or 'relay:NAME'.
+  String routeChoice(String key) => switch (key) {
+    'auto' => this('Auto (recommended)', 'خودکار (پیشنهادی)'),
+    'direct' => this('Direct', 'مستقیم'),
+    _ => _relay(key.substring('relay:'.length)),
+  };
+
+  String get routeHelp => this(
+    'Auto picks the route that works and is faster, and sticks to it. '
+        'Direct goes straight to the server. A relay goes through a server inside Iran.',
+    'خودکار راهی را که کار می‌کند و سریع‌تر است انتخاب می‌کند و روی آن می‌ماند. '
+        'مستقیم یک‌راست به سرور می‌رود. رله از یک سرور داخل ایران می‌گذرد.',
+  );
 }
 
 String bytes(num n) {
