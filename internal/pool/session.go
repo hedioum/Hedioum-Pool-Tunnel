@@ -69,6 +69,9 @@ type YamuxSession struct {
 	capSeen     uint64
 	capState    CapState
 	recentOpens atomic.Int32 // streams opened since watchCaps last looked (pickFor)
+	// A heavy stream that just ended here (pickFor): its rate in kbit/s and when.
+	freedKbps atomic.Int64
+	freedAt   atomic.Int64
 
 	// Open streams per tag (a relay's user, see pickFor).
 	tagMu sync.Mutex
@@ -126,8 +129,9 @@ type monitoredStream struct {
 	tag   string // the tag the stream counts under on its pipe ("" = none)
 	untag sync.Once
 
-	heardBack atomic.Bool // a byte came back on this stream (see Answers)
-	opened    time.Time   // when it was opened
+	heardBack atomic.Bool   // a byte came back on this stream (see Answers)
+	opened    time.Time     // when it was opened
+	moved     atomic.Uint64 // bytes it carried, both ways
 	ended     atomic.Bool
 }
 
@@ -141,6 +145,9 @@ func (m *monitoredStream) Close() error {
 			at = time.Now()
 		}
 		a.unanswered(at)
+	}
+	if !m.opened.IsZero() {
+		m.parent.streamEnded(m.moved.Load(), time.Since(m.opened))
 	}
 	if m.tag != "" {
 		m.untag.Do(func() { m.parent.addTag(m.tag, -1) })
@@ -188,6 +195,7 @@ func (m *monitoredStream) Read(b []byte) (int, error) {
 		}
 		m.parent.bytesTransferred.Add(uint64(n))
 		m.parent.cumulativeBytes.Add(uint64(n))
+		m.moved.Add(uint64(n))
 
 		// Enforce Hard Rate Limit (Token Bucket) AFTER reading.
 		// This forces the app to consume data slowly, filling up the OS socket buffer.
@@ -223,6 +231,7 @@ func (m *monitoredStream) Write(b []byte) (int, error) {
 	if n > 0 {
 		m.parent.bytesTransferred.Add(uint64(n))
 		m.parent.cumulativeBytes.Add(uint64(n))
+		m.moved.Add(uint64(n))
 	}
 	return n, err
 }

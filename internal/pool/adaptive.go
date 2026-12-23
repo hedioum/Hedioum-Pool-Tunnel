@@ -198,9 +198,33 @@ const (
 )
 
 // capRoom is how much more a pipe may carry under its cap now, in Mbit/s (the cap's
-// units, near enough).
+// units, near enough). A heavy stream that ended here within warmHold still shows in
+// the load (measured once a second) but is gone: its rate is room again, so the next
+// download of a run goes to the warm pipe the last one left, not to a cold one.
 func capRoom(s *YamuxSession) float64 {
-	return max(float64(s.CurrentCap())-s.getLoad(), 0)
+	c := float64(s.CurrentCap())
+	room := c - s.getLoad()
+	if at := s.freedAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < warmHold {
+		room += float64(s.freedKbps.Load()) / 1000
+	}
+	return min(max(room, 0), c)
+}
+
+// warmHold is how long a pipe a heavy stream left keeps its room (capRoom); heavyBytes
+// is what makes a stream heavy.
+const (
+	warmHold   = 5 * time.Second
+	heavyBytes = 1 << 20
+)
+
+// streamEnded notes a stream that carried moved bytes over d: a heavy one leaves its
+// rate as room (capRoom).
+func (ys *YamuxSession) streamEnded(moved uint64, d time.Duration) {
+	if moved < heavyBytes || d <= 0 {
+		return
+	}
+	ys.freedKbps.Store(int64(float64(moved) * 8 / 1000 / max(d.Seconds(), 1)))
+	ys.freedAt.Store(time.Now().UnixNano())
 }
 
 // capShare is what a new stream of tag would get on s.

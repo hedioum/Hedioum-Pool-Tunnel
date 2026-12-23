@@ -121,6 +121,24 @@ func TestNewDownloadGetsTheWarmPipe(t *testing.T) {
 	if got := np.pickFor(nil, "alice"); got != coldPipe {
 		t.Fatal("a new stream went to the full pipe")
 	}
+	// The download on it just ended (the load still shows it, measured once a second):
+	// the next download of the run goes to the warm pipe again.
+	warmPipe.streamEnded(80<<20, 10*time.Second) // 80 MB in 10 s: about 67 Mbit/s
+	if got := np.pickFor(nil, "alice"); got != warmPipe {
+		t.Fatal("the next download after one went to the cold pipe")
+	}
+	// A light stream frees nothing, and the hold ends.
+	other := pipePair(t)
+	other.setProfile(CapLadder[warmSt.Level].Base, 0)
+	other.setLoad(float64(CapLadder[warmSt.Level].Base) - 1)
+	other.streamEnded(100<<10, time.Second)
+	if capRoom(other) > 1.5 {
+		t.Fatalf("a light stream freed room: %.1f", capRoom(other))
+	}
+	warmPipe.freedAt.Store(time.Now().Add(-warmHold).UnixNano())
+	if got := np.pickFor(nil, "alice"); got != coldPipe {
+		t.Fatal("the hold did not end")
+	}
 }
 
 func TestRelayUDPPipes(t *testing.T) {
