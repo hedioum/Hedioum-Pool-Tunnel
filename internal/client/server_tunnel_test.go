@@ -266,3 +266,18 @@ func TestTunnelServerLive(t *testing.T) {
 		t.Fatalf("installed %q, want %q", ev.Installed, want)
 	}
 }
+
+// A token that reaches the server through relays only never sends a change of the server
+// through a relay: the app is told to manage it over the direct route.
+func TestTunnelServerRelayOnly(t *testing.T) {
+	old := askServerAdmin
+	t.Cleanup(func() { askServerAdmin = old })
+	askServerAdmin = func(context.Context, string, users.AdminRequest) (users.AdminReply, error) {
+		t.Fatal("asked through a relay")
+		return users.AdminReply{}, nil
+	}
+	tok := routedToken("198.51.100.1", relayRoute("a", "198.51.100.1"))
+	if ev := TunnelServer(context.Background(), tok, TunnelRestart, func(SetupEvent) {}); ev.Code != CodeNoDirectRoute {
+		t.Fatalf("%+v", ev)
+	}
+}

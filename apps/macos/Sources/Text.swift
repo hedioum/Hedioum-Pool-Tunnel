@@ -140,6 +140,9 @@ struct T {
         case "domain_elsewhere": return self("The domain points to another address. Its A record must be this server, with no AAAA record and no CDN proxy (in Cloudflare: gray cloud).",
                                              "این دامنه به آدرس دیگری وصل است. رکورد A باید آی‌پی همین سرور باشد، رکورد AAAA نداشته باشد و پروکسی CDN خاموش باشد (در کلودفلر: ابر خاکستری).") + more
         case "no_cert_port": return self("A certificate needs port 80 or 443, and Hedioum uses neither on this server.", "گرفتن گواهی پورت ۸۰ یا ۴۴۳ می‌خواهد و هدیوم روی این سرور از هیچ‌کدام استفاده نمی‌کند.")
+        case "no_direct_route":
+            return self("This connection has relays only, and a relay never carries changes of the server. The owner updates and restarts the server over its direct route.",
+                        "این اتصال فقط رله دارد و رله هیچ‌وقت تغییرِ سرور را جابه‌جا نمی‌کند. صاحب سرور، سرور را از مسیر مستقیم به‌روز یا ری‌استارت می‌کند.")
         case "setup_reverted": return self("The setup did not pass its test, so it was undone.", "تنظیم سرور از تست رد نشد و تغییرات برگردانده شد.") + more
         case "server_busy": return self("The server changed a moment ago or is still busy with it. Try again in a few minutes.", "سرور همین الان تغییر کرده یا هنوز مشغول آن است. چند دقیقه‌ی دیگر دوباره امتحان کنید.")
         default: return e.error ?? self("The setup failed.", "تنظیم سرور انجام نشد.")

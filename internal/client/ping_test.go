@@ -36,3 +36,24 @@ func TestRoundTrip(t *testing.T) {
 		t.Error("an error page counts as a ping")
 	}
 }
+
+// Through a relay the ping to the server is a question the server answers; the first
+// one (it may open a stream on the relay's own pool) does not count, and a relay that
+// closes it unanswered gives no figure.
+func TestServerRoundTrip(t *testing.T) {
+	n := 0
+	d, err := serverRoundTrip(context.Background(), func(context.Context) (int, string, error) {
+		n++
+		if n == 1 {
+			time.Sleep(300 * time.Millisecond)
+		}
+		time.Sleep(10 * time.Millisecond)
+		return 2, "0.14.0", nil
+	})
+	if err != nil || d < 10*time.Millisecond || d > 200*time.Millisecond || n != 2 {
+		t.Errorf("%v %v after %d questions", d, err, n)
+	}
+	if _, err := serverRoundTrip(context.Background(), func(context.Context) (int, string, error) { return 1, "", nil }); err == nil {
+		t.Error("an unanswered question counts as a ping")
+	}
+}

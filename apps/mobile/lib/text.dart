@@ -101,6 +101,10 @@ class T {
     final more = e.error == null ? '' : '\n\n${e.error}';
     return switch (e.code) {
       'unreachable' => this('The server does not answer at this address and port.', 'سرور روی این آدرس و پورت جواب نمی‌دهد.'),
+      'no_direct_route' => this(
+        'This connection has relays only, and a relay never carries changes of the server. The owner updates and restarts the server over its direct route.',
+        'این اتصال فقط رله دارد و رله هیچ‌وقت تغییرِ سرور را جابه‌جا نمی‌کند. صاحب سرور، سرور را از مسیر مستقیم به‌روز یا ری‌استارت می‌کند.',
+      ),
       'login_failed' =>
         this('The server did not accept this user and password or key.', 'سرور این نام کاربری و رمز یا کلید را قبول نکرد.') +
             (e.error?.contains(RegExp('unable to authenticate|message type 51')) == true ? '' : more),

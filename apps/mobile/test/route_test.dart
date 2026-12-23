@@ -5,6 +5,7 @@ import 'package:hedioum/main.dart';
 import 'package:hedioum/model.dart';
 import 'package:hedioum/pages/home.dart';
 import 'package:hedioum/pages/route.dart';
+import 'package:hedioum/pages/server.dart';
 
 import 'pages_test.dart' show FakeLink, status;
 
@@ -167,4 +168,70 @@ void main() {
       await tester.pump(const Duration(seconds: 30));
     });
   }
+
+  testWidgets('through a relay the ping names both legs', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Future<void> home(Map<String, dynamic> j) async {
+      final m = Model(link: FakeLink({}), status: Status(j), language: 'en');
+      await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: HomePage(m)));
+      await tester.pump();
+    }
+
+    final both = [route('direct'), route('relay', 'tehran-1')];
+    await home(routed(both, using: route('relay', 'tehran-1'))..['ping'] = {'server': 180, 'real': 230, 'relay': 12});
+    expect(find.text('Ping to relay'), findsOneWidget);
+    expect(find.text('\u206612 ms\u2069'), findsOneWidget);
+    expect(find.text('Ping to server via relay'), findsOneWidget);
+    expect(find.text('\u2066180 ms\u2069'), findsOneWidget);
+    expect(find.text('Ping to server'), findsNothing);
+
+    await home(routed(both, using: route('direct'))..['ping'] = {'server': 90, 'real': 120});
+    expect(find.text('Ping to server'), findsOneWidget);
+    expect(find.text('Ping to relay'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 30));
+  });
+
+  testWidgets('through a relay a change of the server goes to its own address', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const ver = {'protocol': 3, 'release': '0.14.0', 'latest': '0.14.0', 'owner': true};
+    // The token's primary address is the relay's; the direct route names the server.
+    final j = routed([route('relay', 'tehran-1'), route('direct')], using: route('relay', 'tehran-1'), ver: ver);
+    (j['servers'] as List).first['address'] = 'relay.example.net';
+    final m = Model(link: FakeLink({}), status: Status(j), language: 'en');
+    await tester.pumpWidget(HedioumApp(model: m, home: HomePage(m)));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'Restart server'));
+    await tester.pumpAndSettle();
+    final page = tester.widget<ServerPage>(find.byType(ServerPage));
+    expect(page.update, '198.51.100.4');
+    expect(page.relayed, isTrue);
+    expect(find.textContaining('the relay never carries it'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 30));
+  });
+
+  testWidgets('relays only: no change of the server from here, and why', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const ver = {'protocol': 3, 'release': '0.14.0', 'latest': '0.14.0', 'owner': true};
+    for (final lang in ['en', 'fa']) {
+      final m = Model(
+        link: FakeLink({}),
+        status: Status(routed([route('relay', 'tehran-1')], using: route('relay', 'tehran-1'), ver: ver)),
+        language: lang,
+      );
+      await tester.pumpWidget(HedioumApp(key: UniqueKey(), model: m, home: HomePage(m)));
+      await tester.pump();
+      expect(find.widgetWithText(TextButton, lang == 'en' ? 'Restart server' : 'ری‌استارت سرور'), findsNothing);
+      expect(find.textContaining(lang == 'en' ? 'over its direct route' : 'از مسیر مستقیم'), findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 30));
+  });
 }

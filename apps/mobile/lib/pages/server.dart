@@ -8,11 +8,14 @@ import '../tokens.dart';
 
 /// Turns a fresh server into a Hedioum server over SSH.
 class ServerPage extends StatefulWidget {
-  const ServerPage(this.model, {super.key, this.update, this.restart = false, this.tunnel});
+  const ServerPage(this.model, {super.key, this.update, this.restart = false, this.tunnel, this.relayed = false});
   final Model model;
   final String? update; // the address of a server to update, rather than a new one
   final bool restart; // restart that server instead, changing nothing on it
   final String? tunnel; // the saved server to update or restart through the tunnel first
+  // The tunnel runs through a relay now. The change still goes to the server itself (its
+  // direct route, then SSH to its own address): a relay never carries it.
+  final bool relayed;
 
   @override
   State<ServerPage> createState() => _ServerPageState();
@@ -292,8 +295,23 @@ class _ServerPageState extends State<ServerPage> {
     }
   }
 
+  /// Through a relay: where the change goes instead.
+  Widget _directNote(T t) => Note(
+    t(
+      'You are connected through a relay. This goes to the server itself, over its own address; the relay never carries it.',
+      'شما از طریق رله وصل هستید. این کار مستقیم به خود سرور و آدرس خودش می‌رود؛ رله هیچ‌وقت آن را جابه‌جا نمی‌کند.',
+    ),
+  );
+
   List<Widget> _form(T t) => [
-    if (_viaSsh)
+    if (widget.relayed && _tunnelOver)
+      Note(
+        t(
+          'A relay never carries changes of the server, and the server did not answer on its own address through the tunnel. Log in over SSH to the server\'s own address below.',
+          'رله هیچ‌وقت تغییرِ سرور را جابه‌جا نمی‌کند و سرور روی آدرس خودش از داخل تانل جواب نداد. با SSH به آدرس خود سرور (پایین) وارد شوید.',
+        ),
+      )
+    else if (_viaSsh)
       Note(
         t(
           'This server cannot do this through the tunnel yet. Log in over SSH instead; once updated, it can.',
@@ -385,6 +403,7 @@ class _ServerPageState extends State<ServerPage> {
               'چیزی روی سرور تغییر نمی‌کند. تانل چند ثانیه قطع می‌شود و خودش برمی‌گردد.',
             ),
           ),
+          if (widget.relayed) _directNote(t),
           _buttons(t, t('Restart', 'ری‌استارت'), _viaTunnel, cancel: cancel),
         ];
       }
@@ -398,6 +417,7 @@ class _ServerPageState extends State<ServerPage> {
             'سرور این نسخه را دانلود می‌کند، امضای هدیوم را بررسی می‌کند و با آن از نو شروع می‌شود؛ ورود به سرور لازم نیست. تانل چند لحظه قطع می‌شود. اگر نسخه‌ی تازه بالا نیاید یا این برنامه به آن نرسد، سرور خودش به نسخه‌ی قبلی برمی‌گردد.',
           ),
         ),
+        if (widget.relayed) _directNote(t),
         _buttons(t, t('Update server', 'به‌روزرسانی سرور'), _viaTunnel, cancel: cancel),
       ];
     }

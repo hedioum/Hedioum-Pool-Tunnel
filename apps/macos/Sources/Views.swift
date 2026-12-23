@@ -504,7 +504,8 @@ struct MainPage: View {
         let release = ver.release ?? ""
         // Through a relay, say plainly that it is the server, not the relay.
         let relayed = s.route?.relay == true
-        let acts = s.activeServer.map { !$0.address.isEmpty && s.manages && !noticed } ?? false
+        // Changes go to the server itself: its own address, never a relay's.
+        let acts = s.activeServer.map { !$0.ownAddress.isEmpty && s.manages && !noticed } ?? false
         VStack(alignment: .trailing, spacing: 2) {
             HStack(spacing: 5) {
                 Text(t("Server version", "نسخه‌ی سرور")).foregroundStyle(Tk.text2)
@@ -513,7 +514,7 @@ struct MainPage: View {
                     .fontWeight(.medium).monospacedDigit().textSelection(.enabled)
                     .foregroundStyle(outdated ? Tk.warning : Tk.text)
                     .environment(\.layoutDirection, .leftToRight)
-                if let srv = s.activeServer, !srv.address.isEmpty, s.manages, !noticed {
+                if let srv = s.activeServer, !srv.ownAddress.isEmpty, s.manages, !noticed {
                     Button(relayed ? (outdated ? t("Update server", "به‌روزرسانی سرور") : t("Restart server", "ری‌استارت سرور"))
                            : (outdated ? t("Update", "به‌روزرسانی") : t("Restart", "ری‌استارت"))) {
                         model.startUpdate(srv, restart: !outdated)
@@ -528,6 +529,10 @@ struct MainPage: View {
             }
             if acts && relayed {
                 Text(t("This acts on the server itself, not on the relay.", "این کار روی خود سرور انجام می‌شود، نه روی رله.")).h(.caption).foregroundStyle(Tk.text2)
+            }
+            if s.activeServer?.relayOnly == true && s.manages {
+                Text(t("This connection has relays only. The owner updates and restarts the server over its direct route.",
+                       "این اتصال فقط رله دارد. صاحب سرور، سرور را از مسیر مستقیم به‌روز یا ری‌استارت می‌کند.")).h(.caption).foregroundStyle(Tk.text2)
             }
         }
     }
@@ -562,7 +567,13 @@ struct MainPage: View {
             if let v = s.serverVersion { version(v) }
             // A stack takes at most 10 views before macOS 14.
             Group {
-                row(t("Ping to server", "پینگ تا سرور"), t.ms(s.ping?.server), warn: (s.ping?.server ?? 0) > 800)
+                // Through a relay the pipes end at the relay: both legs, each named for what it is.
+                if s.route?.relay == true {
+                    row(t("Ping to relay", "پینگ تا رله"), t.ms(s.ping?.relay), warn: (s.ping?.relay ?? 0) > 800)
+                    row(t("Ping to server via relay", "پینگ تا سرور از راه رله"), t.ms(s.ping?.server), warn: (s.ping?.server ?? 0) > 800)
+                } else {
+                    row(t("Ping to server", "پینگ تا سرور"), t.ms(s.ping?.server), warn: (s.ping?.server ?? 0) > 800)
+                }
                 row(t("Ping through tunnel", "پینگ از داخل تانل"), t.ms(s.ping?.real), warn: (s.ping?.real ?? 0) > 800)
                     .help(t("To a website and back, through the tunnel", "تا یک سایت و برگشت، از داخل تانل"))
                 row(t("Traffic", "مصرف"), "↓ \(bytes(Double(s.rx)))   ↑ \(bytes(Double(s.tx)))")
@@ -1234,6 +1245,10 @@ struct ServerPage: View {
             Note(t("The server downloads this version, checks Hedioum's signature and restarts with it; no login is needed. The tunnel stops for a moment. If the new version does not start, or this app cannot reach it, the server goes back to the old one by itself.",
                    "سرور این نسخه را دانلود می‌کند، امضای هدیوم را بررسی می‌کند و با آن از نو شروع می‌شود؛ ورود به سرور لازم نیست. تانل چند لحظه قطع می‌شود. اگر نسخه‌ی تازه بالا نیاید یا این برنامه به آن نرسد، سرور خودش به نسخه‌ی قبلی برمی‌گردد."))
         }
+        if model.relayed {
+            Note(t("You are connected through a relay. This goes to the server itself, over its own address; the relay never carries it.",
+                   "شما از طریق رله وصل هستید. این کار مستقیم به خود سرور و آدرس خودش می‌رود؛ رله هیچ‌وقت آن را جابه‌جا نمی‌کند."))
+        }
         HStack(spacing: Tk.s) {
             Button(t("Cancel", "انصراف")) { page = .main }.buttonStyle(OutlinedStyle())
             Button(model.restarting ? t("Restart", "ری‌استارت") : t("Update server", "به‌روزرسانی سرور")) { model.confirmTunnel() }
@@ -1242,7 +1257,10 @@ struct ServerPage: View {
     }
 
     @ViewBuilder private var loginForm: some View {
-        if model.viaSsh {
+        if model.relayFallback {
+            Note(t("A relay never carries changes of the server, and the server did not answer on its own address through the tunnel. Log in over SSH to the server's own address below.",
+                   "رله هیچ‌وقت تغییرِ سرور را جابه‌جا نمی‌کند و سرور روی آدرس خودش از داخل تانل جواب نداد. با SSH به آدرس خود سرور (پایین) وارد شوید."))
+        } else if model.viaSsh {
             Note(t("This server cannot do this through the tunnel yet. Log in over SSH instead; once updated, it can.",
                    "این سرور هنوز نمی‌تواند این کار را از داخل تانل انجام دهد. با SSH وارد شوید؛ بعد از به‌روزرسانی می‌تواند."))
         }

@@ -601,7 +601,12 @@ class _ConnectionState extends State<_Connection> {
         if (s.route != null && s.active?.hasRelays == true) _row(t('Route', 'مسیر'), t.route(s.route!), ltr: false),
         if (s.active?.domain != null) _domain(s.active!.domain!),
         if (s.serverVer != null) _version(context, s.serverVer!),
-        _row(t('Ping to server', 'پینگ تا سرور'), t.ms(s.serverPing), warn: (s.serverPing ?? 0) > 800),
+        // Through a relay the pipes end at the relay: both legs, each named for what it is.
+        if (s.route?.relay == true) ...[
+          _row(t('Ping to relay', 'پینگ تا رله'), t.ms(s.relayPing), warn: (s.relayPing ?? 0) > 800),
+          _row(t('Ping to server via relay', 'پینگ تا سرور از راه رله'), t.ms(s.serverPing), warn: (s.serverPing ?? 0) > 800),
+        ] else
+          _row(t('Ping to server', 'پینگ تا سرور'), t.ms(s.serverPing), warn: (s.serverPing ?? 0) > 800),
         _row(t('Ping through tunnel', 'پینگ از داخل تانل'), t.ms(s.realPing), warn: (s.realPing ?? 0) > 800),
         Note(t('Ping through tunnel: to a website and back.', 'پینگ از داخل تانل: تا یک سایت و برگشت.')),
         _row(t('Traffic', 'مصرف'), '↓ ${bytes(s.rx)}   ↑ ${bytes(s.tx)}'),
@@ -730,7 +735,9 @@ class _ConnectionState extends State<_Connection> {
   /// or restart it. With the server's own key that goes through the tunnel; otherwise, or
   /// when the server cannot, it asks for the server's SSH login.
   Widget _version(BuildContext context, ServerVer ver) {
-    final address = s.active?.address ?? '';
+    // Changes go to the server itself, never to a relay: its direct route's address.
+    final address = s.active?.ownAddress ?? '';
+    final relayOnly = s.active != null && s.active!.routes.isNotEmpty && address.isEmpty;
     final value = ver.release.isNotEmpty ? ver.release : t('older than 0.12', 'قدیمی‌تر از ۰.۱۲');
     // The notice at the top already offers this update.
     final noticed = ver.compat == 'update_server' && s.active?.setup == true;
@@ -740,7 +747,10 @@ class _ConnectionState extends State<_Connection> {
       action = TextButton(
         onPressed: model.busy
             ? null
-            : () => goTo(context, ServerPage(model, update: address, restart: !ver.outdated, tunnel: ver.owner ? s.active?.id : null)),
+            : () => goTo(
+                context,
+                ServerPage(model, update: address, restart: !ver.outdated, tunnel: ver.owner ? s.active?.id : null, relayed: relayed),
+              ),
         // Through a relay, say plainly that it is the server, not the relay.
         child: Text(
           relayed
@@ -756,6 +766,14 @@ class _ConnectionState extends State<_Connection> {
         if (action != null && relayed)
           Text(
             t('This acts on the server itself, not on the relay.', 'این کار روی خود سرور انجام می‌شود، نه روی رله.'),
+            style: Typo.caption.copyWith(color: p.text2),
+          ),
+        if (relayOnly && s.manages)
+          Text(
+            t(
+              'This connection has relays only. The owner updates and restarts the server over its direct route.',
+              'این اتصال فقط رله دارد. صاحب سرور، سرور را از مسیر مستقیم به‌روز یا ری‌استارت می‌کند.',
+            ),
             style: Typo.caption.copyWith(color: p.text2),
           ),
         if (ver.outdated && !s.manages)

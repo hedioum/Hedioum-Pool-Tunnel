@@ -30,13 +30,32 @@ class Server {
 
   /// Whether there is a way to choose: more than one route.
   bool get choosesRoute => routes.length > 1;
+
+  /// The server's own address, for changes of the server (the tunnel's direct route,
+  /// then SSH): the direct route's, or the token's for an older service. Empty when every
+  /// route is a relay: the owner manages the server over its direct route.
+  String get ownAddress {
+    if (routes.isEmpty) return address;
+    for (final r in routes) {
+      if (!r.relay) return r.address;
+    }
+    return '';
+  }
 }
 
 /// One way to reach a server: the server itself, or a relay inside Iran; see
 /// internal/pairing/token.go.
 class ServerRoute {
-  ServerRoute(Map<String, dynamic> j) : kind = j['kind'] ?? direct, name = j['name'] ?? '', host = j['host'] ?? '';
+  ServerRoute(Map<String, dynamic> j)
+    : kind = j['kind'] ?? direct,
+      name = j['name'] ?? '',
+      host = j['host'] ?? '',
+      ips = [for (final a in j['ips'] ?? []) a as String];
   final String kind, name, host;
+  final List<String> ips; // tried after host
+
+  /// What to dial or log in to: the host, else its first address.
+  String get address => host.isNotEmpty ? host : (ips.isNotEmpty ? ips.first : '');
 
   static const auto = 'auto', direct = 'direct';
   bool get relay => kind == 'relay';
@@ -182,6 +201,7 @@ class Status {
   int? get txPackets => json['tx_packets'];
   int? get serverPing => json['ping']?['server'];
   int? get realPing => json['ping']?['real'];
+  int? get relayPing => json['ping']?['relay']; // on a relay route: to the relay and back
   int get reconnects => json['reconnects'] ?? 0;
   int? get lastDrop => json['last_drop'];
   int? get since => json['since'];
