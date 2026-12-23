@@ -224,14 +224,14 @@ func TestRouteAddrs(t *testing.T) {
 
 func TestMergeRoutes(t *testing.T) {
 	have := []pairing.Route{directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1"), relayRoute("old", "198.51.100.5")}
-	if got, changed := mergeRoutes(have, nil); changed || len(got) != 3 {
-		t.Error("an Account without routes changed them")
+	if got, changed := mergeRoutes(have, nil); !changed || !slices.Equal(keys(got), []string{"direct"}) {
+		t.Error("an Account that names no relay kept them")
 	}
-	// Known routes get new addresses, new ones come last, and none is dropped: an
-	// Account may leave out the direct route.
+	// The relays become the Account's, the direct route stays the token's (an Account
+	// may leave it out).
 	learned := []pairing.Route{relayRoute("a", "relay-a.example"), relayRoute("new", "198.51.100.6")}
 	got, changed := mergeRoutes(have, learned)
-	if !changed || !slices.Equal(keys(got), []string{"direct", "relay:a", "relay:old", "relay:new"}) || got[1].Host != "relay-a.example" {
+	if !changed || !slices.Equal(keys(got), []string{"direct", "relay:a", "relay:new"}) || got[1].Host != "relay-a.example" {
 		t.Errorf("%v %+v", keys(got), got)
 	}
 	if _, changed := mergeRoutes(got, learned); changed {
@@ -255,7 +255,8 @@ func TestWithRoutes(t *testing.T) {
 	}
 }
 
-// The Account's routes land in the saved server, keeping the route in use.
+// The relays an Account over the direct route names land in the saved server; an
+// answer that came through a relay changes nothing.
 func TestAccountRoutesSaved(t *testing.T) {
 	h, _ := newTestHelper(t)
 	tok := routedToken("203.0.113.9", directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1"))
@@ -275,19 +276,26 @@ func TestAccountRoutesSaved(t *testing.T) {
 		}
 	}
 	h.handle(Request{Cmd: "up"})
-	in <- Event{State: StateConnected, Account: acc, Route: &RouteInUse{Kind: pairing.RouteRelay, Name: "a", Host: "198.51.100.1"}}
+	forged := &Account{User: "sara", Routes: []pairing.Route{directRoute("192.0.2.66"), relayRoute("evil", "192.0.2.67")}}
+	in <- Event{State: StateConnected, Account: forged, AccountVia: "relay:a", Route: &RouteInUse{Kind: pairing.RouteRelay, Name: "a", Host: "198.51.100.1"}}
 	waitState(t, h, StateConnected)
 	in <- Event{State: StateConnected} // the one before has been handled once this is taken
+	if got := keys(h.status().Servers[0].Routes); !slices.Equal(got, []string{"direct", "relay:a"}) {
+		t.Fatalf("an answer through a relay was taken: %v", got)
+	}
+	acc.Routes = append(acc.Routes, relayRoute("a", "198.51.100.1"))
+	in <- Event{State: StateConnected, Account: acc, AccountVia: RouteDirect, Route: &RouteInUse{Kind: pairing.RouteDirect, Host: "203.0.113.9"}}
+	in <- Event{State: StateConnected}
 	srv := h.status().Servers[0]
-	if !slices.Equal(keys(srv.Routes), []string{"direct", "relay:a", "relay:b"}) {
+	if !slices.Equal(keys(srv.Routes), []string{"direct", "relay:b", "relay:a"}) || srv.Routes[0].Host != "203.0.113.9" {
 		t.Fatalf("%v", keys(srv.Routes))
 	}
 	s, err := OpenStore(h.dir)
-	if err != nil || !slices.Equal(keys(s.Servers[0].Routes), []string{"direct", "relay:a", "relay:b"}) {
+	if err != nil || !slices.Equal(keys(s.Servers[0].Routes), []string{"direct", "relay:b", "relay:a"}) {
 		t.Fatalf("not saved: %+v %v", s.Servers, err)
 	}
-	// An Account of a server before v0.14 changes nothing.
-	in <- Event{State: StateConnected, Account: &Account{User: "sara"}}
+	// An Account through a relay naming nothing changes nothing.
+	in <- Event{State: StateConnected, Account: &Account{User: "sara"}, AccountVia: "relay:a"}
 	in <- Event{State: StateConnected}
 	if got := keys(h.status().Servers[0].Routes); len(got) != 3 {
 		t.Errorf("%v", got)

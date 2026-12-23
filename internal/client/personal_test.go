@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
 )
 
@@ -30,6 +32,9 @@ func (f *fakeAdmin) ask(_ context.Context, token string, req users.AdminRequest)
 	case "list":
 		return users.AdminReply{Users: slices.Clone(f.users)}, nil
 	case "add":
+		if req.Limits.Routes == nil || *req.Limits.Routes != config.RoutesRelay {
+			return users.AdminReply{}, errors.New("a personal user must be relay-only")
+		}
 		f.adds++
 		f.n++
 		u := users.UserInfo{User: config.User{Name: req.Name, Key: string(rune('a'+f.n%6)) + "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"}}
@@ -103,10 +108,10 @@ func TestPersonalRelayKey(t *testing.T) {
 
 	e := &engine{cfg: EngineConfig{Owner: true, RelayKey: srv.Personal.Key}, base: config.ForeignNode{AuthToken: testKey}}
 	a := netip.MustParseAddr("203.0.113.5")
-	if n := e.node(relayRoute("a", "203.0.113.5"), a); n.AuthToken != srv.Personal.Key {
-		t.Fatal("the relay route dials without this device's own key")
+	if n, err := e.node(relayRoute("a", "203.0.113.5"), a); err != nil || n.AuthToken != tunproto.RelayAuthKey(srv.Personal.Key, "a") {
+		t.Fatal("the relay route dials without this device's own key derived for the relay")
 	}
-	if n := e.node(directRoute("198.51.100.4"), a); n.AuthToken != testKey {
+	if n, err := e.node(directRoute("198.51.100.4"), a); err != nil || n.AuthToken != testKey {
 		t.Fatal("the direct route left the owner key")
 	}
 	if got := keys(e.usable(srv.Routes)); !slices.Equal(got, []string{"direct", "relay:a"}) {
@@ -115,6 +120,14 @@ func TestPersonalRelayKey(t *testing.T) {
 	e.cfg.RelayKey = ""
 	if got := keys(e.usable(srv.Routes)); !slices.Equal(got, []string{"direct"}) {
 		t.Fatalf("relays offered with the owner key: %v", got)
+	}
+	if _, err := e.node(relayRoute("a", "203.0.113.5"), a); err == nil {
+		t.Fatal("the owner key would go to a relay")
+	}
+	// A user's token: relays dial with the user's key derived for each relay.
+	u := &engine{base: config.ForeignNode{AuthToken: testKey}}
+	if n, err := u.node(relayRoute("a", "203.0.113.5"), a); err != nil || n.AuthToken != tunproto.RelayAuthKey(testKey, "a") || n.AuthToken == testKey {
+		t.Fatalf("a user's relay key %q", n.AuthToken)
 	}
 	// The personal key never goes into the token the server is shared or managed with.
 	if tk, _, _ := pairing.Decode(srv.Token); tk.AuthKey != testKey {
@@ -167,5 +180,53 @@ func TestHelperPersonal(t *testing.T) {
 	s = wait(func(s Server) bool { return s.Personal != nil && s.Personal.Key != first.Key })
 	if s.Personal.Name != first.Name || f.adds != 2 {
 		t.Fatalf("recreate: %+v adds=%d", s.Personal, f.adds)
+	}
+}
+
+// A user an owner's device made for itself is never handed on.
+func TestPersonalNotShared(t *testing.T) {
+	f := useFakeAdmin(t)
+	tok := routedToken("198.51.100.4", directRoute("198.51.100.4"))
+	if _, _, err := ShareToken(context.Background(), tok, "owner-1a2b", nil); err == nil {
+		t.Fatal("Share handed out a personal user")
+	}
+	if _, err := UserToken(context.Background(), tok, "owner-1a2b"); err == nil {
+		t.Fatal("Show token handed out a personal user")
+	}
+	if len(f.tokens) != 0 {
+		t.Fatal("the server was asked at all")
+	}
+	if IsPersonal("owner-1A2B") || IsPersonal("owner-1a2") || IsPersonal("share-1a2b") || !IsPersonal("owner-00ff") {
+		t.Fatal("IsPersonal")
+	}
+}
+
+// Routes are learned only from an Account that came over the direct route: the direct
+// route itself never changes, and a relay it no longer names is dropped.
+func TestRoutesLearnedOnlyFromTheServer(t *testing.T) {
+	have := []pairing.Route{directRoute("198.51.100.4"), relayRoute("a", "203.0.113.5"), relayRoute("b", "203.0.113.6")}
+	forged := directRoute("192.0.2.66")
+	got, changed := mergeRoutes(have, []pairing.Route{forged, relayRoute("b", "203.0.113.7"), relayRoute("c", "203.0.113.8")})
+	if !changed || !slices.Equal(keys(got), []string{"direct", "relay:b", "relay:c"}) || got[0].Host != "198.51.100.4" || got[1].Host != "203.0.113.7" {
+		t.Fatalf("merged %+v", got)
+	}
+	if got, _ := mergeRoutes(have, nil); !slices.Equal(keys(got), []string{"direct"}) {
+		t.Fatalf("no relays named: %v", keys(got))
+	}
+	only := []pairing.Route{relayRoute("a", "203.0.113.5")}
+	if got, changed := mergeRoutes(only, []pairing.Route{directRoute("192.0.2.66"), relayRoute("z", "192.0.2.67")}); changed || !slices.Equal(keys(got), []string{"relay:a"}) {
+		t.Fatalf("a relay-only user learned %v", keys(got))
+	}
+
+	e := &engine{routes: have, picker: newRoutePicker(have, RouteAuto, "")}
+	relayed := &Account{Owner: true, Routes: []pairing.Route{forged}}
+	e.learn(relayed, "relay:a")
+	if e.cfg.Owner || e.routes[0].Host != "198.51.100.4" || len(e.routes) != 3 {
+		t.Fatal("an answer through a relay was taken")
+	}
+	direct := &Account{Owner: true, Routes: []pairing.Route{forged, relayRoute("a", "203.0.113.5")}}
+	e.learn(direct, RouteDirect)
+	if !e.cfg.Owner || !slices.Equal(keys(e.routes), []string{"direct"}) || e.routes[0].Host != "198.51.100.4" {
+		t.Fatalf("the owner's answer over the direct route: owner=%v %v", e.cfg.Owner, keys(e.routes))
 	}
 }

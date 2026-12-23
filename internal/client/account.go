@@ -40,13 +40,16 @@ func accountError(a users.Account) error {
 // does not answer; it is then left alone.
 type accountWatch struct {
 	last   atomic.Pointer[users.Account]
-	silent atomic.Bool // the server does not know the question
+	via    atomic.Pointer[string] // the key of the route the last answer came over
+	silent atomic.Bool            // the server does not know the question
 	busy   atomic.Bool
 }
 
 // ask asks once, in the background unless wait; refused gets the error of a key
 // that may not be used.
-func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, refused func(error)) {
+// via is the key of the route the pool is on when it asks: an answer that came through
+// a relay may be the relay's own, and names no routes the app takes (Event.AccountVia).
+func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, via string, refused func(error)) {
 	if w.silent.Load() || !w.busy.CompareAndSwap(false, true) {
 		return
 	}
@@ -63,6 +66,7 @@ func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, refused f
 			slog.Debug("account question", "err", err)
 			return
 		}
+		w.via.Store(&via)
 		w.last.Store(&a)
 		if err := accountError(a); err != nil {
 			refused(err)

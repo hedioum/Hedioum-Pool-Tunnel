@@ -534,14 +534,15 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 					h.rememberRoute(id, ev.PinRoute, ev.Resolved)
 				}
 			}
-			if ev.Account != nil && len(ev.Account.Routes) > 0 {
+			if ev.Account != nil && ev.AccountVia == RouteDirect {
+				// Only the server itself names routes: a relay could answer in its stead.
 				h.learnRoutes(id, ev.Account.Routes)
 			}
 			if ev.Account != nil && ev.State == StateConnected && !personalAsked {
 				// The owner's own device gets a user of its own for the relays (once per
 				// connection; it is checked again on the next one).
 				personalAsked = true
-				h.personalFor(run, id, ev.Account.Owner)
+				h.personalFor(run, id, ev.Account.Owner && ev.AccountVia == RouteDirect)
 			}
 			ev.Server, ev.Tun, ev.Pin, ev.PinRoute, ev.PinAsk, ev.Resolved = "", "", nil, "", false, nil
 			h.publish(ev)

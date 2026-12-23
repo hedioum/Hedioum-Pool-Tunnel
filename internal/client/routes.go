@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -168,22 +167,24 @@ func routeOrder(rs []pairing.Route, setting, last string) []pairing.Route {
 	return out
 }
 
-// mergeRoutes takes the routes a server's Account names into the stored ones, by kind
-// and name: a known route gets the new addresses and ports, a new one is added after
-// the others. A route the Account leaves out is kept (a server without a domain names no
-// direct route there), so nothing is ever dropped. An empty list changes nothing.
+// mergeRoutes takes the relays an Account that came over the direct route names into
+// the stored routes. The direct route is never changed: it comes from the token alone,
+// so no answer can move what the kill switch lets through. The relays become those the
+// Account lists, and one it no longer lists is dropped. Routes with no direct route (a
+// relay-only user's) learn nothing: their answers only ever come through a relay.
 func mergeRoutes(have, learned []pairing.Route) ([]pairing.Route, bool) {
-	learned = cleanRoutes(learned)
-	if len(learned) == 0 {
+	var out []pairing.Route
+	for _, r := range have {
+		if r.Kind == pairing.RouteDirect {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
 		return have, false
 	}
-	out := append([]pairing.Route{}, have...)
-	for _, r := range learned {
-		i := slices.IndexFunc(out, func(o pairing.Route) bool { return routeKey(o) == routeKey(r) })
-		if i < 0 {
+	for _, r := range cleanRoutes(learned) {
+		if r.Kind == pairing.RouteRelay {
 			out = append(out, r)
-		} else {
-			out[i] = r
 		}
 	}
 	out = cleanRoutes(out)

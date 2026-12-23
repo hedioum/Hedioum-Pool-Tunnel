@@ -14,6 +14,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 )
 
 // pinWait bounds how long the engine waits for the helper to move the lock.
@@ -161,6 +162,9 @@ func (e *engine) measureRoutes(ctx context.Context) {
 	took := make([]time.Duration, len(e.picker.order))
 	e.probed = map[string]netip.Addr{}
 	for i, r := range e.picker.order {
+		if _, err := e.node(r, netip.IPv4Unspecified()); err != nil {
+			continue
+		}
 		addrs := e.addrsOf(ctx, r)
 		if len(addrs) == 0 {
 			continue
@@ -170,7 +174,8 @@ func (e *engine) measureRoutes(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if d, err := probeRoute(e.node(r, a)); err == nil {
+			n, _ := e.node(r, a)
+			if d, err := probeRoute(n); err == nil {
 				took[i], e.probed[routeKey(r)] = d, a
 				break
 			}
@@ -183,6 +188,9 @@ func (e *engine) measureRoutes(ctx context.Context) {
 // prepare finds the address of r to dial: the first that answers a handshake when there
 // are several. The lock is moved to all of them first.
 func (e *engine) prepare(ctx context.Context, r pairing.Route) (config.ForeignNode, error) {
+	if _, err := e.node(r, netip.IPv4Unspecified()); err != nil {
+		return config.ForeignNode{}, err // before the lock moves to it
+	}
 	addrs := e.addrsOf(ctx, r)
 	if len(addrs) == 0 {
 		return config.ForeignNode{}, coded(CodeUnreachable, fmt.Errorf("cannot find the server %q", r.Host))
@@ -191,23 +199,23 @@ func (e *engine) prepare(ctx context.Context, r pairing.Route) (config.ForeignNo
 	key := routeKey(r)
 	if a, ok := e.probed[key]; ok {
 		delete(e.probed, key) // reconnects look again
-		return e.node(r, a), nil
+		return e.node(r, a)
 	}
 	if len(addrs) == 1 {
-		return e.node(r, addrs[0]), nil
+		return e.node(r, addrs[0])
 	}
 	for _, a := range addrs {
 		if ctx.Err() != nil {
 			break
 		}
-		n := e.node(r, a)
+		n, _ := e.node(r, a)
 		if _, err := probeRoute(n); err == nil {
 			return n, nil
 		}
 		slog.Debug("address did not answer", "route", key)
 	}
 	if !e.autoSwitches() {
-		return e.node(r, addrs[0]), nil // nothing else to try: the pool keeps at it
+		return e.node(r, addrs[0]) // nothing else to try: the pool keeps at it
 	}
 	return config.ForeignNode{}, coded(CodeUnreachable, errors.New("the server did not answer on any address"))
 }
@@ -261,21 +269,42 @@ func (e *engine) usable(rs []pairing.Route) []pairing.Route {
 	return out
 }
 
-// node is routeNode with the key route r dials with: the owner's own user's on a relay.
-func (e *engine) node(r pairing.Route, addr netip.Addr) config.ForeignNode {
+// errOwnerKeyToRelay: the owner's key never goes to a relay (the device has no user of
+// its own for relays yet).
+var errOwnerKeyToRelay = coded(CodeUnreachable, errors.New("the server's own key is not used through a relay"))
+
+// node is routeNode with the key route r dials with. On a relay that is the key derived
+// for that relay (tunproto.RelayAuthKey) from the user's key, or from this device's own
+// user's on the owner's server; the owner's key itself never goes to a relay.
+func (e *engine) node(r pairing.Route, addr netip.Addr) (config.ForeignNode, error) {
 	n := routeNode(e.base, r, addr)
-	if r.Kind == pairing.RouteRelay && e.cfg.RelayKey != "" {
-		n.AuthToken = e.cfg.RelayKey
+	if r.Kind == pairing.RouteRelay {
+		key := n.AuthToken
+		if e.cfg.Owner {
+			if e.cfg.RelayKey == "" {
+				return config.ForeignNode{}, errOwnerKeyToRelay
+			}
+			key = e.cfg.RelayKey
+		}
+		n.AuthToken = tunproto.RelayAuthKey(key, r.Name)
 	}
-	return n
+	return n, nil
 }
 
 // learn takes the routes of a new Account answer into this connection's choice.
-func (e *engine) learn(a *Account) {
+func (e *engine) learn(a *Account, via string) {
 	if a == nil || a == e.learned || e.picker == nil {
 		return
 	}
 	e.learned = a
+	if via != RouteDirect {
+		return // only an answer from the server itself names routes or the owner
+	}
+	if a.Owner {
+		e.cfg.Owner = true // the key is the server's own: no relay without a user of its own
+		e.routes = e.usable(e.routes)
+		e.picker.update(e.routes)
+	}
 	if rs, changed := mergeRoutes(e.routes, e.usable(a.Routes)); changed {
 		e.routes = rs
 		e.picker.update(rs)

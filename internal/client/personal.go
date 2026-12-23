@@ -9,15 +9,17 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
 )
 
 // The owner's own devices and the relays: a relay never gets the owner key, so the
-// owner's app makes a user of its own on the server for the relay routes. It is made
-// over the direct route with the owner key (like every admin request), reused when it
-// is there already, and made again when someone removed it.
+// owner's app makes a user of its own on the server for the relay routes (relay-only).
+// It is made over the direct route with the owner key (like every admin request),
+// reused when it is there already, and made again when someone removed it. It is never
+// shared: Share and Show token refuse it.
 
 // PersonalPrefix starts the name of a user an owner's device made for itself.
 const PersonalPrefix = "owner-"
@@ -47,7 +49,8 @@ var adminAsk = func(ctx context.Context, token string, req users.AdminRequest) (
 }
 
 // ensurePersonal returns the user name on the server that the owner's token opens:
-// the one there, or a new one without limits and with every route.
+// the one there, or a new one without limits that may only use relays (its key opens
+// no direct pipe, and the apps dial a relay with the key derived for it).
 func ensurePersonal(ctx context.Context, token, name string) (*SharedUser, error) {
 	if name == "" {
 		return nil, errors.New("this device has no id yet")
@@ -61,7 +64,8 @@ func ensurePersonal(ctx context.Context, token, name string) (*SharedUser, error
 			return &SharedUser{Name: u.Name, Key: u.Key}, nil
 		}
 	}
-	r, err := adminAsk(ctx, token, users.AdminRequest{Op: "add", Name: name})
+	relayOnly := config.RoutesRelay
+	r, err := adminAsk(ctx, token, users.AdminRequest{Op: "add", Name: name, Limits: users.Limits{Routes: &relayOnly}})
 	if err != nil {
 		return nil, err
 	}
@@ -118,12 +122,14 @@ func (h *Helper) personalFor(ctx context.Context, id string, owner bool) {
 	}()
 }
 
+// errPersonal: a user an owner's device made for itself is not handed on.
+var errPersonal = coded(CodeShareFailed, errors.New("this user belongs to one of the owner's own devices (for the relays) and is not shared"))
+
 // IsPersonal reports whether a user's name is one an owner's device made for itself.
 func IsPersonal(name string) bool {
 	rest, ok := strings.CutPrefix(name, PersonalPrefix)
 	if !ok || len(rest) != 4 {
 		return false
 	}
-	_, err := hex.DecodeString(rest)
-	return err == nil
+	return strings.Trim(rest, "0123456789abcdef") == ""
 }

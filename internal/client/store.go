@@ -27,8 +27,9 @@ type Server struct {
 	Seen *ServerVer `json:"seen,omitempty"`
 	// The user the last Share made on this server (servers that keep users).
 	Shared *SharedUser `json:"shared,omitempty"`
-	// Routes are the ways to the server (v0.14): the token's, as the server's Account
-	// answers update them. Empty: the token's (files written before v0.14).
+	// Routes are the ways to the server (v0.14): the token's direct route as it is, and
+	// the relays the server's Account names over that direct route (a relay-only
+	// user's are the token's alone). Empty: the token's (files written before v0.14).
 	Routes []pairing.Route `json:"routes,omitempty"`
 	// Route is the user's choice: "" or "auto", "direct", "relay:NAME".
 	Route string `json:"route,omitempty"`
@@ -41,8 +42,9 @@ type Server struct {
 	// that key, so relay routes dial with Personal.
 	Owner bool `json:"owner,omitempty"`
 	// Personal is the user this device made for itself on its owner's server (named
-	// owner-<4 hex of the device id>): its key opens the relay routes only, and never goes
-	// into a token. The direct route and every admin request keep the owner key.
+	// owner-<4 hex of the device id>, relay-only): relay routes dial with its key derived
+	// for each relay, and it never goes into a token. The direct route and every admin
+	// request keep the owner key.
 	Personal *SharedUser `json:"personal,omitempty"`
 }
 
@@ -307,8 +309,8 @@ func (s *Store) SetRoute(id, route string) error {
 	return errors.New("unknown server")
 }
 
-// learnRoutes takes the routes the server's Account named into server id; it reports
-// a change.
+// learnRoutes takes the relays an Account that came over the direct route named into
+// server id (see mergeRoutes: the direct route stays the token's); it reports a change.
 func (s *Store) learnRoutes(id string, learned []pairing.Route) bool {
 	for i := range s.Servers {
 		srv := &s.Servers[i]

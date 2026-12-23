@@ -221,6 +221,9 @@ type Event struct {
 	// What the server said about the key in use (traffic used, end date); nil until it
 	// answered, and always from a server older than v0.13.
 	Account *Account `json:"account,omitempty"`
+	// AccountVia is the key of the route Account came over. Only an answer that came
+	// over the direct route names routes the app learns: a relay could answer itself.
+	AccountVia string `json:"account_via,omitempty"`
 }
 
 const (
@@ -418,6 +421,9 @@ func (e *engine) set(ev Event) {
 	ev.Ping = e.ping.Load()
 	ev.Speed = e.speed.result.Load()
 	ev.Account = e.account.last.Load()
+	if v := e.account.via.Load(); v != nil {
+		ev.AccountVia = *v
+	}
 	if v := e.serverVer.Load(); v != nil {
 		ev.ServerVer = v.judged(ev.Account, e.account.silent.Load())
 		if e.cfg.Owner {
@@ -427,7 +433,7 @@ func (e *engine) set(ev Event) {
 		}
 	}
 	ev.Rx, ev.Tx = e.physical.Traffic()
-	e.learn(ev.Account)
+	e.learn(ev.Account, ev.AccountVia)
 	if e.using != nil {
 		ev.Route = inUse(*e.using)
 		if ev.State == StateConnected && len(e.pin) > 0 {
@@ -582,7 +588,7 @@ func (e *engine) supervise(ctx context.Context) error {
 			check = true
 		case <-health.C:
 			check = true
-			e.account.ask(ctx, e.hub, e.refuse)
+			e.account.ask(ctx, e.hub, e.usingKey(), e.refuse)
 		case err := <-e.refused:
 			return err
 		}
@@ -767,7 +773,7 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 			return "", err
 		case <-failed:
 			try.Reset(400 * time.Millisecond)
-			e.account.ask(ctx, e.hub, e.refuse) // a refused key looks like this from here
+			e.account.ask(ctx, e.hub, e.usingKey(), e.refuse) // a refused key looks like this from here
 		case <-try.C:
 			if e.hub.Stats().ActiveConns == 0 {
 				if e.giveUpRoute() {
@@ -777,7 +783,7 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 				continue
 			}
 			if i == 0 {
-				e.account.ask(ctx, e.hub, e.refuse)
+				e.account.ask(ctx, e.hub, e.usingKey(), e.refuse)
 			}
 			// A slow site must not hold up the connection: ask the next one meanwhile.
 			try.Reset(2500 * time.Millisecond)
@@ -820,4 +826,12 @@ func probeExit(ctx context.Context, c *http.Client, u string) (string, error) {
 		return "", errors.New("unexpected probe reply")
 	}
 	return a.String(), nil
+}
+
+// usingKey is the key of the route the pool is on ("" before the first).
+func (e *engine) usingKey() string {
+	if e.using == nil {
+		return ""
+	}
+	return routeKey(*e.using)
 }

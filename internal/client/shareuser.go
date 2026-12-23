@@ -43,6 +43,9 @@ var makeShareToken = ShareToken
 // leaves this device and that person can later be limited or removed alone. A
 // user's token, or a server older than users, is handed on as it is (user nil).
 func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (string, *SharedUser, error) {
+	if IsPersonal(name) {
+		return "", nil, errPersonal
+	}
 	t, v2, err := pairing.Decode(token)
 	if err != nil || !v2 {
 		return token, nil, nil
@@ -195,6 +198,9 @@ func ManageUsers(ctx context.Context, token string, req users.AdminRequest) ([]U
 
 // UserToken is the token of the server's user name, to hand on.
 func UserToken(ctx context.Context, token, name string) (string, error) {
+	if IsPersonal(name) {
+		return "", errPersonal
+	}
 	t, _, err := pairing.Decode(token)
 	if err != nil {
 		return "", coded(CodeBadToken, err)
