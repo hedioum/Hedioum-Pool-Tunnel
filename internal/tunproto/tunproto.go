@@ -68,6 +68,10 @@ type SyncReply struct {
 	Gen   int64       `json:"gen"`
 	Full  bool        `json:"full"` // Users is the whole list, not changes since Since
 	Users []RelayUser `json:"users"`
+	// More says another SyncReply frame of the same answer follows on the stream: a
+	// long list is sent in several frames (each under the JSON frame cap), all with
+	// the same Gen and Full. ReadSyncReply joins them.
+	More bool `json:"more,omitempty"`
 }
 
 // RelayUser is a user as a relay knows it: enough to authenticate the app.
@@ -103,6 +107,62 @@ func WriteSyncRequest(w io.Writer, q SyncRequest) error {
 		return err
 	}
 	return WriteJSON(w, q)
+}
+
+// syncChunk is how many users one SyncReply frame carries: a user is at most about
+// 80 bytes of JSON (a 32-character name and the key), so a frame stays near 40 KB.
+const syncChunk = 500
+
+// maxSyncFrames bounds the frames of one sync answer a reader accepts.
+const maxSyncFrames = 64
+
+// WriteSyncReply writes rep as one or more frames (rep.Users split in chunks, More
+// set on every frame but the last).
+func WriteSyncReply(w io.Writer, rep SyncReply) error {
+	users := rep.Users
+	for {
+		part := rep
+		part.Users = users
+		if len(users) > syncChunk {
+			part.Users = users[:syncChunk]
+		}
+		users = users[len(part.Users):]
+		part.More = len(users) > 0
+		if part.Users == nil {
+			part.Users = []RelayUser{}
+		}
+		if err := WriteJSON(w, part); err != nil {
+			return err
+		}
+		if !part.More {
+			return nil
+		}
+	}
+}
+
+// ReadSyncReply reads a whole sync answer, joining the frames WriteSyncReply split.
+func ReadSyncReply(r io.Reader) (SyncReply, error) {
+	var out SyncReply
+	for i := 0; ; i++ {
+		if i == maxSyncFrames {
+			return SyncReply{}, errors.New("tunproto: sync answer too long")
+		}
+		var part SyncReply
+		if err := ReadJSON(r, &part); err != nil {
+			return SyncReply{}, err
+		}
+		if i > 0 && (part.Gen != out.Gen || part.Full != out.Full) {
+			return SyncReply{}, errors.New("tunproto: sync answer frames disagree")
+		}
+		out.Gen, out.Full = part.Gen, part.Full
+		out.Users = append(out.Users, part.Users...)
+		if !part.More {
+			if out.Users == nil {
+				out.Users = []RelayUser{}
+			}
+			return out, nil
+		}
+	}
 }
 
 // DeviceIDLen is the length of the id a StreamDevice carries.

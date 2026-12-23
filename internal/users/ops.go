@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 )
 
 // Limits are the changes asked for a user; a nil field stays as it is.
@@ -16,6 +17,8 @@ type Limits struct {
 	QuotaBytes *int64     `json:"quota_bytes,omitempty"`
 	MaxDevices *int       `json:"max_devices,omitempty"`
 	Disabled   *bool      `json:"disabled,omitempty"`
+	// Routes (v0.14): config.RoutesAll ("" = every route), RoutesRelay or RoutesDirect.
+	Routes *string `json:"routes,omitempty"`
 }
 
 func (l Limits) apply(u *config.User) {
@@ -30,6 +33,9 @@ func (l Limits) apply(u *config.User) {
 	}
 	if l.Disabled != nil {
 		u.Disabled = *l.Disabled
+	}
+	if l.Routes != nil {
+		u.Routes = *l.Routes
 	}
 }
 
@@ -143,6 +149,10 @@ type UserInfo struct {
 	LastSeen time.Time `json:"last_seen,omitzero"`
 	Online   int       `json:"online"`
 	State    Status    `json:"state"`
+	// TokenRoutes (v0.14) are the routes the user's token names (see TokenFor), so an
+	// app that hands a user's token on can put them in. Its own JSON name: the
+	// embedded User already has "routes".
+	TokenRoutes []pairing.Route `json:"token_routes,omitempty"`
 }
 
 // AdminReply answers an AdminRequest.
@@ -157,6 +167,7 @@ func (m *Manager) Info(u config.User) UserInfo {
 	us := m.UsageOf(u.Name)
 	info := UserInfo{User: u, Used: us.Up + us.Down, LastSeen: us.LastSeen, Online: us.Online, State: OK}
 	m.mu.Lock()
+	info.TokenRoutes = RoutesFor(u, m.direct.Load(), m.relayList)
 	if mu := m.users[u.Key]; mu != nil {
 		info.State = m.stateLocked(mu, time.Now())
 	}

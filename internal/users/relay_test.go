@@ -1,0 +1,360 @@
+package users
+
+import (
+	"encoding/hex"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
+)
+
+const (
+	aliKey   = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	onlyKey  = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	directK  = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+	relayKey = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+	devA     = "0102030405060708090a0b0c0d0e0f10"
+	devB     = "1112131415161718191a1b1c1d1e1f20"
+)
+
+var testRelay = config.Relay{Name: "tehran", Key: relayKey, Host: "r.example.ir", IPs: []string{"203.0.113.5"},
+	SNI: "r.example.ir", Eps: map[string]int{"tls": 443}}
+
+func relayBook(t *testing.T) *Manager {
+	t.Helper()
+	m := New(master, []config.User{
+		newUser("ali", aliKey),
+		{Name: "only", Key: onlyKey, Routes: config.RoutesRelay},
+		{Name: "home", Key: directK, Routes: config.RoutesDirect},
+	}, "")
+	m.SetRelays([]config.Relay{testRelay})
+	return m
+}
+
+func hasKey(m *Manager, k string) bool {
+	for _, x := range m.Keys() {
+		if x == k {
+			return true
+		}
+	}
+	return false
+}
+
+// A relay's key opens a pipe of its own kind: no owner, no user. A relay-only user's
+// key opens no direct pipe at all (not in the key set: the decoy answers it).
+func TestRelayKeyAndRelayOnlyUser(t *testing.T) {
+	m := relayBook(t)
+	if k := m.Keys(); k[0] != master {
+		t.Fatalf("the master is not first: %v", k)
+	}
+	if !hasKey(m, relayKey) || !hasKey(m, aliKey) || !hasKey(m, directK) {
+		t.Fatalf("keys %v", m.Keys())
+	}
+	if hasKey(m, onlyKey) {
+		t.Fatal("a relay-only user's key opens a direct pipe")
+	}
+	if s := m.Open(onlyKey, "198.51.100.1", nil); s != nil {
+		t.Fatal("a relay-only user got a direct session")
+	}
+	r := m.Open(relayKey, "198.51.100.2", nil)
+	if r == nil || r.Relay() != "tehran" || r.Owner() || r.User() != "" {
+		t.Fatalf("relay session %+v", r)
+	}
+	if a := r.Account(); a.Owner {
+		t.Fatal("a relay's pipe was told it is the owner")
+	}
+	if s := m.Open(aliKey, "198.51.100.3", nil); s.Relay() != "" {
+		t.Fatal("a user's pipe counts as a relay")
+	}
+
+	// The relay removed: its pipes close and its key stops working.
+	var closed atomic.Bool
+	r2 := m.Open(relayKey, "198.51.100.2", func() { closed.Store(true) })
+	m.SetRelays(nil)
+	if !closed.Load() || hasKey(m, relayKey) {
+		t.Fatal("a removed relay kept its pipe or key")
+	}
+	if m.Relayed(r2, "ali", devA, "") != nil {
+		t.Fatal("a removed relay still carries users")
+	}
+}
+
+// A relay may not take the master's or a user's key.
+func TestRelayKeyCollision(t *testing.T) {
+	m := New(master, []config.User{newUser("ali", aliKey)}, "")
+	m.SetRelays([]config.Relay{{Name: "x", Key: aliKey}, {Name: "y", Key: master}})
+	if len(m.Relays()) != 0 {
+		t.Fatal("a relay with a taken key was used")
+	}
+	if s := m.Open(aliKey, "a", nil); s == nil || s.User() != "ali" {
+		t.Fatal("the user lost the key to a relay")
+	}
+}
+
+type trackConn struct {
+	fakeConn
+	closed atomic.Int32
+}
+
+func (c *trackConn) Close() error { c.closed.Add(1); return nil }
+
+// Streams through a relay are the user's device: one session per device, shared by
+// its streams, counted, limited and closed like a direct pipe.
+func TestRelayedSessions(t *testing.T) {
+	m := relayBook(t)
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	if m.Relayed(via, "nobody", devA, "") != nil {
+		t.Fatal("an unknown user was carried")
+	}
+	if m.Relayed(via, "home", devA, "") != nil {
+		t.Fatal("a direct-only user was carried through a relay")
+	}
+	if m.Relayed(m.Open(aliKey, "x", nil), "ali", devA, "") != nil {
+		t.Fatal("a user's own pipe carried another stream as a relay")
+	}
+	a := m.Relayed(via, "ali", devA, "5.6.7.8:1000")
+	if a == nil || a.User() != "ali" || a.Owner() || a.Relay() != "" {
+		t.Fatalf("relayed session %+v", a)
+	}
+	if again := m.Relayed(via, "ali", devA, "9.9.9.9:2"); again != a {
+		t.Fatal("two streams of one device got two sessions")
+	}
+	if o := m.Relayed(via, "only", devA, ""); o == nil || o == a {
+		t.Fatal("a relay-only user was not carried, or shares another user's session")
+	}
+	// No device id: counted by the address the relay saw, by /24.
+	n1 := m.Relayed(via, "ali", "", "5.6.7.8:1")
+	n2 := m.Relayed(via, "ali", "zz", "5.6.7.200:2")
+	if n1 == nil || n1 != n2 || n1 == a {
+		t.Fatal("app without a device id: not counted by its address")
+	}
+	if a.Account().User != "ali" || a.Account().Owner {
+		t.Fatal("account of a relayed session")
+	}
+}
+
+func TestRelayedDeviceLimitAndOneDeviceAcrossRoutes(t *testing.T) {
+	m := New(master, []config.User{{Name: "one", Key: aliKey, MaxDevices: 1}}, "")
+	m.SetRelays([]config.Relay{testRelay})
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	a := m.Relayed(via, "one", devA, "")
+	if st := a.Allow(); st != OK {
+		t.Fatalf("first device: %s", st)
+	}
+	_, done := a.Track(&trackConn{})
+	b := m.Relayed(via, "one", devB, "")
+	if st := b.Allow(); st != Devices {
+		t.Fatalf("a second device behind the relay: %s", st)
+	}
+	if b.Account().State != Devices {
+		t.Fatal("the second device is not told why")
+	}
+	// The same app on a direct pipe is the same device (same id).
+	d := m.Open(aliKey, "192.0.2.1", nil)
+	id, _ := hex.DecodeString(devA)
+	d.SetDevice(id)
+	if st := d.Allow(); st != OK {
+		t.Fatalf("the same device on a direct pipe: %s", st)
+	}
+	// A device with an open stream stays in use even when it read nothing for long.
+	a.active.Store(time.Now().Add(-time.Hour).UnixNano())
+	if st := b.Allow(); st != Devices {
+		t.Fatalf("a long stream's device stopped counting: %s", st)
+	}
+	done()
+	d.Close()
+	a.active.Store(time.Now().Add(-time.Hour).UnixNano())
+	if st := b.Allow(); st != OK {
+		t.Fatalf("the first device left, the second still refused: %s", st)
+	}
+}
+
+// Traffic through a relay counts on the user; out of quota closes the device's open
+// streams (every time, not once) and the account says why.
+func TestRelayedQuotaAndClose(t *testing.T) {
+	m := New(master, []config.User{{Name: "small", Key: aliKey, QuotaBytes: 10}}, "")
+	m.SetRelays([]config.Relay{testRelay})
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	s := m.Relayed(via, "small", devA, "")
+	c1 := &trackConn{}
+	conn, done := s.Track(c1)
+	_, _ = conn.Write(make([]byte, 6))
+	_, _ = conn.Read(make([]byte, 6))
+	m.Enforce()
+	if c1.closed.Load() != 1 {
+		t.Fatal("out of quota: the open stream stayed")
+	}
+	done()
+	if a := s.Account(); a.State != Quota || a.Used != 12 {
+		t.Fatalf("account %+v", a)
+	}
+	if st := s.Allow(); st != Quota {
+		t.Fatalf("allow: %s", st)
+	}
+	// More quota, then out again: the new stream is closed too.
+	m.Update([]config.User{{Name: "small", Key: aliKey, QuotaBytes: 20}})
+	c2 := &trackConn{}
+	conn, done = s.Track(c2)
+	_, _ = conn.Write(make([]byte, 10))
+	m.Enforce()
+	if c2.closed.Load() != 1 {
+		t.Fatal("the second time out of quota closed nothing")
+	}
+	done()
+	// The relay's own pipe counts nothing.
+	_, _ = via.Conn(&fakeConn{}).Write(make([]byte, 100))
+	if u := m.UsageOf("small"); u.Up+u.Down != 22 {
+		t.Fatalf("usage %+v", u)
+	}
+}
+
+func TestRelayedRemovedUserAndRouteChange(t *testing.T) {
+	m := relayBook(t)
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	s := m.Relayed(via, "ali", devA, "")
+	c := &trackConn{}
+	_, done := s.Track(c)
+	defer done()
+	var directClosed atomic.Bool
+	m.Open(aliKey, "192.0.2.1", func() { directClosed.Store(true) })
+
+	// ali becomes relay-only: the direct pipe closes, the relayed stream stays.
+	m.Update([]config.User{{Name: "ali", Key: aliKey, Routes: config.RoutesRelay}})
+	if !directClosed.Load() || c.closed.Load() != 0 {
+		t.Fatalf("to relay-only: direct closed %v, relayed closed %d", directClosed.Load(), c.closed.Load())
+	}
+	if hasKey(m, aliKey) {
+		t.Fatal("relay-only user's key still opens direct pipes")
+	}
+	// ali becomes direct-only: the relayed stream closes, the next is refused.
+	m.Update([]config.User{{Name: "ali", Key: aliKey, Routes: config.RoutesDirect}})
+	if c.closed.Load() != 1 {
+		t.Fatal("to direct-only: the relayed stream stayed")
+	}
+	if m.Relayed(via, "ali", devA, "") != nil {
+		t.Fatal("a direct-only user is still carried")
+	}
+	// ali removed: gone through the relay too.
+	m.Update([]config.User{{Name: "ali", Key: aliKey}})
+	s = m.Relayed(via, "ali", devA, "")
+	c3 := &trackConn{}
+	_, done3 := s.Track(c3)
+	defer done3()
+	m.Update(nil)
+	if c3.closed.Load() != 1 || m.Relayed(via, "ali", devA, "") != nil {
+		t.Fatal("a removed user's relayed stream stayed, or the user is still carried")
+	}
+}
+
+// A device that left a relay is released; one with a stream open is not.
+func TestRelayedSessionReleased(t *testing.T) {
+	m := relayBook(t)
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	idle := m.Relayed(via, "ali", devA, "")
+	busy := m.Relayed(via, "ali", devB, "")
+	_, done := busy.Track(&trackConn{})
+	defer done()
+	old := time.Now().Add(-time.Hour).UnixNano()
+	idle.active.Store(old)
+	busy.active.Store(old)
+	m.Enforce()
+	if m.Relayed(via, "ali", devA, "") == idle {
+		t.Fatal("an idle device behind a relay was kept")
+	}
+	if m.Relayed(via, "ali", devB, "") != busy {
+		t.Fatal("a device with an open stream was released")
+	}
+}
+
+func TestRelayUsersAndGeneration(t *testing.T) {
+	m := relayBook(t)
+	g0, list := m.RelayUsers()
+	if len(list) != 2 || list[0].Name != "ali" || list[1].Name != "only" {
+		t.Fatalf("relay users %+v", list)
+	}
+	for _, u := range list {
+		if u.Key == master || u.Key == directK || u.Key == relayKey {
+			t.Fatalf("sync carries a key it must not: %+v", u)
+		}
+	}
+	m.Update([]config.User{newUser("ali", aliKey), {Name: "off", Key: onlyKey, Disabled: true}})
+	g1, list := m.RelayUsers()
+	if g1 == g0 || len(list) != 2 {
+		t.Fatalf("after a users change: gen %d→%d, %+v", g0, g1, list)
+	}
+	m.SetRelays(nil)
+	if g2 := m.SyncGen(); g2 == g1 {
+		t.Fatal("a relays change kept the generation")
+	}
+	if n := New(master, nil, ""); n.SyncGen() == m.SyncGen() {
+		t.Fatal("two boots share a generation")
+	}
+}
+
+func TestRoutesAndTokens(t *testing.T) {
+	direct := &pairing.Route{Kind: pairing.RouteDirect, Host: "198.51.100.9", SNI: "f.example.com", Endpoints: map[string]int{"ssh": 22, "tls": 443}}
+	base := pairing.Token{ExitIP: "198.51.100.9", AuthKey: aliKey, SNI: "f.example.com", Endpoints: map[string]int{"ssh": 22, "tls": 443}}
+	all, only, home := newUser("ali", aliKey), config.User{Name: "only", Key: onlyKey, Routes: config.RoutesRelay},
+		config.User{Name: "home", Key: directK, Routes: config.RoutesDirect}
+
+	// No relays: tokens as before.
+	if r := RoutesFor(all, direct, nil); r != nil {
+		t.Fatalf("routes without relays: %+v", r)
+	}
+	if tok, err := TokenFor(base, all, direct, nil); err != nil || tok.Routes != nil || tok.ExitIP != base.ExitIP {
+		t.Fatalf("token without relays: %+v %v", tok, err)
+	}
+	if _, err := TokenFor(base, only, direct, nil); !errors.Is(err, ErrNoRelayRoute) {
+		t.Fatalf("relay-only user without relays: %v", err)
+	}
+
+	relays := []config.Relay{testRelay}
+	tok, err := TokenFor(base, all, direct, relays)
+	if err != nil || len(tok.Routes) != 2 || tok.Routes[0].Kind != pairing.RouteDirect || tok.Routes[1].Name != "tehran" ||
+		tok.ExitIP != "198.51.100.9" || tok.Endpoints["ssh"] != 22 {
+		t.Fatalf("all routes: %+v %v", tok, err)
+	}
+	tok, err = TokenFor(base, only, direct, relays)
+	if err != nil || len(tok.Routes) != 1 || tok.Routes[0].Kind != pairing.RouteRelay || tok.ExitIP != "r.example.ir" ||
+		tok.SNI != "r.example.ir" || tok.Endpoints["tls"] != 443 || tok.Endpoints["ssh"] != 0 {
+		t.Fatalf("relay-only: %+v %v", tok, err)
+	}
+	enc := pairing.Encode(tok)
+	if back, _, err := pairing.Decode(enc); err != nil || back.ExitIP == "198.51.100.9" {
+		t.Fatalf("relay-only token names the foreign or does not decode: %v", err)
+	}
+	if r := RoutesFor(home, direct, relays); len(r) != 1 || r[0].Kind != pairing.RouteDirect {
+		t.Fatalf("direct-only: %+v", r)
+	}
+	// The direct route unknown (no domain, behind NAT): only relays are named.
+	if r := RoutesFor(all, &pairing.Route{Endpoints: map[string]int{"tls": 443}}, relays); len(r) != 1 || r[0].Kind != pairing.RouteRelay {
+		t.Fatalf("unknown direct address: %+v", r)
+	}
+	// IPs only: the primary is the first address.
+	ipOnly := testRelay
+	ipOnly.Host = ""
+	if tok, err := TokenFor(base, only, nil, []config.Relay{ipOnly}); err != nil || tok.ExitIP != "203.0.113.5" {
+		t.Fatalf("relay without a host: %+v %v", tok, err)
+	}
+}
+
+func TestAccountRoutes(t *testing.T) {
+	m := relayBook(t)
+	m.SetDirect(pairing.Route{Host: "198.51.100.9", Endpoints: map[string]int{"tls": 443}})
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	if r := m.Relayed(via, "only", devA, "").Account().Routes; len(r) != 1 || r[0].Kind != pairing.RouteRelay {
+		t.Fatalf("relay-only account routes: %+v", r)
+	}
+	if r := m.Open(aliKey, "x", nil).Account().Routes; len(r) != 2 || r[0].Host != "198.51.100.9" {
+		t.Fatalf("account routes: %+v", r)
+	}
+	if r := m.Open(master, "x", nil).Account().Routes; r != nil {
+		t.Fatal("the owner's account names routes")
+	}
+	if info := m.Info(config.User{Name: "only", Key: onlyKey, Routes: config.RoutesRelay}); len(info.TokenRoutes) != 1 {
+		t.Fatalf("user info routes: %+v", info.TokenRoutes)
+	}
+}
