@@ -53,6 +53,9 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 	if _, err := ParseToken(token); err != nil {
 		return token, nil, nil
 	}
+	if rs, _ := TokenRoutes(token); !hasDirect(rs) {
+		return token, nil, nil // a relay-only user's token: only the owner makes users
+	}
 	var out string
 	var made *SharedUser
 	err = withServer(ctx, token, func(ctx context.Context, hub *ingress.LocalHub) error {
@@ -106,11 +109,12 @@ func withServer(ctx context.Context, token string, fn func(context.Context, *ing
 	}
 	ctx, cancel := context.WithTimeout(ctx, shareTimeout)
 	defer cancel()
-	// Managing users goes to the server itself: relays refuse it.
+	// Managing users goes to the server itself (relays refuse it), with the token's own
+	// key: a token that names no direct route is a relay-only user's and manages nothing.
 	rs, _ := TokenRoutes(token)
-	r := rs[0]
-	if d, ok := findRoute(rs, RouteDirect); ok {
-		r = d
+	r, ok := findRoute(rs, RouteDirect)
+	if !ok {
+		return coded(CodeUsersNotOwner, errors.New("this token reaches the server only through relays; only the server's own token manages it"))
 	}
 	addrs, _ := routeAddrs(ctx, net.DefaultResolver.LookupNetIP, r, nil)
 	if len(addrs) == 0 {
@@ -128,6 +132,12 @@ func withServer(ctx context.Context, token string, fn func(context.Context, *ing
 		}
 	}
 	return fn(ctx, hub)
+}
+
+// hasDirect reports whether rs has the direct route.
+func hasDirect(rs []pairing.Route) bool {
+	_, ok := findRoute(rs, RouteDirect)
+	return ok
 }
 
 // The server closed a question about its users unanswered.

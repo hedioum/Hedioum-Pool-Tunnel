@@ -277,7 +277,11 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		}
 		d.recordSuccess(ep.Target)
 		d.failRun.Store(0)
-		nameDevice(session, d.node.AuthToken)
+		key := d.node.AuthToken
+		if d.node.DeviceKey != "" {
+			key = d.node.DeviceKey
+		}
+		nameDevice(session, key)
 		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
 		target := ep.Target

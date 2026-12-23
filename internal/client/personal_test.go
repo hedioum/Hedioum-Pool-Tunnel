@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ type fakeAdmin struct {
 	users  []users.UserInfo
 	tokens []string
 	adds   int
+	sets   int
 	n      byte
 }
 
@@ -31,6 +33,14 @@ func (f *fakeAdmin) ask(_ context.Context, token string, req users.AdminRequest)
 	switch req.Op {
 	case "list":
 		return users.AdminReply{Users: slices.Clone(f.users)}, nil
+	case "set":
+		for i := range f.users {
+			if f.users[i].Name == req.Name && req.Limits.Routes != nil {
+				f.users[i].Routes = *req.Limits.Routes
+			}
+		}
+		f.sets++
+		return users.AdminReply{}, nil
 	case "add":
 		if req.Limits.Routes == nil || *req.Limits.Routes != config.RoutesRelay {
 			return users.AdminReply{}, errors.New("a personal user must be relay-only")
@@ -228,5 +238,86 @@ func TestRoutesLearnedOnlyFromTheServer(t *testing.T) {
 	e.learn(direct, RouteDirect)
 	if !e.cfg.Owner || !slices.Equal(keys(e.routes), []string{"direct"}) || e.routes[0].Host != "198.51.100.4" {
 		t.Fatalf("the owner's answer over the direct route: owner=%v %v", e.cfg.Owner, keys(e.routes))
+	}
+}
+
+// An answer that came while the pool changed route is dropped: it may have come through
+// a relay and be taken for the server's own.
+func TestAccountAnswerDuringASwitch(t *testing.T) {
+	var w accountWatch
+	var epoch atomic.Int64
+	release := make(chan struct{})
+	w.askWith(context.Background(), func(context.Context) (users.Account, error) {
+		<-release
+		return users.Account{Owner: true}, nil
+	}, RouteDirect, &epoch, func(error) {})
+	epoch.Add(1) // the pool moved to a relay meanwhile
+	close(release)
+	for w.busy.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	if a, _ := w.account(); a != nil {
+		t.Fatal("an answer from before a switch was kept")
+	}
+	w.askWith(context.Background(), func(context.Context) (users.Account, error) {
+		return users.Account{User: "ali"}, nil
+	}, "relay:a", &epoch, func(error) {})
+	for w.busy.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	if a, via := w.account(); a == nil || a.User != "ali" || via != "relay:a" {
+		t.Fatalf("%+v %q", a, via)
+	}
+}
+
+// A user's device id is made from the user's own key on every route, not from the
+// key derived for a relay.
+func TestDeviceKeyOnRelays(t *testing.T) {
+	u := &engine{base: config.ForeignNode{AuthToken: testKey}}
+	a := netip.MustParseAddr("203.0.113.5")
+	if n, _ := u.node(relayRoute("a", "203.0.113.5"), a); n.DeviceKey != testKey {
+		t.Fatalf("device key %q", n.DeviceKey)
+	}
+	if n, _ := u.node(directRoute("198.51.100.4"), a); n.DeviceKey != "" || n.AuthToken != testKey {
+		t.Fatalf("direct: %+v", n)
+	}
+}
+
+// A relay-only user's token manages nothing and is shared as it is, without a dial.
+func TestRelayOnlyTokenManagesNothing(t *testing.T) {
+	tok := pairing.Encode(pairing.Token{ExitIP: "203.0.113.5", AuthKey: testKey, Endpoints: map[string]int{"tls": 8443}, Routes: []pairing.Route{relayRoute("a", "203.0.113.5")}})
+	began := time.Now()
+	if out, made, err := ShareToken(context.Background(), tok, "", nil); err != nil || out != tok || made != nil {
+		t.Fatalf("share: %v %v", made, err)
+	}
+	if _, _, err := ManageUsers(context.Background(), tok, users.AdminRequest{Op: "list"}); ErrorCode(err) != CodeUsersNotOwner {
+		t.Fatalf("manage: %v", err)
+	}
+	if time.Since(began) > time.Second {
+		t.Fatal("a relay-only token was dialed")
+	}
+}
+
+// A personal user made before it was relay-only is made relay-only when reused.
+func TestPersonalReuseMakesItRelayOnly(t *testing.T) {
+	f := useFakeAdmin(t)
+	f.users = []users.UserInfo{{User: config.User{Name: "owner-abcd", Key: "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"}}}
+	p, err := ensurePersonal(context.Background(), routedToken("198.51.100.4", directRoute("198.51.100.4")), "owner-abcd")
+	if err != nil || p.Key != "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3" || f.sets != 1 || f.users[0].Routes != config.RoutesRelay || f.adds != 0 {
+		t.Fatalf("%+v %v sets=%d", p, err, f.sets)
+	}
+	if _, err := ensurePersonal(context.Background(), routedToken("198.51.100.4", directRoute("198.51.100.4")), "owner-abcd"); err != nil || f.sets != 1 {
+		t.Fatal("a relay-only personal user was set again")
+	}
+}
+
+// The stored routes never replace the token's direct route (one stored before routes
+// were learned only from the server itself).
+func TestStoredDirectRouteIgnored(t *testing.T) {
+	srv := Server{Token: routedToken("198.51.100.4", directRoute("198.51.100.4")),
+		Routes: []pairing.Route{directRoute("192.0.2.66"), relayRoute("a", "203.0.113.5")}}
+	rs := srv.allRoutes()
+	if !slices.Equal(keys(rs), []string{"direct", "relay:a"}) || rs[0].Host != "198.51.100.4" {
+		t.Fatalf("%+v", rs)
 	}
 }

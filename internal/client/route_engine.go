@@ -227,6 +227,7 @@ func (e *engine) connect(ctx context.Context, ln net.Listener) (string, error) {
 	var last error
 	for range max(1, len(e.picker.order)) {
 		r, _ := e.picker.current()
+		e.routeEpoch.Add(1)
 		if e.hub != nil {
 			e.hub.Suspend() // no pipe of the old pool while the lock moves and r is tried
 		}
@@ -287,6 +288,9 @@ func (e *engine) node(r pairing.Route, addr netip.Addr) (config.ForeignNode, err
 			key = e.cfg.RelayKey
 		}
 		n.AuthToken = tunproto.RelayAuthKey(key, r.Name)
+		// The device id comes from the key itself, so one phone is one device on every
+		// route of the user.
+		n.DeviceKey = key
 	}
 	return n, nil
 }

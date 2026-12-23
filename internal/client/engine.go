@@ -264,7 +264,10 @@ type engine struct {
 	probed   map[string]netip.Addr // the address of a route that answered while measuring
 	lookup   lookupFunc            // nil: the network's resolvers
 	learned  *Account              // the account whose routes were taken last
-	relay    relayWatch            // whether a relay route still reaches the server
+	// routeEpoch moves on each time the pool changes route (connect), so an answer
+	// asked on one route is not taken for another's.
+	routeEpoch atomic.Int64
+	relay      relayWatch // whether a relay route still reaches the server
 }
 
 // placeOf is an exit address and, once known, where it is.
@@ -420,10 +423,7 @@ func (e *engine) set(ev Event) {
 	}
 	ev.Ping = e.ping.Load()
 	ev.Speed = e.speed.result.Load()
-	ev.Account = e.account.last.Load()
-	if v := e.account.via.Load(); v != nil {
-		ev.AccountVia = *v
-	}
+	ev.Account, ev.AccountVia = e.account.account()
 	if v := e.serverVer.Load(); v != nil {
 		ev.ServerVer = v.judged(ev.Account, e.account.silent.Load())
 		if e.cfg.Owner {
@@ -588,7 +588,7 @@ func (e *engine) supervise(ctx context.Context) error {
 			check = true
 		case <-health.C:
 			check = true
-			e.account.ask(ctx, e.hub, e.usingKey(), e.refuse)
+			e.account.ask(ctx, e.hub, e.usingKey(), &e.routeEpoch, e.refuse)
 		case err := <-e.refused:
 			return err
 		}
@@ -773,7 +773,7 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 			return "", err
 		case <-failed:
 			try.Reset(400 * time.Millisecond)
-			e.account.ask(ctx, e.hub, e.usingKey(), e.refuse) // a refused key looks like this from here
+			e.account.ask(ctx, e.hub, e.usingKey(), &e.routeEpoch, e.refuse) // a refused key looks like this from here
 		case <-try.C:
 			if e.hub.Stats().ActiveConns == 0 {
 				if e.giveUpRoute() {
@@ -783,7 +783,7 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 				continue
 			}
 			if i == 0 {
-				e.account.ask(ctx, e.hub, e.usingKey(), e.refuse)
+				e.account.ask(ctx, e.hub, e.usingKey(), &e.routeEpoch, e.refuse)
 			}
 			// A slow site must not hold up the connection: ask the next one meanwhile.
 			try.Reset(2500 * time.Millisecond)

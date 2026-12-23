@@ -67,14 +67,30 @@ func (s Server) routes() []pairing.Route {
 	return out
 }
 
-// allRoutes are the server's ways to it, as the token and the Account answers named
-// them, relays included.
+// allRoutes are the server's ways to it, relays included: the token's direct route as
+// it is, then the relays stored (learned over that direct route) or else the token's.
+// A token without a direct route (a relay-only user's) gives its own routes only.
 func (s Server) allRoutes() []pairing.Route {
-	if rs := cleanRoutes(s.Routes); len(rs) > 0 {
-		return rs
+	tr, _ := TokenRoutes(s.Token)
+	var out []pairing.Route
+	for _, r := range tr {
+		if r.Kind == pairing.RouteDirect {
+			out = append(out, r)
+		}
 	}
-	rs, _ := TokenRoutes(s.Token)
-	return rs
+	if len(out) == 0 {
+		return tr
+	}
+	from := cleanRoutes(s.Routes)
+	if len(from) == 0 {
+		from = tr
+	}
+	for _, r := range from {
+		if r.Kind == pairing.RouteRelay {
+			out = append(out, r)
+		}
+	}
+	return cleanRoutes(out)
 }
 
 // hasRelays reports whether any route of s is a relay.

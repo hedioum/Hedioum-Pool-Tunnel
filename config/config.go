@@ -184,6 +184,10 @@ type ForeignNode struct {
 	BandwidthLimitMbps  int        `json:"bandwidth_limit_mbps"`  // Target speed (Mbps) per physical connection before scale-up
 	BandwidthJitterMbps int        `json:"bandwidth_jitter_mbps"` // Variance to evade DPI patterns (Chaos Mesh)
 	AuthToken           string     `json:"auth_token"`
+	// DeviceKey, if set, is the key the app's device id is made from instead of
+	// AuthToken: an app on a relay logs in with a key derived for that relay, and its
+	// device id stays the one of its own key on every route. Never saved.
+	DeviceKey string `json:"-"`
 	// AdaptiveMbps (relay upstreams) lets the per-pipe cap follow the load between the
 	// hub profile and the app profile instead of the fixed BandwidthLimitMbps.
 	AdaptiveMbps bool `json:"adaptive_mbps,omitempty"`

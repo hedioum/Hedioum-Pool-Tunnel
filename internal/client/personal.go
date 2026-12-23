@@ -59,12 +59,19 @@ func ensurePersonal(ctx context.Context, token, name string) (*SharedUser, error
 	if err != nil {
 		return nil, err
 	}
-	for _, u := range list.Users {
-		if u.Name == name {
-			return &SharedUser{Name: u.Name, Key: u.Key}, nil
-		}
-	}
 	relayOnly := config.RoutesRelay
+	for _, u := range list.Users {
+		if u.Name != name {
+			continue
+		}
+		if u.Routes != config.RoutesRelay {
+			// Made before it was relay-only: its key must not open direct pipes.
+			if _, err := adminAsk(ctx, token, users.AdminRequest{Op: "set", Name: name, Limits: users.Limits{Routes: &relayOnly}}); err != nil {
+				return nil, err
+			}
+		}
+		return &SharedUser{Name: u.Name, Key: u.Key}, nil
+	}
 	r, err := adminAsk(ctx, token, users.AdminRequest{Op: "add", Name: name, Limits: users.Limits{Routes: &relayOnly}})
 	if err != nil {
 		return nil, err

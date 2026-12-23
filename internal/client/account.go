@@ -39,17 +39,37 @@ func accountError(a users.Account) error {
 // accountWatch asks the server about the key now and then. A server older than users
 // does not answer; it is then left alone.
 type accountWatch struct {
-	last   atomic.Pointer[users.Account]
-	via    atomic.Pointer[string] // the key of the route the last answer came over
-	silent atomic.Bool            // the server does not know the question
+	last   atomic.Pointer[accountAnswer]
+	silent atomic.Bool // the server does not know the question
 	busy   atomic.Bool
 }
 
 // ask asks once, in the background unless wait; refused gets the error of a key
 // that may not be used.
-// via is the key of the route the pool is on when it asks: an answer that came through
-// a relay may be the relay's own, and names no routes the app takes (Event.AccountVia).
-func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, via string, refused func(error)) {
+// accountAnswer is an answer and the key of the route it came over.
+type accountAnswer struct {
+	acct users.Account
+	via  string
+}
+
+// account is the last answer and the route it came over (nil, "" before one).
+func (w *accountWatch) account() (*users.Account, string) {
+	if a := w.last.Load(); a != nil {
+		return &a.acct, a.via
+	}
+	return nil, ""
+}
+
+// via is the key of the route the pool is on when it asks, and epoch moves on whenever
+// the pool changes route: an answer that came while it did is dropped, so no answer is
+// taken for the server's own that may have come through a relay (Event.AccountVia).
+func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, via string, epoch *atomic.Int64, refused func(error)) {
+	w.askWith(ctx, hub.Account, via, epoch, refused)
+}
+
+// askWith is ask with the question to put (tests give their own).
+func (w *accountWatch) askWith(ctx context.Context, question func(context.Context) (users.Account, error), via string, epoch *atomic.Int64, refused func(error)) {
+	at := epoch.Load()
 	if w.silent.Load() || !w.busy.CompareAndSwap(false, true) {
 		return
 	}
@@ -57,7 +77,7 @@ func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, via strin
 		defer w.busy.Store(false)
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		a, err := hub.Account(ctx)
+		a, err := question(ctx)
 		if errors.Is(err, ingress.ErrNoAnswer) {
 			w.silent.Store(true)
 			return
@@ -66,8 +86,10 @@ func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, via strin
 			slog.Debug("account question", "err", err)
 			return
 		}
-		w.via.Store(&via)
-		w.last.Store(&a)
+		if epoch.Load() != at {
+			return // the pool changed route meanwhile: whose answer it was is unknown
+		}
+		w.last.Store(&accountAnswer{acct: a, via: via})
 		if err := accountError(a); err != nil {
 			refused(err)
 		}
