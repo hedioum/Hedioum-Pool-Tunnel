@@ -8,6 +8,7 @@ import (
 	mrand "math/rand/v2"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -113,9 +114,10 @@ type endpointDialer struct {
 	cfg     *yamux.Config
 	weights []float64
 
-	mu     sync.Mutex
-	health map[string]*epHealth // keyed by endpoint.Target
-	cert   certState
+	mu      sync.Mutex
+	health  map[string]*epHealth // keyed by endpoint.Target
+	cert    certState
+	failRun atomic.Int32 // whole dials in a row that found no port working
 }
 
 type epHealth struct {
@@ -274,6 +276,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 			continue
 		}
 		d.recordSuccess(ep.Target)
+		d.failRun.Store(0)
 		nameDevice(session, d.node.AuthToken)
 		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
@@ -284,6 +287,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	if lastErr == nil {
 		lastErr = fmt.Errorf("node %q has no endpoints to dial", d.node.Alias)
 	}
+	d.failRun.Add(1)
 	return nil, "", lastErr
 }
 

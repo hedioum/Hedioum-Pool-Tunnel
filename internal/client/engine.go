@@ -23,7 +23,9 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/tunnel"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
 
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 )
 
 // Modes of operation.
@@ -141,30 +143,64 @@ type EngineConfig struct {
 	Settings Settings `json:"settings"`
 	StateDir string   `json:"state_dir"`
 	IranList string   `json:"iran_list,omitempty"` // updated list; empty = the embedded one
-	Server   string   `json:"server,omitempty"`    // known address; under the lock a name cannot be looked up
 	Device   string   `json:"device,omitempty"`    // the installation's secret, hex (Store.Device)
+
+	// The ways to the server (empty: the token's), the server's route setting ("" or
+	// "auto", "direct", "relay:NAME") and, for auto, the key of the route that last worked.
+	Routes    []pairing.Route `json:"routes,omitempty"`
+	Route     string          `json:"route,omitempty"`
+	LastRoute string          `json:"last_route,omitempty"`
+	// What the kill switch lets the pipes reach now (every address of route PinnedRoute):
+	// under the lock a name cannot be looked up.
+	Pinned      []string `json:"pinned,omitempty"`
+	PinnedRoute string   `json:"pinned_route,omitempty"`
+	// The addresses each route's host name had last time, for when it cannot be looked up.
+	Resolved map[string][]string `json:"resolved,omitempty"`
+	// PinAck: whoever runs the engine answers each Event.PinAsk with "pinned" once the
+	// lock lets the pipes reach Event.Pin, so no dial runs into the lock.
+	PinAck bool `json:"pin_ack,omitempty"`
 
 	System System `json:"-"` // nil: this Mac, with a local proxy port
 
 	Probe <-chan struct{} `json:"-"` // each receive starts a test of all ports
 	Ping  <-chan struct{} `json:"-"` // each receive measures the round trips
 	Speed <-chan bool     `json:"-"` // true starts a speed test, false ends it
+	Pin   <-chan struct{} `json:"-"` // "pinned": the lock lets the pipes reach Event.Pin
+}
+
+// pinned is every address the pipes go to, as the event names them.
+func (ev Event) pinned() []string {
+	if len(ev.Pin) > 0 {
+		return ev.Pin
+	}
+	if ev.Server != "" {
+		return []string{ev.Server}
+	}
+	return nil
 }
 
 // Event is the engine's report to whoever runs it.
 type Event struct {
-	State  string     `json:"state"`
-	Code   string     `json:"code,omitempty"`
-	Error  string     `json:"error,omitempty"`
-	ExitIP string     `json:"exit_ip,omitempty"`
-	Server string     `json:"server,omitempty"` // address the pipes go to; for the helper only
-	Tun    string     `json:"tun,omitempty"`    // likewise
-	Place  *Place     `json:"place,omitempty"`
-	Ping   *Ping      `json:"ping,omitempty"`  // as last asked for
-	Speed  *SpeedTest `json:"speed,omitempty"` // the last speed test, or the running one
-	Pipes  int        `json:"pipes"`
-	Rx     uint64     `json:"rx"`
-	Tx     uint64     `json:"tx"`
+	State  string `json:"state"`
+	Code   string `json:"code,omitempty"`
+	Error  string `json:"error,omitempty"`
+	ExitIP string `json:"exit_ip,omitempty"`
+	Server string `json:"server,omitempty"` // address the pipes go to; for the helper only
+	Tun    string `json:"tun,omitempty"`    // likewise
+	// For the helper only, like Server: every address of the route in use (or about to
+	// be tried), its key, and whether the engine waits for "pinned" before dialing it.
+	Pin      []string            `json:"pin,omitempty"`
+	PinRoute string              `json:"pin_route,omitempty"`
+	PinAsk   bool                `json:"pin_ask,omitempty"`
+	Resolved map[string][]string `json:"resolved,omitempty"` // what route host names resolved to
+	// Route is the way to the server in use, or being tried.
+	Route *RouteInUse `json:"route,omitempty"`
+	Place *Place      `json:"place,omitempty"`
+	Ping  *Ping       `json:"ping,omitempty"`  // as last asked for
+	Speed *SpeedTest  `json:"speed,omitempty"` // the last speed test, or the running one
+	Pipes int         `json:"pipes"`
+	Rx    uint64      `json:"rx"`
+	Tx    uint64      `json:"tx"`
 	// Packets the applications received and sent; system mode only.
 	RxPackets uint64               `json:"rx_packets,omitempty"`
 	TxPackets uint64               `json:"tx_packets,omitempty"`
@@ -208,6 +244,16 @@ type engine struct {
 	serverVer atomic.Pointer[ServerVer]
 	account   accountWatch
 	refused   chan error // the server refuses the key (expired, out of traffic, ...)
+
+	base     config.ForeignNode // the token's node with the user's pool settings
+	routes   []pairing.Route
+	picker   *routePicker
+	using    *pairing.Route // the route of the pool, or the one being tried
+	pin      []netip.Addr   // every address of it
+	resolved map[string][]string
+	probed   map[string]netip.Addr // the address of a route that answered while measuring
+	lookup   lookupFunc            // nil: the network's resolvers
+	learned  *Account              // the account whose routes were taken last
 }
 
 // placeOf is an exit address and, once known, where it is.
@@ -238,6 +284,19 @@ func (e *engine) run(ctx context.Context) (err error) {
 	if err != nil {
 		return coded(CodeBadToken, err)
 	}
+	if e.routes = cleanRoutes(e.cfg.Routes); len(e.routes) == 0 {
+		if e.routes, err = TokenRoutes(e.cfg.Token); err != nil {
+			return coded(CodeBadToken, err)
+		}
+	}
+	e.picker = newRoutePicker(e.routes, e.cfg.Route, e.cfg.LastRoute)
+	if _, ok := e.picker.current(); !ok {
+		return coded(CodeUnreachable, fmt.Errorf("the server offers no route %q", e.cfg.Route))
+	}
+	e.resolved = map[string][]string{}
+	for k, v := range e.cfg.Resolved {
+		e.resolved[k] = v
+	}
 	if secret, err := hex.DecodeString(e.cfg.Device); err == nil {
 		ingress.SetDeviceSecret(secret)
 	}
@@ -245,6 +304,7 @@ func (e *engine) run(ctx context.Context) (err error) {
 		node.MinConnections = phoneMinPipes
 	}
 	e.cfg.Settings.applyTo(&node)
+	e.base = node
 	if err := e.conf.Repair(); err != nil {
 		slog.Warn("could not fully undo a previous run", "err", err)
 	}
@@ -252,17 +312,6 @@ func (e *engine) run(ctx context.Context) (err error) {
 
 	if err := e.refreshNetwork(); err != nil {
 		return err
-	}
-	// Look the server up now, while the system's own DNS still works outside the tunnel.
-	if e.cfg.Server != "" {
-		for i, ep := range node.Endpoints {
-			if _, port, err := net.SplitHostPort(ep.Target); err == nil {
-				node.Endpoints[i].Target = net.JoinHostPort(e.cfg.Server, port)
-			}
-		}
-	}
-	if err := resolveTargets(ctx, node.Endpoints); err != nil {
-		return coded(CodeUnreachable, err)
 	}
 	ingress.SetPhysicalDialer(e.physical.DialPipe)
 	defer ingress.SetPhysicalDialer(nil)
@@ -273,12 +322,26 @@ func (e *engine) run(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	e.hub = ingress.StartLocalHub(node, udpMinPipes, udpMaxPipes, ln)
-	defer e.hub.Close()
+	defer func() {
+		if e.hub != nil {
+			e.hub.Close()
+		} else if ln != nil {
+			ln.Close()
+		}
+	}()
 
 	// Nothing on the system changes until the tunnel has carried a real request, so a
-	// wrong token or a dead server never costs the user their connection.
-	exit, err := e.waitForExit(ctx, connectTimeout)
+	// wrong token or a dead server never costs the user their connection. The servers'
+	// names are looked up now, while the system's own DNS still works outside the tunnel.
+	if !e.picker.measured {
+		e.measureRoutes(ctx)
+	} else if !e.underLock() {
+		// Under a later lock the other routes' names could not be looked up.
+		for _, r := range e.picker.order[1:] {
+			e.addrsOf(ctx, r)
+		}
+	}
+	exit, err := e.connect(ctx, ln)
 	if err != nil {
 		return err
 	}
@@ -305,9 +368,8 @@ func (e *engine) run(ctx context.Context) (err error) {
 			return coded(CodePermission, err)
 		}
 	}
-	slog.Info("connected", "mode", e.cfg.Settings.Mode, "exit", exit)
-	server, _, _ := net.SplitHostPort(node.Endpoints[0].Target)
-	e.set(Event{State: StateConnected, ExitIP: exit, Server: server, Tun: e.tunName})
+	slog.Info("connected", "mode", e.cfg.Settings.Mode, "exit", exit, "route", routeKey(*e.using))
+	e.set(Event{State: StateConnected, ExitIP: exit})
 	e.locate(ctx, exit)
 	go e.askVersion(ctx)
 	return e.supervise(ctx)
@@ -347,8 +409,18 @@ func (e *engine) set(ev Event) {
 		ev.ServerVer = v.judged(ev.Account, e.account.silent.Load())
 	}
 	ev.Rx, ev.Tx = e.physical.Traffic()
+	e.learn(ev.Account)
+	if e.using != nil {
+		ev.Route = inUse(*e.using)
+		if ev.State == StateConnected && len(e.pin) > 0 {
+			// The lock follows the route in use; the helper replaces it only on a change.
+			ev.Server, ev.Pin, ev.PinRoute, ev.Tun = e.pin[0].String(), addrStrings(e.pin), routeKey(*e.using), e.tunName
+			ev.Resolved = e.resolved
+		}
+	}
 	e.last = ev
 	e.emit(ev)
+	e.last.PinAsk = false
 }
 
 func (e *engine) refreshNetwork() error {
@@ -465,6 +537,7 @@ func (e *engine) supervise(ctx context.Context) error {
 	defer health.Stop()
 	clock := wakeClock{time.Now().Round(0)}
 	alive := time.Now()
+	var noPipe time.Time // since when the pool has had no pipe
 	defer e.speed.cancel()
 	look := time.NewTimer(lookDelay) // fill in the list of ports once per connection
 	defer look.Stop()
@@ -507,7 +580,7 @@ func (e *engine) supervise(ctx context.Context) error {
 			if err := e.reconnect(ctx); err != nil {
 				return err
 			}
-			alive = time.Now()
+			alive, noPipe = time.Now(), time.Time{}
 			clock.slept(time.Now()) // reconnecting may itself have taken long
 			continue
 		}
@@ -528,7 +601,22 @@ func (e *engine) supervise(ctx context.Context) error {
 			if err := e.reconnect(ctx); err != nil {
 				return err
 			}
-			alive = time.Now()
+			alive, noPipe = time.Now(), time.Time{}
+			clock.slept(time.Now())
+			continue
+		}
+		if e.hub.Stats().ActiveConns > 0 {
+			noPipe = time.Time{}
+		} else if noPipe.IsZero() {
+			noPipe = time.Now()
+		}
+		if e.autoSwitches() && switchDue(e.hub.DialFailures(), noPipe, time.Now()) {
+			slog.Warn("the route stopped working, trying the next", "route", routeKey(*e.using))
+			e.picker.next()
+			if err := e.reconnect(ctx); err != nil {
+				return err
+			}
+			alive, noPipe = time.Now(), time.Time{}
 			clock.slept(time.Now())
 			continue
 		}
@@ -570,13 +658,12 @@ func (e *engine) reconnect(ctx context.Context) error {
 					return coded(CodePermission, err)
 				}
 			}
-			e.hub.Reset()
 			e.pingGen.Add(1)
 			e.ping.Store(nil)
 			e.speed.forget() // its figures were for the old network
 			e.set(Event{State: StateReconnecting, ExitIP: exit})
 			var ip string
-			if ip, err = e.waitForExit(ctx, connectTimeout); err == nil {
+			if ip, err = e.connect(ctx, nil); err == nil {
 				slog.Info("reconnected", "exit", ip)
 				e.set(Event{State: StateConnected, ExitIP: ip})
 				e.locate(ctx, ip)
@@ -657,6 +744,9 @@ func (e *engine) waitForExit(ctx context.Context, limit time.Duration) (string, 
 			e.account.ask(ctx, e.hub, e.refuse) // a refused key looks like this from here
 		case <-try.C:
 			if e.hub.Stats().ActiveConns == 0 {
+				if e.giveUpRoute() {
+					return "", coded(CodeUnreachable, errors.New("the server did not answer on any port"))
+				}
 				try.Reset(100 * time.Millisecond)
 				continue
 			}

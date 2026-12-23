@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
@@ -100,9 +101,17 @@ func withServer(ctx context.Context, token string, fn func(context.Context, *ing
 	}
 	ctx, cancel := context.WithTimeout(ctx, shareTimeout)
 	defer cancel()
-	if err := resolveTargets(ctx, node.Endpoints); err != nil {
-		return coded(CodeShareUnreachable, err)
+	// Managing users goes to the server itself: relays refuse it.
+	rs, _ := TokenRoutes(token)
+	r := rs[0]
+	if d, ok := findRoute(rs, RouteDirect); ok {
+		r = d
 	}
+	addrs, _ := routeAddrs(ctx, net.DefaultResolver.LookupNetIP, r, nil)
+	if len(addrs) == 0 {
+		return coded(CodeShareUnreachable, fmt.Errorf("cannot find the server %q", r.Host))
+	}
+	node = routeNode(node, r, addrs[0])
 	node.MinConnections, node.MaxConnections = 1, 1
 	hub := ingress.StartLocalHub(node, 0, 0, nil)
 	defer hub.Close()

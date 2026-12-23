@@ -61,7 +61,7 @@ type hubCore struct {
 // StartLocalHub starts the pool for node and serves SOCKS5 on ln.
 func StartLocalHub(node config.ForeignNode, udpMin, udpMax int, ln net.Listener) *LocalHub {
 	h := &LocalHub{node: node, udpMin: udpMin, udpMax: udpMax, ln: ln}
-	h.cur.Store(h.newCore())
+	h.cur.Store(h.newCore(node))
 	if ln == nil {
 		return h
 	}
@@ -81,11 +81,11 @@ func StartLocalHub(node config.ForeignNode, udpMin, udpMax int, ln net.Listener)
 	return h
 }
 
-func (h *LocalHub) newCore() *hubCore {
+func (h *LocalHub) newCore(node config.ForeignNode) *hubCore {
 	m := pool.NewHubManager()
-	d := newEndpointDialer(h.node)
+	d := newEndpointDialer(node)
 	d.cfg = clientYamuxConfig()
-	m.RegisterNodeSized(h.node, d.dial, h.udpMin, h.udpMax)
+	m.RegisterNodeSized(node, d.dial, h.udpMin, h.udpMax)
 	return &hubCore{m, d}
 }
 
@@ -105,7 +105,21 @@ func clientYamuxConfig() *yamux.Config {
 
 // Reset drops every pipe and dials fresh ones, forgetting endpoint cooldowns. Used
 // after a network change or wake, when the old pipes are dead but not yet timed out.
-func (h *LocalHub) Reset() { h.cur.Swap(h.newCore()).mgr.Close() }
+func (h *LocalHub) Reset() { h.cur.Swap(h.newCore(h.cur.Load().dialer.node)).mgr.Close() }
+
+// Switch moves the pool to another node with the same alias (another route or address of
+// the same server). Every pipe of the old one is closed before the first new one is
+// dialed, so the two never carry pipes at once; requests in between fail. The SOCKS
+// listener stays.
+func (h *LocalHub) Switch(node config.ForeignNode) {
+	node.Alias = h.node.Alias
+	h.cur.Load().mgr.Close()
+	h.cur.Store(h.newCore(node))
+}
+
+// DialFailures is how many whole dials in a row (every port tried) failed since a pipe
+// last opened.
+func (h *LocalHub) DialFailures() int { return int(h.cur.Load().dialer.failRun.Load()) }
 
 // Suspend drops every pipe and dials none until Reset: there is no network.
 func (h *LocalHub) Suspend() { h.cur.Load().mgr.Close() }

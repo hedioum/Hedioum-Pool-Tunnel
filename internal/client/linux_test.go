@@ -54,7 +54,7 @@ func TestLinuxLock(t *testing.T) {
 	if err := l.Close(s); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(f.rules, `oifname "`+tunDevice+`" accept`) != 2 || !strings.Contains(f.rules, "ip daddr 203.0.113.1 meta l4proto tcp accept") || strings.Contains(f.rules, "nfproto ipv4") {
+	if strings.Count(f.rules, `oifname "`+tunDevice+`" accept`) != 2 || !strings.Contains(f.rules, "ip daddr { 203.0.113.1 } meta l4proto tcp accept") || strings.Contains(f.rules, "nfproto ipv4") {
 		t.Error(f.rules)
 	}
 	n := len(f.calls)

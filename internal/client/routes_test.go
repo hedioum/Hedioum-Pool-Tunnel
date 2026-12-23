@@ -1,0 +1,434 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
+)
+
+func relayRoute(name, host string, ips ...string) pairing.Route {
+	return pairing.Route{Kind: pairing.RouteRelay, Name: name, Host: host, IPs: ips, SNI: "relay.example", Endpoints: map[string]int{"tls": 8443}}
+}
+
+func directRoute(host string) pairing.Route {
+	return pairing.Route{Kind: pairing.RouteDirect, Host: host, SNI: "sni.example", Endpoints: map[string]int{"ssh": 22, "tls": 443}}
+}
+
+func routedToken(primary string, rs ...pairing.Route) string {
+	return pairing.Encode(pairing.Token{ExitIP: primary, AuthKey: testKey, SNI: "sni.example", Endpoints: map[string]int{"ssh": 22, "tls": 443}, Routes: rs})
+}
+
+func keys(rs []pairing.Route) []string {
+	var out []string
+	for _, r := range rs {
+		out = append(out, routeKey(r))
+	}
+	return out
+}
+
+func TestTokenRoutes(t *testing.T) {
+	// A token from before v0.14: one direct route of its primary address and ports.
+	rs, err := TokenRoutes(testToken("203.0.113.9"))
+	if err != nil || len(rs) != 1 || rs[0].Kind != pairing.RouteDirect || rs[0].Host != "203.0.113.9" || rs[0].SNI != "sni.example" || rs[0].Endpoints["tls"] != 443 {
+		t.Fatalf("%+v %v", rs, err)
+	}
+	// With routes: those, without the broken ones and later duplicates.
+	tok := routedToken("198.51.100.7",
+		relayRoute("tehran", "198.51.100.7"), directRoute("203.0.113.9"),
+		pairing.Route{Kind: pairing.RouteRelay, Name: "noports", Host: "198.51.100.8"},
+		pairing.Route{Kind: "teleport", Host: "x", Endpoints: map[string]int{"tls": 1}},
+		pairing.Route{Kind: pairing.RouteRelay, Host: "198.51.100.9", Endpoints: map[string]int{"tls": 1}}, // no name
+		relayRoute("tehran", "198.51.100.10"))
+	rs, err = TokenRoutes(tok)
+	if err != nil || !slices.Equal(keys(rs), []string{"relay:tehran", "direct"}) || rs[0].Host != "198.51.100.7" {
+		t.Fatalf("%v %+v %v", keys(rs), rs, err)
+	}
+	// The primary stays what older apps use.
+	if n, err := ParseToken(tok); err != nil || n.TargetIP != "198.51.100.7" {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if _, err := TokenRoutes("nonsense"); err == nil {
+		t.Error("accepted a bad token")
+	}
+}
+
+func TestRouteSetting(t *testing.T) {
+	for in, want := range map[string]string{"": "auto", " auto ": "auto", "direct": "direct", "relay:tehran": "relay:tehran"} {
+		if got, err := NormalizeRoute(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"relay:", "relay", "fastest", "relay:a b"} {
+		if _, err := NormalizeRoute(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+// A state file from before v0.14 has no routes; it decodes, and the apps get the token's.
+func TestOldStoreGetsRoutes(t *testing.T) {
+	dir := t.TempDir()
+	old := fmt.Sprintf(`{"owner_uid":%d,"active":"a1","servers":[{"id":"a1","name":"home","token":%q}],"settings":{"mode":"system","direct":[],"socks_port":10808,"max_pipes":20,"kill_switch":true}}`, os.Getuid(), testToken("203.0.113.9"))
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHelper(dir, dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := h.status()
+	if len(st.Servers) != 1 || st.Servers[0].Route != RouteAuto || len(st.Servers[0].Routes) != 1 || st.Servers[0].Routes[0].Host != "203.0.113.9" {
+		t.Fatalf("%+v", st.Servers)
+	}
+	// The JSON the apps read.
+	b, _ := json.Marshal(st.Servers[0])
+	for _, want := range []string{`"route":"auto"`, `"routes":[{"kind":"direct","host":"203.0.113.9","sni":"sni.example","eps":{"ssh":22,"tls":443}}]`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s lacks %s", b, want)
+		}
+	}
+	// The route chosen survives a save and a reload; an unknown one is refused.
+	if r := h.handle(Request{Cmd: "route", ID: "a1", Route: "relay:tehran"}); r.OK {
+		t.Error("chose a relay the server does not offer")
+	}
+	if r := h.handle(Request{Cmd: "route", ID: "a1", Route: "direct"}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	if r := h.handle(Request{Cmd: "route", ID: "zz", Route: "direct"}); r.OK {
+		t.Error("changed an unknown server")
+	}
+	s, err := OpenStore(dir)
+	if err != nil || s.Servers[0].Route != RouteDirect {
+		t.Fatalf("%+v %v", s.Servers, err)
+	}
+	if r := h.handle(Request{Cmd: "route", ID: "a1", Route: "auto"}); !r.OK || r.Status.Servers[0].Route != RouteAuto {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestRouteOrderAndPicker(t *testing.T) {
+	rs := []pairing.Route{directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1"), relayRoute("b", "198.51.100.2")}
+	if got := keys(routeOrder(rs, RouteAuto, "relay:b")); !slices.Equal(got, []string{"relay:b", "direct", "relay:a"}) {
+		t.Errorf("sticky: %v", got)
+	}
+	if got := keys(routeOrder(rs, "relay:a", "relay:b")); !slices.Equal(got, []string{"relay:a"}) {
+		t.Errorf("pinned: %v", got)
+	}
+	if got := routeOrder(rs, "relay:gone", ""); len(got) != 0 {
+		t.Errorf("pinned to a missing route: %v", got)
+	}
+
+	// First connection: measured, the quickest first, the failed last.
+	p := newRoutePicker(rs, "", "")
+	if p.measured {
+		t.Fatal("nothing measured yet")
+	}
+	p.ranked([]time.Duration{90 * time.Millisecond, 0, 40 * time.Millisecond})
+	if got := keys(p.order); !slices.Equal(got, []string{"relay:b", "direct", "relay:a"}) {
+		t.Errorf("ranked: %v", got)
+	}
+	// Failures move on, round the list.
+	for _, want := range []string{"direct", "relay:a", "relay:b"} {
+		if !p.next() {
+			t.Fatal("no next route")
+		}
+		if r, _ := p.current(); routeKey(r) != want {
+			t.Errorf("next is %s, want %s", routeKey(r), want)
+		}
+	}
+	// A route that worked before needs no measuring, and a pinned one never moves.
+	if p := newRoutePicker(rs, "", "direct"); !p.measured {
+		t.Error("measured again with a last good route")
+	}
+	if p := newRoutePicker(rs, "relay:a", ""); !p.measured || p.next() {
+		t.Error("a pinned route changed")
+	}
+	if p := newRoutePicker(rs[:1], "", ""); !p.measured || p.next() {
+		t.Error("one route only, yet measuring or switching")
+	}
+	// Learned routes keep the one in use first.
+	p = newRoutePicker(rs, "", "relay:a")
+	p.update([]pairing.Route{directRoute("203.0.113.9"), relayRoute("c", "198.51.100.3"), relayRoute("a", "198.51.100.11")})
+	if r, _ := p.current(); routeKey(r) != "relay:a" || r.Host != "198.51.100.11" || !slices.Equal(keys(p.order), []string{"relay:a", "direct", "relay:c"}) {
+		t.Errorf("updated: %v", keys(p.order))
+	}
+}
+
+func TestSwitchDue(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		fails  int
+		noPipe time.Time
+		want   bool
+	}{
+		{0, time.Time{}, false}, {2, time.Time{}, false}, {3, time.Time{}, true},
+		{0, now.Add(-59 * time.Second), false}, {0, now.Add(-60 * time.Second), true},
+	} {
+		if got := switchDue(c.fails, c.noPipe, now); got != c.want {
+			t.Errorf("%d fails, no pipe since %v: %v", c.fails, now.Sub(c.noPipe), got)
+		}
+	}
+}
+
+func fakeLookup(answers map[string][]string) lookupFunc {
+	return func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		var out []netip.Addr
+		for _, s := range answers[network+" "+host] {
+			out = append(out, netip.MustParseAddr(s))
+		}
+		if len(out) == 0 {
+			return nil, errors.New("no such host")
+		}
+		return out, nil
+	}
+}
+
+func TestRouteAddrs(t *testing.T) {
+	lookup := fakeLookup(map[string][]string{
+		"ip4 relay.example": {"198.51.100.1", "198.51.100.2"},
+		"ip6 relay.example": {"2001:db8::1"},
+	})
+	r := relayRoute("a", "relay.example", "198.51.100.3", "198.51.100.1", "bogus")
+	got, answers := routeAddrs(context.Background(), lookup, r, []string{"192.0.2.99"})
+	if want := "[198.51.100.1 198.51.100.2 2001:db8::1 198.51.100.3]"; fmt.Sprint(got) != want || len(answers) != 3 {
+		t.Errorf("got %v, want %s (answers %v)", got, want, answers)
+	}
+	// The name cannot be looked up: the known addresses stand in, then the route's own.
+	got, answers = routeAddrs(context.Background(), fakeLookup(nil), r, []string{"192.0.2.99"})
+	if fmt.Sprint(got) != "[192.0.2.99 198.51.100.3 198.51.100.1]" || len(answers) != 0 {
+		t.Errorf("fallback: %v", got)
+	}
+	got, _ = routeAddrs(context.Background(), nil, directRoute("203.0.113.9"), nil)
+	if fmt.Sprint(got) != "[203.0.113.9]" {
+		t.Errorf("literal: %v", got)
+	}
+	n := routeNode(config.ForeignNode{Alias: nodeAlias, AuthToken: testKey}, r, netip.MustParseAddr("2001:db8::1"))
+	if len(n.Endpoints) != 1 || n.Endpoints[0].Target != "[2001:db8::1]:8443" || n.Endpoints[0].ServerName != "relay.example" || n.AuthToken != testKey {
+		t.Errorf("%+v", n)
+	}
+}
+
+func TestMergeRoutes(t *testing.T) {
+	have := []pairing.Route{directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1"), relayRoute("old", "198.51.100.5")}
+	if got, changed := mergeRoutes(have, nil, "direct"); changed || len(got) != 3 {
+		t.Error("an Account without routes changed them")
+	}
+	learned := []pairing.Route{relayRoute("a", "relay-a.example"), relayRoute("new", "198.51.100.6")}
+	got, changed := mergeRoutes(have, learned, "relay:old", "")
+	if !changed || !slices.Equal(keys(got), []string{"relay:a", "relay:new", "relay:old"}) || got[0].Host != "relay-a.example" {
+		t.Errorf("%v %+v", keys(got), got)
+	}
+	if _, changed := mergeRoutes(learned, learned); changed {
+		t.Error("the same routes counted as a change")
+	}
+}
+
+// The Account's routes land in the saved server, keeping the route in use.
+func TestAccountRoutesSaved(t *testing.T) {
+	h, _ := newTestHelper(t)
+	tok := routedToken("203.0.113.9", directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1"))
+	if r := h.handle(Request{Cmd: "add", Token: tok}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	acc := &Account{User: "sara", Routes: []pairing.Route{relayRoute("b", "198.51.100.2")}}
+	h.publish(Event{State: StateConnected, Account: acc, Route: &RouteInUse{Kind: pairing.RouteRelay, Name: "a", Host: "198.51.100.1"}})
+	srv := h.status().Servers[0]
+	if !slices.Equal(keys(srv.Routes), []string{"relay:b", "relay:a"}) {
+		t.Fatalf("%v", keys(srv.Routes))
+	}
+	s, err := OpenStore(h.dir)
+	if err != nil || !slices.Equal(keys(s.Servers[0].Routes), []string{"relay:b", "relay:a"}) {
+		t.Fatalf("not saved: %+v %v", s.Servers, err)
+	}
+	// An Account of a server before v0.14 changes nothing.
+	h.publish(Event{State: StateConnected, Account: &Account{User: "sara"}})
+	if got := keys(h.status().Servers[0].Routes); len(got) != 2 {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestLockCoversTheRoute(t *testing.T) {
+	s := lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1", "198.51.100.2", "2001:db8::1"}, Route: "relay:a"}
+	if err := s.checkAddrs(); err != nil {
+		t.Fatal(err)
+	}
+	pf := s.rules()
+	if !strings.Contains(pf, "inet proto tcp from any to { 198.51.100.1 198.51.100.2 } no state") || !strings.Contains(pf, "inet6 proto tcp from any to { 2001:db8::1 } no state") {
+		t.Error(pf)
+	}
+	win := killSwitchRules(s)
+	var v4, v6 []netip.Prefix
+	for _, r := range win {
+		if r.Name == "service: server" && r.V6 {
+			v6 = r.Remote
+		} else if r.Name == "service: server" {
+			v4 = r.Remote
+		}
+	}
+	if fmt.Sprint(v4) != "[198.51.100.1/32 198.51.100.2/32]" || fmt.Sprint(v6) != "[2001:db8::1/128]" {
+		t.Errorf("windows: %v %v", v4, v6)
+	}
+	// A lock file from before v0.14 names one address.
+	var old lockState
+	if err := json.Unmarshal([]byte(`{"server_id":"a","server":"203.0.113.1","tun":"utun7"}`), &old); err != nil || fmt.Sprint(old.addrs()) != "[203.0.113.1]" {
+		t.Errorf("%v %v", old.addrs(), err)
+	}
+	if !old.same(lockState{ServerID: "a", Server: "203.0.113.1", Servers: []string{"203.0.113.1"}, Tun: "utun7"}) || old.same(s) {
+		t.Error("same")
+	}
+	for _, bad := range []lockState{{}, {Server: "relay.example"}, {Servers: []string{"198.51.100.1", "127.0.0.1"}}, {Servers: []string{"fe80::1%en0"}}} {
+		if bad.checkAddrs() == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
+// The lock follows the route: the engine asks before it dials another route, the
+// helper moves the held lock and answers, and a fresh connection locks on connecting.
+func TestHelperMovesTheLock(t *testing.T) {
+	h, f := newTestHelper(t)
+	tok := routedToken("203.0.113.9", directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1", "198.51.100.2"))
+	h.handle(Request{Cmd: "add", Token: tok})
+	var mu sync.Mutex
+	var log []string
+	snap := func(what string) {
+		mu.Lock()
+		defer mu.Unlock()
+		log = append(log, what+": "+f.pfRules)
+	}
+	gotCfg := make(chan EngineConfig, 4)
+	h.spawn = func(ctx context.Context, cfg EngineConfig, emit func(Event)) error {
+		tell := engineMessages(&cfg)
+		h.mu.Lock()
+		h.tell = tell
+		h.mu.Unlock()
+		gotCfg <- cfg
+		// Not locked yet: a pin request changes nothing but is answered.
+		emit(Event{State: StateConnecting, Pin: []string{"203.0.113.9"}, Server: "203.0.113.9", PinRoute: "direct", PinAsk: true})
+		<-cfg.Pin
+		snap("before")
+		emit(Event{State: StateConnected, Pin: []string{"203.0.113.9"}, Server: "203.0.113.9", PinRoute: "direct", Tun: "utun7", Resolved: map[string][]string{"relay:a": {"198.51.100.1"}}})
+		snap("connected")
+		// The route fails: the held lock moves to the relay before it is dialed.
+		emit(Event{State: StateReconnecting, Pin: []string{"198.51.100.1", "198.51.100.2"}, Server: "198.51.100.1", PinRoute: "relay:a", PinAsk: true, Tun: "utun7"})
+		<-cfg.Pin
+		snap("moved")
+		emit(Event{State: StateConnected, Pin: []string{"198.51.100.1", "198.51.100.2"}, Server: "198.51.100.1", PinRoute: "relay:a", Tun: "utun7"})
+		<-ctx.Done()
+		return nil
+	}
+	h.handle(Request{Cmd: "up"})
+	cfg := <-gotCfg
+	if !cfg.PinAck || len(cfg.Routes) != 2 || cfg.Route != RouteAuto {
+		t.Errorf("engine config %+v", cfg)
+	}
+	for range 300 {
+		if l, _ := h.lock.State(); l.Route == "relay:a" && h.status().State == StateConnected {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(log) != 3 || log[0] != "before: " || !strings.Contains(log[1], "to { 203.0.113.9 }") ||
+		!strings.Contains(log[2], "to { 198.51.100.1 198.51.100.2 }") || strings.Contains(log[2], "203.0.113.9") || !strings.Contains(log[2], "on utun7 all") {
+		t.Fatalf("%q", log)
+	}
+	st := h.status()
+	if st.Server != "" || st.Tun != "" {
+		t.Errorf("helper-only fields leaked: %+v", st.Event)
+	}
+	s, _ := OpenStore(h.dir)
+	if s.Servers[0].LastRoute != "relay:a" || fmt.Sprint(s.Servers[0].Resolved["relay:a"]) != "[198.51.100.1]" {
+		t.Errorf("not remembered: %+v", s.Servers[0])
+	}
+	// Restarted with the lock held, the engine is told what it lets through.
+	h.halt()
+	l, held := h.lock.State()
+	if !held || l.Route != "relay:a" {
+		t.Fatalf("%+v %v", l, held)
+	}
+	h.spawn = func(ctx context.Context, cfg EngineConfig, emit func(Event)) error {
+		gotCfg <- cfg
+		<-ctx.Done()
+		return nil
+	}
+	h.handle(Request{Cmd: "up"})
+	cfg = <-gotCfg
+	if fmt.Sprint(cfg.Pinned) != "[198.51.100.1 198.51.100.2]" || cfg.PinnedRoute != "relay:a" || cfg.LastRoute != "relay:a" {
+		t.Errorf("%+v", cfg)
+	}
+	h.handle(Request{Cmd: "down"})
+}
+
+// The engine itself: auto goes to the next route after failed dials, and never has
+// pipes towards two routes at once.
+func TestEngineRouteFailover(t *testing.T) {
+	var mu sync.Mutex
+	var dials []string
+	ingress.SetPhysicalDialer(func(addr string, _ time.Duration) (net.Conn, error) {
+		mu.Lock()
+		dials = append(dials, addr)
+		mu.Unlock()
+		return nil, errors.New("refused")
+	})
+	defer ingress.SetPhysicalDialer(nil)
+	probed := []string{}
+	probeRoute = func(n config.ForeignNode) (time.Duration, error) {
+		probed = append(probed, n.TargetIP)
+		if n.TargetIP == "198.51.100.2" {
+			return 30 * time.Millisecond, nil
+		}
+		return 0, errors.New("silent")
+	}
+	defer func() { probeRoute = defaultProbeRoute }()
+
+	rs := []pairing.Route{directRoute("203.0.113.9"), relayRoute("a", "relay.example")}
+	node, _ := ParseToken(testToken("203.0.113.9"))
+	e := newEngine(EngineConfig{Token: testToken("203.0.113.9"), Settings: DefaultSettings()}, func(Event) {})
+	e.base, e.routes, e.resolved = node, rs, map[string][]string{}
+	e.lookup = fakeLookup(map[string][]string{"ip4 relay.example": {"198.51.100.1", "198.51.100.2"}})
+	e.picker = newRoutePicker(rs, RouteAuto, "")
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.measureRoutes(context.Background())
+	// The direct route did not answer; the relay did, at its second address.
+	if r, _ := e.picker.current(); routeKey(r) != "relay:a" || fmt.Sprint(probed) != "[203.0.113.9 198.51.100.1 198.51.100.2]" {
+		t.Fatalf("measured %v, first %s", probed, routeKey(r))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if _, err := e.connect(ctx, ln); err == nil || ErrorCode(err) != CodeUnreachable {
+		t.Fatalf("connected through a dead server: %v", err)
+	}
+	e.hub.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	// Every dial to the relay comes before every dial to the server itself.
+	first := slices.IndexFunc(dials, func(a string) bool { return strings.HasPrefix(a, "203.0.113.9:") })
+	if first < 3 {
+		t.Fatalf("dials %v", dials)
+	}
+	for i, a := range dials {
+		relay := a == "198.51.100.2:8443"
+		if i < first && !relay || i >= first && !strings.HasPrefix(a, "203.0.113.9:") {
+			t.Fatalf("dial %d to %s: %v", i, a, dials)
+		}
+	}
+}

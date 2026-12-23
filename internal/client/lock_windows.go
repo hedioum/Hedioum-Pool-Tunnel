@@ -3,7 +3,6 @@ package client
 import (
 	"errors"
 	"fmt"
-	"net/netip"
 	"path/filepath"
 
 	"github.com/tailscale/wf"
@@ -27,8 +26,8 @@ var lockLayers = []wf.LayerID{wf.LayerALEAuthConnectV4, wf.LayerALEAuthConnectV6
 // Close blocks everything but the tunnel s describes. Calling it again replaces the rules
 // without a gap; it always does, since the adapter may have come back under a new LUID.
 func (l *winLock) Close(s lockState) error {
-	if a, err := netip.ParseAddr(s.Server); err != nil || !a.Is4() {
-		return fmt.Errorf("no usable server address for the lock: %q", s.Server)
+	if err := s.checkAddrs(); err != nil {
+		return err
 	}
 	if s.Tun != "" && s.Tun != tunAdapter {
 		return fmt.Errorf("unexpected interface name %q", s.Tun)

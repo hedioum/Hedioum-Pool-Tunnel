@@ -48,9 +48,10 @@ func failureReason(err error) string {
 func (h *LocalHub) Ports() ([]PortStatus, bool) {
 	cur := h.cur.Load()
 	pipes := cur.mgr.PipesByMimic(h.node.Alias)
-	out := make([]PortStatus, 0, len(h.node.Endpoints))
+	eps := cur.dialer.node.Endpoints
+	out := make([]PortStatus, 0, len(eps))
 	cur.dialer.mu.Lock()
-	for _, ep := range h.node.Endpoints {
+	for _, ep := range eps {
 		_, port, _ := net.SplitHostPort(ep.Target)
 		p := PortStatus{Mimic: ep.Mimic, Pipes: pipes[ep.Mimic], State: PortUnknown}
 		p.Port, _ = strconv.Atoi(port)
@@ -100,7 +101,7 @@ func (h *LocalHub) probe(gentle bool) {
 		tries = 1
 	}
 	var wg sync.WaitGroup
-	for _, ep := range h.node.Endpoints {
+	for _, ep := range cur.dialer.node.Endpoints {
 		if pipes[ep.Mimic] > 0 {
 			continue
 		}
@@ -114,7 +115,7 @@ func (h *LocalHub) probe(gentle bool) {
 		}
 		try := func() {
 			for range tries {
-				rtt, err := ProbeEndpoint(ep, h.node.AuthToken)
+				rtt, err := ProbeEndpoint(ep, cur.dialer.node.AuthToken)
 				if err == nil {
 					cur.dialer.recordSuccess(ep.Target)
 					cur.dialer.recordRTT(ep.Target, rtt)

@@ -23,10 +23,14 @@ type Lock struct {
 // lockState is what it takes to restore the lock and to take it back.
 type lockState struct {
 	ServerID string `json:"server_id"`
-	Server   string `json:"server"`             // address of the foreign server
-	Tun      string `json:"tun,omitempty"`      // the engine's interface; what enters it is in the tunnel
-	Direct   bool   `json:"direct,omitempty"`   // the user wants some traffic outside the tunnel
-	PFToken  string `json:"pf_token,omitempty"` // our reference on the enabled firewall
+	Server   string `json:"server"` // the first address of the route in use (all of them before v0.14)
+	// Servers is every address of the route in use, Server among them; files written
+	// before v0.14 have Server alone.
+	Servers []string `json:"servers,omitempty"`
+	Route   string   `json:"route,omitempty"`    // the key of that route
+	Tun     string   `json:"tun,omitempty"`      // the engine's interface; what enters it is in the tunnel
+	Direct  bool     `json:"direct,omitempty"`   // the user wants some traffic outside the tunnel
+	PFToken string   `json:"pf_token,omitempty"` // our reference on the enabled firewall
 }
 
 const (
@@ -64,7 +68,13 @@ pass out quick inet proto udp from any port 68 to any port 67 no state
 	if s.Tun != "" { // by full name: macOS does not match a bare "utun"
 		fmt.Fprintf(&b, "pass out quick on %s all no state\n", s.Tun)
 	}
-	fmt.Fprintf(&b, "pass out quick inet proto tcp from any to %s no state\n", s.Server)
+	v4, v6 := s.byFamily()
+	if len(v4) > 0 {
+		fmt.Fprintf(&b, "pass out quick inet proto tcp from any to { %s } no state\n", strings.Join(v4, " "))
+	}
+	if len(v6) > 0 {
+		fmt.Fprintf(&b, "pass out quick inet6 proto tcp from any to { %s } no state\n", strings.Join(v6, " "))
+	}
 	if s.Direct { // the engine makes these connections itself
 		fmt.Fprintf(&b, "pass out quick inet proto { tcp udp } all group %d no state\n", engineGroup)
 	}
@@ -77,20 +87,74 @@ block return out quick all
 	return b.String()
 }
 
+// addrs is every address the pipes may reach: Servers, or Server alone in an older file.
+func (s lockState) addrs() []netip.Addr {
+	list := s.Servers
+	if len(list) == 0 {
+		list = []string{s.Server}
+	}
+	var out []netip.Addr
+	seen := map[netip.Addr]bool{}
+	for _, x := range list {
+		if a, err := netip.ParseAddr(x); err == nil && !seen[a.Unmap()] {
+			seen[a.Unmap()] = true
+			out = append(out, a.Unmap())
+		}
+	}
+	return out
+}
+
+// checkAddrs refuses a lock that would let the pipes reach nothing, or something that is
+// not one plain address (rules are made of them).
+func (s lockState) checkAddrs() error {
+	list := s.Servers
+	if len(list) == 0 {
+		list = []string{s.Server}
+	}
+	if len(list) > maxRouteAddrs {
+		return fmt.Errorf("too many server addresses for the lock: %d", len(list))
+	}
+	for _, x := range list {
+		a, err := netip.ParseAddr(x)
+		if err != nil || a.Zone() != "" || !a.Unmap().IsGlobalUnicast() && !a.Unmap().IsPrivate() {
+			return fmt.Errorf("no usable server address for the lock: %q", x)
+		}
+	}
+	return nil
+}
+
+// v4 and v6 are the addresses of each family, as rule text.
+func (s lockState) byFamily() (v4, v6 []string) {
+	for _, a := range s.addrs() {
+		if a.Is4() {
+			v4 = append(v4, a.String())
+		} else {
+			v6 = append(v6, a.String())
+		}
+	}
+	return v4, v6
+}
+
+// same reports whether o is the lock s describes.
+func (s lockState) same(o lockState) bool {
+	return s.ServerID == o.ServerID && s.Tun == o.Tun && s.Direct == o.Direct && s.PFToken == o.PFToken &&
+		s.Route == o.Route && fmt.Sprint(s.addrs()) == fmt.Sprint(o.addrs())
+}
+
 var tunName = regexp.MustCompile(`^utun[0-9]{1,4}$`)
 
 // Close blocks everything but the tunnel s describes. Calling it again replaces the rules
 // without a gap.
 func (l *Lock) Close(s lockState) error {
-	if a, err := netip.ParseAddr(s.Server); err != nil || !a.Is4() {
-		return fmt.Errorf("no usable server address for the lock: %q", s.Server)
+	if err := s.checkAddrs(); err != nil {
+		return err
 	}
 	if s.Tun != "" && !tunName.MatchString(s.Tun) {
 		return fmt.Errorf("unexpected interface name %q", s.Tun)
 	}
 	old, held := l.State()
 	s.PFToken = old.PFToken
-	if held && s == old && l.active() {
+	if held && s.same(old) && l.active() {
 		return nil
 	}
 	main, err := l.run("", pfctl, "-s", "rules")

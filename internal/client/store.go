@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 )
 
 // Server is one saved foreign server.
@@ -26,15 +27,33 @@ type Server struct {
 	Seen *ServerVer `json:"seen,omitempty"`
 	// The user the last Share made on this server (servers that keep users).
 	Shared *SharedUser `json:"shared,omitempty"`
+	// Routes are the ways to the server (v0.14): the token's, as the server's Account
+	// answers update them. Empty: the token's (files written before v0.14).
+	Routes []pairing.Route `json:"routes,omitempty"`
+	// Route is the user's choice: "" or "auto", "direct", "relay:NAME".
+	Route string `json:"route,omitempty"`
+	// LastRoute is the key of the route that last carried a connection; auto tries it first.
+	LastRoute string `json:"last_route,omitempty"`
+	// Resolved is what each route's host name last resolved to, for when names cannot be
+	// looked up (under the kill switch).
+	Resolved map[string][]string `json:"resolved,omitempty"`
 }
 
-// ip is the server's address, or "" when the token names it by a host name.
-func (s Server) ip() string {
-	node, err := ParseToken(s.Token)
-	if err != nil || net.ParseIP(node.TargetIP) == nil {
-		return ""
+// routes are the server's ways to it, never none for a valid token.
+func (s Server) routes() []pairing.Route {
+	if rs := cleanRoutes(s.Routes); len(rs) > 0 {
+		return rs
 	}
-	return node.TargetIP
+	rs, _ := TokenRoutes(s.Token)
+	return rs
+}
+
+// routeSetting is Route with auto spelled out.
+func (s Server) routeSetting() string {
+	if r, err := NormalizeRoute(s.Route); err == nil {
+		return r
+	}
+	return RouteAuto
 }
 
 // serverDomain is the name the server presents itself with, or "".
@@ -144,6 +163,10 @@ func (s *Store) Add(name, token string) (Server, error) {
 	for i, old := range s.Servers {
 		if o, err := ParseToken(old.Token); err == nil && o.TargetIP == node.TargetIP {
 			srv.ID, srv.Setup = old.ID, old.Setup
+			// A new token brings its own routes; the user's choice stays while it names one.
+			if _, ok := findRoute(srv.routes(), old.Route); ok {
+				srv.Route = old.Route
+			}
 			s.Servers[i] = srv
 			replaced = true
 		}
@@ -153,6 +176,49 @@ func (s *Store) Add(name, token string) (Server, error) {
 	}
 	s.Active = srv.ID
 	return srv, nil
+}
+
+// SetRoute changes how server id is reached: "auto", "direct" or "relay:NAME", which
+// must be one of its routes.
+func (s *Store) SetRoute(id, route string) error {
+	route, err := NormalizeRoute(route)
+	if err != nil {
+		return err
+	}
+	for i := range s.Servers {
+		srv := &s.Servers[i]
+		if srv.ID != id {
+			continue
+		}
+		if route != RouteAuto {
+			if _, ok := findRoute(srv.routes(), route); !ok {
+				return fmt.Errorf("the server offers no route %q", route)
+			}
+		}
+		srv.Route = route
+		if route == RouteAuto {
+			srv.Route = ""
+		}
+		return nil
+	}
+	return errors.New("unknown server")
+}
+
+// learnRoutes takes the routes the server's Account named into server id, keeping the
+// route in use and the one the user chose; it reports a change.
+func (s *Store) learnRoutes(id string, learned []pairing.Route, using string) bool {
+	for i := range s.Servers {
+		srv := &s.Servers[i]
+		if srv.ID != id {
+			continue
+		}
+		rs, changed := mergeRoutes(srv.routes(), learned, using, srv.Route)
+		if changed {
+			srv.Routes = rs
+		}
+		return changed
+	}
+	return false
 }
 
 // MarkSetup records that this app installed Hedioum on server id.

@@ -53,7 +53,7 @@ func TestLock(t *testing.T) {
 	if err := l.Close(lockState{ServerID: "a", Server: "203.0.113.1", Tun: "en0"}); err == nil {
 		t.Error("opened the physical interface")
 	}
-	if !strings.Contains(f.pfRules, "to 203.0.113.1 ") || strings.Contains(f.pfRules, "group 61953") {
+	if !strings.Contains(f.pfRules, "to { 203.0.113.1 } ") || strings.Contains(f.pfRules, "group 61953") {
 		t.Error(f.pfRules)
 	}
 	if err := l.Close(lockState{ServerID: "b", Server: "203.0.113.2", Tun: "utun7", Direct: true}); err != nil {

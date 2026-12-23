@@ -26,13 +26,13 @@ func (h *LocalHub) DialLine(ctx context.Context) (*LinePipe, error) {
 	var best *config.Endpoint
 	var bestRTT int64
 	d.mu.Lock()
-	for i, ep := range h.node.Endpoints {
+	for i, ep := range d.node.Endpoints {
 		e := d.health[ep.Target]
 		if e == nil || !e.worked {
 			continue
 		}
 		if rtt := e.rtt.Nanoseconds(); best == nil || rtt > 0 && (bestRTT == 0 || rtt < bestRTT) {
-			best, bestRTT = &h.node.Endpoints[i], rtt
+			best, bestRTT = &d.node.Endpoints[i], rtt
 		}
 	}
 	d.mu.Unlock()
@@ -47,7 +47,7 @@ func (h *LocalHub) DialLine(ctx context.Context) (*LinePipe, error) {
 	}
 	done := make(chan dialed, 1)
 	go func() {
-		s, err := dialEndpoint(*best, h.node.AuthToken, cfg, nil)
+		s, err := dialEndpoint(*best, d.node.AuthToken, cfg, nil)
 		done <- dialed{s, err}
 	}()
 	select {
