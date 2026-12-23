@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum Page: String { case main, add, server, settings, share, users }
+enum Page: String { case main, add, server, settings, share, users, route }
 
 private struct HeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
@@ -44,6 +44,7 @@ struct Panel: View {
             case .server: ServerPage(model: model, t: t, page: $page)
             case .share: SharePage(model: model, t: t, page: $page)
             case .users: UsersPage(model: model, t: t, page: $page)
+            case .route: RoutePage(model: model, t: t, page: $page)
             case .settings: SettingsPage(model: model, t: t, page: $page, language: $language)
             }
         }
@@ -451,6 +452,11 @@ struct MainPage: View {
             Button { page = .users } label: { Image(systemName: "person.2").frame(width: 28, height: 28).contentShape(Rectangle()) }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(t("Users of this server", "کاربران این سرور")).help(t("Users of this server", "کاربران این سرور"))
+            if s.activeServer?.choosesRoute == true {
+                Button { page = .route } label: { Image(systemName: "arrow.triangle.branch").frame(width: 28, height: 28).contentShape(Rectangle()) }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(t("Route to this server", "مسیر تا این سرور")).help(t("Route to this server", "مسیر تا این سرور"))
+            }
         }
         .disabled(model.busy)
         .card(padding: Tk.s)
@@ -496,6 +502,9 @@ struct MainPage: View {
         // The notice at the top already offers this update.
         let noticed = ver.compat == "update_server" && s.activeServer?.setup == true
         let release = ver.release ?? ""
+        // Through a relay, say plainly that it is the server, not the relay.
+        let relayed = s.route?.relay == true
+        let acts = s.activeServer.map { !$0.address.isEmpty && s.manages && !noticed } ?? false
         VStack(alignment: .trailing, spacing: 2) {
             HStack(spacing: 5) {
                 Text(t("Server version", "نسخه‌ی سرور")).foregroundStyle(Tk.text2)
@@ -505,7 +514,8 @@ struct MainPage: View {
                     .foregroundStyle(outdated ? Tk.warning : Tk.text)
                     .environment(\.layoutDirection, .leftToRight)
                 if let srv = s.activeServer, !srv.address.isEmpty, s.manages, !noticed {
-                    Button(outdated ? t("Update", "به‌روزرسانی") : t("Restart", "ری‌استارت")) {
+                    Button(relayed ? (outdated ? t("Update server", "به‌روزرسانی سرور") : t("Restart server", "ری‌استارت سرور"))
+                           : (outdated ? t("Update", "به‌روزرسانی") : t("Restart", "ری‌استارت"))) {
                         model.startUpdate(srv, restart: !outdated)
                         page = .server
                     }
@@ -515,6 +525,9 @@ struct MainPage: View {
             .frame(minHeight: 22)
             if outdated && !s.manages {
                 Text(t("Ask the server owner to update it.", "از صاحب سرور بخواهید آن را به‌روز کند.")).h(.caption).foregroundStyle(Tk.text2)
+            }
+            if acts && relayed {
+                Text(t("This acts on the server itself, not on the relay.", "این کار روی خود سرور انجام می‌شود، نه روی رله.")).h(.caption).foregroundStyle(Tk.text2)
             }
         }
     }
@@ -544,6 +557,7 @@ struct MainPage: View {
             .padding(.bottom, Tk.xs)
             if let p = s.place { location(p) }
             row(t("Exit address", "آی‌پی خروجی"), s.exitIp ?? "—")
+            if let r = s.route, s.activeServer?.hasRelays == true { row(t("Route", "مسیر"), t.route(r), ltr: false) }
             if let d = s.activeServer?.domain { domain(d) }
             if let v = s.serverVersion { version(v) }
             // A stack takes at most 10 views before macOS 14.
@@ -722,18 +736,21 @@ struct MainPage: View {
         Date(timeIntervalSince1970: Double(at)).formatted(date: .omitted, time: .shortened)
     }
 
-    private func row(_ name: String, _ value: String, warn: Bool = false) -> some View {
-        ViewThatFits(in: .horizontal) {
+    /// A label and its value; ltr: false keeps the value in the page's direction (words,
+    /// not an address or a figure).
+    private func row(_ name: String, _ value: String, warn: Bool = false, ltr: Bool = true) -> some View {
+        let direction: LayoutDirection = ltr || t.lang != .fa ? .leftToRight : .rightToLeft
+        return ViewThatFits(in: .horizontal) {
             HStack {
                 Text(name).foregroundStyle(Tk.text2)
                 Spacer()
                 Text(value).fontWeight(.medium).monospacedDigit().textSelection(.enabled).foregroundStyle(warn ? Tk.warning : Tk.text)
-                    .environment(\.layoutDirection, .leftToRight)
+                    .environment(\.layoutDirection, direction)
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(name).foregroundStyle(Tk.text2)
                 Text(value).fontWeight(.medium).monospacedDigit().textSelection(.enabled).foregroundStyle(warn ? Tk.warning : Tk.text)
-                    .environment(\.layoutDirection, .leftToRight)
+                    .environment(\.layoutDirection, direction)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -927,6 +944,37 @@ struct SharePage: View {
             }
         }
         .task(id: "\(locked) \(own)") { await load() }
+    }
+}
+
+/// How the active server is reached: the route that works (auto), the server itself, or
+/// one relay.
+struct RoutePage: View {
+    @ObservedObject var model: Model
+    let t: T
+    @Binding var page: Page
+    @State private var choice: String?
+
+    private var server: Server? { model.status.activeServer }
+
+    var body: some View {
+        let current = server?.routeSetting ?? "auto"
+        let chosen = choice ?? current
+        VStack(alignment: .leading, spacing: Tk.m) {
+            Header(title: t("Route to \(server?.name ?? "")", "مسیر تا \(server?.name ?? "")"), t: t, page: $page)
+            Picker("", selection: Binding(get: { chosen }, set: { choice = $0 })) {
+                ForEach(server?.routeChoices ?? ["auto"], id: \.self) { Text(t.routeChoice($0)).tag($0) }
+            }
+            .pickerStyle(.radioGroup).labelsHidden().disabled(model.busy)
+            Note(t.routeHelp)
+            if let m = model.message { Notice(text: m, kind: .error) }
+            Button(model.isOn ? t("Save and reconnect", "ذخیره و اتصال دوباره") : t("Save", "ذخیره")) {
+                guard let id = server?.id else { return }
+                Task { if await model.send(["route", id, chosen]) { page = .main } }
+            }
+            .buttonStyle(FilledStyle()).keyboardShortcut(.defaultAction).disabled(model.busy || chosen == current)
+        }
+        .onAppear { model.message = nil }
     }
 }
 

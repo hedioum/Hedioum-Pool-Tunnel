@@ -8,6 +8,7 @@ import '../power.dart';
 import '../text.dart';
 import '../tokens.dart';
 import 'add.dart';
+import 'route.dart';
 import 'server.dart';
 import 'settings.dart';
 import 'share.dart';
@@ -473,6 +474,17 @@ class _ConnectionState extends State<_Connection> {
                 goTo(context, SharePage(model, s.active!));
               },
             ),
+          if (s.active?.choosesRoute == true)
+            ListTile(
+              minTileHeight: Sizes.settingsRow,
+              leading: const Icon(Icons.alt_route),
+              title: Text(t('Route to this server', 'مسیر تا این سرور')),
+              subtitle: Text(t.routeChoice(s.active!.route), maxLines: 1, overflow: TextOverflow.ellipsis),
+              onTap: () {
+                Navigator.pop(sheet);
+                goTo(context, RoutePage(model, s.active!));
+              },
+            ),
           if (s.active != null)
             ListTile(
               minTileHeight: Sizes.settingsRow,
@@ -586,6 +598,7 @@ class _ConnectionState extends State<_Connection> {
         const SizedBox(height: Sp.s),
         if (s.place != null) _location(s.place!),
         _row(t('Exit address', 'آی‌پی خروجی'), s.exitIp ?? '—'),
+        if (s.route != null && s.active?.hasRelays == true) _row(t('Route', 'مسیر'), t.route(s.route!), ltr: false),
         if (s.active?.domain != null) _domain(s.active!.domain!),
         if (s.serverVer != null) _version(context, s.serverVer!),
         _row(t('Ping to server', 'پینگ تا سرور'), t.ms(s.serverPing), warn: (s.serverPing ?? 0) > 800),
@@ -720,19 +733,30 @@ class _ConnectionState extends State<_Connection> {
     final value = ver.release.isNotEmpty ? ver.release : t('older than 0.12', 'قدیمی‌تر از ۰.۱۲');
     // The notice at the top already offers this update.
     final noticed = ver.compat == 'update_server' && s.active?.setup == true;
+    final relayed = s.route?.relay == true;
     Widget? action;
     if (address.isNotEmpty && s.manages && !noticed) {
       action = TextButton(
         onPressed: model.busy
             ? null
             : () => goTo(context, ServerPage(model, update: address, restart: !ver.outdated)),
-        child: Text(ver.outdated ? t('Update', 'به‌روزرسانی') : t('Restart', 'ری‌استارت')),
+        // Through a relay, say plainly that it is the server, not the relay.
+        child: Text(
+          relayed
+              ? (ver.outdated ? t('Update server', 'به‌روزرسانی سرور') : t('Restart server', 'ری‌استارت سرور'))
+              : (ver.outdated ? t('Update', 'به‌روزرسانی') : t('Restart', 'ری‌استارت')),
+        ),
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         _row(t('Server version', 'نسخه‌ی سرور'), value, warn: ver.outdated, trailing: action),
+        if (action != null && relayed)
+          Text(
+            t('This acts on the server itself, not on the relay.', 'این کار روی خود سرور انجام می‌شود، نه روی رله.'),
+            style: Typo.caption.copyWith(color: p.text2),
+          ),
         if (ver.outdated && !s.manages)
           Text(t('Ask the server owner to update it.', 'از صاحب سرور بخواهید آن را به‌روز کند.'), style: Typo.caption.copyWith(color: p.text2)),
       ],
