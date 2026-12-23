@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"syscall"
 	"testing"
 	"time"
 
@@ -136,5 +137,39 @@ func TestFreshRelayRouteCoolsShortly(t *testing.T) {
 		if short := left <= freshCooldown; short != c.short {
 			t.Errorf("%s: cooled for %v", c.name, left)
 		}
+	}
+}
+
+// TestOutageOverSpreadsRedials: after the server was down, the first port that answers
+// lifts the cooldown of the others that worked before, so the redials spread over the
+// mimics by weight instead of all landing on that one port. A port that never worked
+// stays cooled.
+func TestOutageOverSpreadsRedials(t *testing.T) {
+	d := threeEndpointDialer()
+	ssh, tls, pg := "1.2.3.4:2200", "1.2.3.4:443", "1.2.3.4:5432"
+	d.recordSuccess(ssh)
+	d.recordSuccess(tls)
+	for _, tgt := range []string{ssh, tls, pg} { // the outage
+		d.recordFailure(tgt, syscall.ECONNREFUSED)
+		d.recordFailure(tgt, syscall.ECONNREFUSED)
+	}
+	d.failRun.Store(3)
+	d.recordSuccess(tls) // the server is back
+	if d.failRun.Swap(0) > 0 {
+		d.outageOver(tls)
+	}
+	now := time.Now()
+	if d.health[ssh].cooldownUntil.After(now) {
+		t.Error("a port that worked before is still cooled after the outage")
+	}
+	if !d.health[pg].cooldownUntil.After(now) {
+		t.Error("a port that never worked was let out of its cooldown")
+	}
+	seen := map[string]bool{}
+	for range 200 {
+		seen[d.attemptOrder()[0].Mimic] = true
+	}
+	if !seen["ssh"] || !seen["tls"] {
+		t.Errorf("redials start on %v only", seen)
 	}
 }

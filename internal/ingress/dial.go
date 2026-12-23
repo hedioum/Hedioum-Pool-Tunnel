@@ -126,6 +126,7 @@ type epHealth struct {
 	fails         int
 	cooldownUntil time.Time
 	worked        bool          // the last dial succeeded
+	everWorked    bool          // a dial of this dialer succeeded on it once
 	reason        string        // why the last one did not, see failureReason
 	rtt           time.Duration // quickest heartbeat: a busy pipe answers late
 }
@@ -235,7 +236,22 @@ func (d *endpointDialer) recordSuccess(target string) {
 	d.mu.Lock()
 	h := d.healthLocked(target)
 	h.fails, h.cooldownUntil = 0, time.Time{}
-	h.worked, h.reason = true, ""
+	h.worked, h.everWorked, h.reason = true, true, ""
+	d.mu.Unlock()
+}
+
+// outageOver lifts the cooldown of every port that worked before, once a dial works
+// again after whole dials failed: their failures were the server's outage, not a block.
+// Without this every redial lands on the one port that answered first, and all the
+// pipes share one mimic until the cooldowns run out (up to epCooldownMax). A port that
+// was blocked meanwhile fails once more and is cooled again.
+func (d *endpointDialer) outageOver(target string) {
+	d.mu.Lock()
+	for t, h := range d.health {
+		if t != target && h.everWorked && h.fails > 0 {
+			h.fails, h.cooldownUntil = 0, time.Time{}
+		}
+	}
 	d.mu.Unlock()
 }
 
@@ -289,7 +305,9 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 			continue
 		}
 		d.recordSuccess(ep.Target)
-		d.failRun.Store(0)
+		if d.failRun.Swap(0) > 0 {
+			d.outageOver(ep.Target)
+		}
 		key := d.node.AuthToken
 		if d.node.DeviceKey != "" {
 			key = d.node.DeviceKey
