@@ -1169,6 +1169,10 @@ struct ServerPage: View {
     }
 
     @ViewBuilder private var form: some View {
+        if model.viaSsh {
+            Note(t("This server cannot do this through the tunnel yet. Log in over SSH instead; once updated, it can.",
+                   "این سرور هنوز نمی‌تواند این کار را از داخل تانل انجام دهد. با SSH وارد شوید؛ بعد از به‌روزرسانی می‌تواند."))
+        }
         Note(model.updating
              ? t("Log in to the server over SSH. The login is not saved.", "با SSH وارد سرور شوید. مشخصات ورود ذخیره نمی‌شود.")
              : t("Use a fresh Ubuntu or Debian server outside Iran. Enter the login your provider gave you; it is not saved.",
@@ -1267,7 +1271,7 @@ struct ServerPage: View {
 
     /// The steps as a list: done, now, still to come.
     private func working(_ step: String) -> some View {
-        let steps = model.restarting ? T.restartSteps : T.steps
+        let steps = model.restarting ? T.restartSteps : model.tunnelID != nil ? T.tunnelSteps : T.steps
         let now = max(0, steps.firstIndex(of: step) ?? 0)
         return VStack(alignment: .leading, spacing: Tk.s) {
             Text(t.stepOf(now + 1, steps.count)).h(.caption).foregroundStyle(Tk.text2)

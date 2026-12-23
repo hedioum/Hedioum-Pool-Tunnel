@@ -90,6 +90,7 @@ struct T {
     /// The steps of setting up a server, in order; see step(_:).
     static let steps = ["connect", "download", "configure", "verify"]
     static let restartSteps = ["connect", "restart", "verify"]
+    static let tunnelSteps = ["connect", "download", "verify"]  // an update through the tunnel
 
     func stepOf(_ i: Int, _ of: Int) -> String { self("Step \(i) of \(of)", "مرحله‌ی \(n(i)) از \(n(of))") }
 
@@ -121,6 +122,7 @@ struct T {
                                              "این دامنه به آدرس دیگری وصل است. رکورد A باید آی‌پی همین سرور باشد، رکورد AAAA نداشته باشد و پروکسی CDN خاموش باشد (در کلودفلر: ابر خاکستری).") + more
         case "no_cert_port": return self("A certificate needs port 80 or 443, and Hedioum uses neither on this server.", "گرفتن گواهی پورت ۸۰ یا ۴۴۳ می‌خواهد و هدیوم روی این سرور از هیچ‌کدام استفاده نمی‌کند.")
         case "setup_reverted": return self("The setup did not pass its test, so it was undone.", "تنظیم سرور از تست رد نشد و تغییرات برگردانده شد.") + more
+        case "server_busy": return self("The server changed a moment ago or is still busy with it. Try again in a few minutes.", "سرور همین الان تغییر کرده یا هنوز مشغول آن است. چند دقیقه‌ی دیگر دوباره امتحان کنید.")
         default: return e.error ?? self("The setup failed.", "تنظیم سرور انجام نشد.")
         }
     }
