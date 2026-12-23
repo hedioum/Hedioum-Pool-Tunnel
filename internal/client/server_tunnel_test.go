@@ -12,6 +12,7 @@ import (
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/serveradmin"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/update"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
 )
 
@@ -225,4 +226,32 @@ func TestServerJobInStatus(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("the job did not end")
+}
+
+// TestTunnelServerLive drives a real server (scripts/server-setup-e2e.sh):
+// HEDIOUM_LIVE_ACTION is update or restart, HEDIOUM_LIVE_VERSION the release an update
+// installs, HEDIOUM_LIVE_WANT the code expected ("" for success), and
+// HEDIOUM_LIVE_NOCONFIRM leaves an update unconfirmed.
+func TestTunnelServerLive(t *testing.T) {
+	token, action := os.Getenv("HEDIOUM_LIVE_TOKEN"), os.Getenv("HEDIOUM_LIVE_ACTION")
+	if token == "" || action == "" {
+		t.Skip("needs HEDIOUM_LIVE_TOKEN and HEDIOUM_LIVE_ACTION")
+	}
+	if v := os.Getenv("HEDIOUM_LIVE_VERSION"); v != "" {
+		oldV, oldKey := Version, update.PublicKey
+		Version, update.PublicKey = v, "test" // the target is this app's own release
+		defer func() { Version, update.PublicKey = oldV, oldKey }()
+	}
+	if os.Getenv("HEDIOUM_LIVE_NOCONFIRM") != "" {
+		tunnelConfirm = false
+		defer func() { tunnelConfirm = true }()
+	}
+	ev := TunnelServer(context.Background(), token, action, func(e SetupEvent) { t.Log("step", e.Step) })
+	t.Logf("%+v", ev)
+	if want := os.Getenv("HEDIOUM_LIVE_WANT"); ev.Code != want {
+		t.Fatalf("code %q, want %q: %s", ev.Code, want, ev.Error)
+	}
+	if want := os.Getenv("HEDIOUM_LIVE_INSTALLED"); want != "" && ev.Installed != want {
+		t.Fatalf("installed %q, want %q", ev.Installed, want)
+	}
 }

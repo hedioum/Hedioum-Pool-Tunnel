@@ -105,6 +105,7 @@ func (h *Helper) refuse(r *Request, last *users.ServerJob, err error) error {
 func (h *Helper) restart() (state, msg string) {
 	want := h.Listening()
 	h.Sleep(settle)
+	_ = h.Run("systemctl", "reset-failed", "hedioum.service")
 	_ = h.Run("systemctl", "restart", "hedioum.service")
 	if !h.Healthy(want) {
 		return users.JobFailed, "the service did not come back after the restart"
@@ -142,6 +143,7 @@ func (h *Helper) update(ctx context.Context, r *Request) (state, msg string) {
 	}
 	// The new program writes its own units (hardening changes between releases).
 	_ = h.Run(h.L.Bin, "reconcile-unit")
+	_ = h.Run("systemctl", "reset-failed", "hedioum.service")
 	_ = h.Run("systemctl", "restart", "hedioum.service")
 	if !h.Healthy(want) {
 		_ = h.Run("systemctl", "stop", "hedioum-undo.timer")
@@ -210,6 +212,8 @@ func (h *Helper) undoScript(id string) string {
 		"cp -p hedioum-tunnel " + q(bin+".undo") + " && mv -f " + q(bin+".undo") + " " + q(bin) + " || exit 1",
 		"mkdir -p " + q(h.L.Dir) + " && printf '%s\\n' " + id + " >" + q(filepath.Join(h.L.Dir, UndoneFile)),
 		"if [ -e hedioum.service ]; then cp -p hedioum.service " + q(unit) + "; systemctl daemon-reload; fi",
+		// A program that failed to start may have used up the unit's start limit.
+		"systemctl reset-failed hedioum.service 2>/dev/null",
 		"systemctl restart hedioum.service",
 		"cd / && rm -rf " + q(h.L.Undo),
 		"",

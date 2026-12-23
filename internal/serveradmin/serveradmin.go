@@ -59,16 +59,19 @@ const (
 	pathWants = "paths.target.wants"
 )
 
-// Timing.
-const (
+// Timing. Variables only for the container test, which waits less (e2e.go).
+var (
 	// Pause is the least time between two changes.
 	Pause = 3 * time.Minute
 	// failedPause is that time after a change that failed and changed nothing.
 	failedPause = 30 * time.Second
-	// maxRequestAge: an older request is not carried out (a reboot, a stuck helper).
-	maxRequestAge = 2 * time.Minute
 	// ConfirmWindow is how long an update waits for the owner's app before it is undone.
 	ConfirmWindow = 180 * time.Second
+)
+
+const (
+	// maxRequestAge: an older request is not carried out (a reboot, a stuck helper).
+	maxRequestAge = 2 * time.Minute
 	// maxRunning: a job that has run this long was cut off.
 	maxRunning = 20 * time.Minute
 	// settle lets the reply reach the app before the daemon goes down.

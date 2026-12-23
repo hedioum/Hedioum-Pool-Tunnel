@@ -219,7 +219,7 @@ func TestRestart(t *testing.T) {
 	if exists(w.l.path(RequestFile)) {
 		t.Fatal("the request is still there: the path unit would start the helper again")
 	}
-	want := []string{"reply", "reply", "sleep", "systemctl restart hedioum.service", "health"}
+	want := []string{"reply", "reply", "sleep", "systemctl reset-failed hedioum.service", "systemctl restart hedioum.service", "health"}
 	if !slices.Equal(w.order, want) {
 		t.Fatalf("order %q, want %q", w.order, want)
 	}

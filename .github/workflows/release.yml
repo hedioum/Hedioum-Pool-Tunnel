@@ -55,7 +55,11 @@ jobs:
       - run: go test -race -count=1 ./...
       - name: Build
         run: |
-          flags="-s -w -X main.Commit=$(git rev-parse --short HEAD) -X main.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # The release key lets the server check the signature of a release it updates
+          # itself to when its owner asks through the tunnel.
+          key=$(sed -n 2p packaging/minisign.pub | tr -d '\r')
+          echo "$key" | grep -Eq '^[A-Za-z0-9+/=]{56}$' || { echo "::error::packaging/minisign.pub: no key on line 2"; exit 1; }
+          flags="-s -w -X main.Commit=$(git rev-parse --short HEAD) -X main.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X github.com/hedioum/Hedioum-Pool-Tunnel/internal/update.PublicKey=$key"
           mkdir -p out
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$flags" -o out/hedioum-tunnel ./cmd/hedioum
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$flags" -o out/hedioum-tunnel-arm64 ./cmd/hedioum

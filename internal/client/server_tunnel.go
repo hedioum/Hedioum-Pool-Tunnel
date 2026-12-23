@@ -53,9 +53,11 @@ func oldServerError(r users.AdminReply, err error) error {
 }
 
 // tunnelPoll and tunnelWait pace and bound the wait for the server to come back.
+// tunnelConfirm is false only in the test of an update the app never confirms.
 var (
-	tunnelPoll = 3 * time.Second
-	tunnelWait = 6 * time.Minute
+	tunnelPoll    = 3 * time.Second
+	tunnelWait    = 6 * time.Minute
+	tunnelConfirm = true
 )
 
 // serverInfo asks what the server runs.
@@ -152,7 +154,7 @@ func TunnelServer(ctx context.Context, token, action string, emit func(SetupEven
 			return failed(coded(CodeReverted, fmt.Errorf("%s", j.Error)))
 		case users.JobInstalled:
 			// The new daemon answers through the tunnel: keep it.
-			if now.Version != req.Version || now.Boot == before.Boot || confirmed {
+			if now.Version != req.Version || now.Boot == before.Boot || confirmed || !tunnelConfirm {
 				continue
 			}
 			emit(SetupEvent{Step: "verify"})
