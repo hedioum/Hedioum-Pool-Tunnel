@@ -139,6 +139,13 @@ func TestPersonalRelayKey(t *testing.T) {
 	if n, err := u.node(relayRoute("a", "203.0.113.5"), a); err != nil || n.AuthToken != tunproto.RelayAuthKey(testKey, relayID("a")) || n.AuthToken == testKey {
 		t.Fatalf("a user's relay key %q", n.AuthToken)
 	}
+	// Every stream through the relay is sealed with the user's own key, for that relay.
+	if n, _ := u.node(relayRoute("a", "203.0.113.5"), a); n.E2EKey != testKey || n.E2ERelayID != relayID("a") {
+		t.Fatalf("inner layer %q %q", n.E2EKey, n.E2ERelayID)
+	}
+	if n, _ := u.node(directRoute("203.0.113.9"), a); n.E2EKey != "" {
+		t.Fatal("the inner layer on the direct route")
+	}
 	// The key comes from the relay's id, not its name: a relay added again under its
 	// name (a new id) gets another key, and a route without an id gets none.
 	again := relayRoute("a", "203.0.113.5")

@@ -10,8 +10,6 @@ package relay
 
 import (
 	"bytes"
-	"encoding/hex"
-	"io"
 	"log/slog"
 	"net"
 	"sort"
@@ -178,16 +176,10 @@ func (r *Relay) setUsers(u *Upstream, gen int64, list userList) {
 
 // appPipe is one app connection to the relay.
 type appPipe struct {
-	sess   *yamux.Session
-	key    string
-	who    principal
-	src    string
-	device atomic.Value // string: hex of the StreamDevice id
-}
-
-func (p *appPipe) deviceHex() string {
-	s, _ := p.device.Load().(string)
-	return s
+	sess *yamux.Session
+	key  string
+	who  principal
+	src  string
 }
 
 // ServePipe serves an app pipe that authenticated with key, from src (the app's
@@ -206,8 +198,10 @@ func (r *Relay) ServePipe(sess *yamux.Session, key, src string) {
 	defer r.removePipe(ap)
 	slog.Debug("relay: app pipe", "upstream", who.up.Name, "user", who.user, "src", src)
 
+	// The device id an app names rides inside each stream's inner layer, for the
+	// foreign alone: the relay neither reads nor sends one.
 	slots := make(chan struct{}, maxStreamsPerPipe)
-	for first := true; ; first = false {
+	for {
 		st, err := sess.AcceptStream()
 		if err != nil {
 			return
@@ -219,30 +213,6 @@ func (r *Relay) ServePipe(sess *yamux.Session, key, src string) {
 			continue
 		}
 		_ = st.SetReadDeadline(time.Now().Add(streamHeaderTimeout))
-		if first {
-			// Apps of v0.13+ name their device on the first stream. It is read here,
-			// before any other stream is served, so every header names it.
-			t, err := tunproto.ReadStreamType(st)
-			if err != nil {
-				st.Close()
-				<-slots
-				continue
-			}
-			if t == tunproto.StreamDevice {
-				id := make([]byte, tunproto.DeviceIDLen)
-				if _, err := io.ReadFull(st, id); err == nil {
-					ap.device.Store(hex.EncodeToString(id))
-				}
-				st.Close()
-				<-slots
-				continue
-			}
-			go func() {
-				defer func() { <-slots }()
-				r.serveStream(ap, st, t)
-			}()
-			continue
-		}
 		go func() {
 			defer func() { <-slots }()
 			t, err := tunproto.ReadStreamType(st)
@@ -345,7 +315,7 @@ func (r *Relay) serveStream(ap *appPipe, st net.Conn, t byte) {
 	defer out.Close()
 	// The header and the app's type byte in one write: one record, not three.
 	var hdr bytes.Buffer
-	if err := tunproto.WriteAsHeader(&hdr, tunproto.AsHeader{User: user, Device: ap.deviceHex(), Src: ap.src, KeyID: tunproto.KeyID(ap.key)}); err != nil {
+	if err := tunproto.WriteAsHeader(&hdr, tunproto.AsHeader{User: user, Src: ap.src, KeyID: tunproto.KeyID(ap.key)}); err != nil {
 		return
 	}
 	hdr.WriteByte(t)
@@ -355,8 +325,8 @@ func (r *Relay) serveStream(ap *appPipe, st net.Conn, t byte) {
 	_ = st.SetReadDeadline(time.Time{})
 	up.streams.Add(1)
 	defer up.streams.Add(-1)
-	// The rest of the stream, the TCP target included, is the app's and the
-	// foreign's business: copied as it is, both ways, half-close carried.
+	// The rest of the stream is the app's inner layer with the foreign (internal/e2e):
+	// sealed bytes, copied as they are, both ways, half-close carried.
 	netx.Relay(st, &countedConn{Conn: out, up: &up.bytesUp, down: &up.bytesDown})
 }
 

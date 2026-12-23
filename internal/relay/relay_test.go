@@ -3,7 +3,6 @@ package relay
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -363,7 +362,9 @@ func TestRelayDropsAdminAndUnknownTypes(t *testing.T) {
 	}
 }
 
-func TestRelayCarriesTheDeviceID(t *testing.T) {
+// The device id is the foreign's business (it rides inside the app's inner layer): a
+// device stream is closed, and the relay names no device of its own.
+func TestRelaySendsNoDeviceID(t *testing.T) {
 	ff := newFakeForeign(t, tunproto.RelayUser{Name: "alice", Key: aliceKey})
 	g := newRig(t, map[string]*fakeForeign{"nl": ff})
 	app, _ := g.app(t, aliceKey)
@@ -381,8 +382,8 @@ func TestRelayCarriesTheDeviceID(t *testing.T) {
 	if line == "" {
 		t.Fatal("no answer")
 	}
-	if s := recv(t, ff.got); s.hdr.Device != hex.EncodeToString(id) {
-		t.Fatalf("device %q, want %q", s.hdr.Device, hex.EncodeToString(id))
+	if s := recv(t, ff.got); s.hdr.Device != "" {
+		t.Fatalf("the relay named device %q", s.hdr.Device)
 	}
 	select {
 	case ty := <-ff.other:

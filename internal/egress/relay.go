@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"encoding/hex"
 	"log/slog"
 	"net"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/e2e"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
@@ -132,28 +134,48 @@ func serveRelayStream(stream net.Conn, streamType byte, via *users.Session) {
 // handleAsStream serves one app stream a relay carried: as the named user's device,
 // exactly as if it had come on the user's own pipe. The owner's questions (admin)
 // never come through a relay, and nested relay frames are refused.
+//
+// After its type byte the stream is the app's inner layer (internal/e2e), checked with
+// the user's own key, which no relay holds: a relay can neither read the stream nor
+// make one of its own for the user. The device id comes from inside the layer (the
+// header's is the relay's word and is ignored), and the stream counts for the user only
+// once the app's first record proves the layer, so a replayed hello opens nothing. A
+// stream without the layer (an app older than v0.14) is refused: no downgrade.
 func handleAsStream(stream net.Conn, via *users.Session) {
 	h, err := tunproto.ReadAsHeader(stream)
 	if err != nil {
 		return
 	}
-	acct := accounts.Relayed(via, h.User, h.Device, h.Src, h.KeyID)
-	if acct == nil {
-		slog.Debug("a relay named a user it may not carry", "relay", via.Relay(), "user", h.User)
-		return
-	}
-	conn, done, ok := acct.Track(stream)
-	defer done()
-	if !ok {
-		return
-	}
-	inner, err := tunproto.ReadStreamType(conn)
+	inner, err := tunproto.ReadStreamType(stream)
 	if err != nil {
 		return
 	}
 	switch inner {
 	case tunproto.StreamAdmin, tunproto.StreamDevice, tunproto.StreamAs, tunproto.StreamRelaySync:
 		slog.Debug("refused a relayed stream", "relay", via.Relay(), "user", h.User, "type", inner)
+		return
+	}
+	key, relayID, ok := accounts.RelayedKey(via, h.User, h.KeyID)
+	if !ok {
+		slog.Debug("a relay named a user it may not carry", "relay", via.Relay(), "user", h.User)
+		return
+	}
+	sealed, dev, err := e2e.Server(stream, inner, key, relayID)
+	if err != nil {
+		slog.Debug("a relayed stream failed its inner layer", "relay", via.Relay(), "user", h.User, "err", err)
+		return
+	}
+	device := ""
+	if dev != nil {
+		device = hex.EncodeToString(dev)
+	}
+	acct := accounts.Relayed(via, h.User, device, h.Src, h.KeyID)
+	if acct == nil {
+		return
+	}
+	conn, done, ok := acct.Track(sealed)
+	defer done()
+	if !ok {
 		return
 	}
 	serveStream(conn, inner, acct)

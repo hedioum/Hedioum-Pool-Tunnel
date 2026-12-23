@@ -434,6 +434,38 @@ func (s *Session) Relay() string {
 	return s.relay.cfg.Name
 }
 
+// relayedUserLocked is user name when the relay of via may carry them with the key
+// keyID names, else nil. Caller holds m.mu.
+func (m *Manager) relayedUserLocked(via *Session, name, keyID string) *user {
+	if m.relays[via.relay.cfg.Key] != via.relay {
+		return nil // the relay was removed
+	}
+	u := m.byName[name]
+	if u == nil || u.cfg.Routes == config.RoutesDirect {
+		return nil
+	}
+	if keyID == "" || keyID != tunproto.KeyID(tunproto.RelayAuthKey(u.cfg.Key, via.relay.cfg.ID)) {
+		return nil // no key named, a key of no relay of this user, or a reset one
+	}
+	return u
+}
+
+// RelayedKey is what the inner layer of a stream the relay of via carries for user
+// name is checked with: the user's own key (which no relay holds) and the relay's id.
+// ok is false whenever Relayed would refuse the user.
+func (m *Manager) RelayedKey(via *Session, name, keyID string) (key, relayID string, ok bool) {
+	if m == nil || via == nil || via.relay == nil {
+		return "", "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u := m.relayedUserLocked(via, name, keyID)
+	if u == nil {
+		return "", "", false
+	}
+	return u.cfg.Key, via.relay.cfg.ID, true
+}
+
 // Relayed returns the session of user name's device behind the relay whose pipe is
 // via: one session per device (the id the app gave, else its address by /24 or /64),
 // shared by all its streams, through any relay, and released a while after its last
@@ -446,15 +478,9 @@ func (m *Manager) Relayed(via *Session, name, device, src, keyID string) *Sessio
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.relays[via.relay.cfg.Key] != via.relay {
-		return nil // the relay was removed
-	}
-	u := m.byName[name]
-	if u == nil || u.cfg.Routes == config.RoutesDirect {
+	u := m.relayedUserLocked(via, name, keyID)
+	if u == nil {
 		return nil
-	}
-	if keyID == "" || keyID != tunproto.KeyID(tunproto.RelayAuthKey(u.cfg.Key, via.relay.cfg.ID)) {
-		return nil // no key named, a key of no relay of this user, or a reset one
 	}
 	// What the relay says of the app is checked: an address, or nothing.
 	ip := src

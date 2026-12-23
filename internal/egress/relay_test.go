@@ -1,17 +1,21 @@
 package egress
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/e2e"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
@@ -117,23 +121,37 @@ func pipeFor(t *testing.T, addr, key string) (*yamux.Session, error) {
 	return s, nil
 }
 
-// closedUnanswered reports whether the server closed the stream without a byte.
+// closedUnanswered reports whether the server closed the stream without a byte (for a
+// stream inside the inner layer: refused before or at its handshake).
 func closedUnanswered(s net.Conn) bool {
 	_ = s.SetReadDeadline(time.Now().Add(5 * time.Second))
 	n, err := s.Read(make([]byte, 1))
-	return n == 0 && errors.Is(err, io.EOF)
+	var ne net.Error
+	return n == 0 && (errors.Is(err, io.EOF) || errors.Is(err, e2e.ErrAuth)) && !(errors.As(err, &ne) && ne.Timeout())
 }
 
+// userKeys are the test users' own keys, which the app holds and the relay does not.
+var userKeys = map[string]string{"ali": rAli, "only": rOnly, "home": rHome, "small": rSmall, "old": rOld, "one": rOne, "nobody": rAli}
+
+// openAs opens a stream as a relay does for h, and inside it the app's inner layer with
+// the user's own key and the device id h names (the header's own is ignored).
 func openAs(t *testing.T, p *yamux.Session, h tunproto.AsHeader) net.Conn {
+	t.Helper()
+	return openAsWith(t, p, h, userKeys[h.User])
+}
+
+func openAsWith(t *testing.T, p *yamux.Session, h tunproto.AsHeader, key string) net.Conn {
 	t.Helper()
 	s, err := p.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
+	dev, _ := hex.DecodeString(h.Device)
+	h.Device = ""
 	if err := tunproto.WriteAsHeader(s, h); err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return e2e.Client(s, key, rTehran.ID, dev)
 }
 
 func asAccount(t *testing.T, p *yamux.Session, h tunproto.AsHeader) (users.Account, error) {
@@ -265,6 +283,40 @@ func TestRelayEndToEnd(t *testing.T) {
 			t.Fatalf("%s was carried through the relay", name)
 		}
 	}
+	// A relay holds only keys derived for it: with one of them, or with no inner layer
+	// at all (an app before v0.14), it cannot make a stream of ali's.
+	forged := openAsWith(t, relay, ali, tunproto.RelayAuthKey(rAli, rTehran.ID))
+	_, _ = forged.Write([]byte{tunproto.StreamAccount})
+	if !closedUnanswered(forged) {
+		t.Fatal("a stream made with the derived key was served")
+	}
+	forged.Close()
+	plain, _ := relay.Open()
+	_ = tunproto.WriteAsHeader(plain, ali)
+	_, _ = plain.Write([]byte{tunproto.StreamTCP})
+	_ = tunproto.WriteTCPHeader(plain, "canary.example.org:443") // what an app before v0.14 sends
+	_, _ = plain.Write(make([]byte, 64))
+	if !closedUnanswered(plain) {
+		t.Fatal("a stream without the inner layer was served")
+	}
+	plain.Close()
+	usage := func() int64 { u := accounts.UsageOf("ali"); return u.Up + u.Down }
+	before := usage()
+	// A replayed hello: the foreign answers it, but without the app's private key no
+	// first record follows, and nothing counts for ali.
+	rec, _ := relay.Open()
+	_ = tunproto.WriteAsHeader(rec, tunproto.AsHeader{User: "ali", KeyID: rk(rAli)})
+	hello := make([]byte, 1+1+32+16)
+	hello[0], hello[1] = tunproto.StreamAccount, e2e.Version
+	_, _ = rec.Write(hello)
+	if !closedUnanswered(rec) {
+		t.Fatal("a hello without the user's key was answered")
+	}
+	rec.Close()
+	if usage() != before {
+		t.Fatal("a refused stream counted for ali")
+	}
+
 	// No admin, device or nested relay frames inside a relayed stream.
 	for _, inner := range []byte{tunproto.StreamAdmin, tunproto.StreamDevice, tunproto.StreamAs, tunproto.StreamRelaySync} {
 		st := openAs(t, relay, ali)
@@ -491,5 +543,93 @@ func TestLongPollsPerRelayBounded(t *testing.T) {
 	}
 	if len(polls.n) != 0 {
 		t.Fatalf("left %v", polls.n)
+	}
+}
+
+// recorder is a relay's view of one stream: every byte it copies, both ways.
+type recorder struct {
+	net.Conn
+	mu   sync.Mutex
+	seen strings.Builder
+}
+
+func (r *recorder) Read(p []byte) (int, error) {
+	n, err := r.Conn.Read(p)
+	r.mu.Lock()
+	r.seen.Write(p[:n])
+	r.mu.Unlock()
+	return n, err
+}
+
+func (r *recorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	r.seen.Write(p)
+	r.mu.Unlock()
+	return r.Conn.Write(p)
+}
+
+func (r *recorder) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.seen.String()
+}
+
+// What a relay copies is sealed: neither the app's target and payload nor the
+// foreign's answer is in it. The header the relay writes is (the positive control:
+// the recorder sees the stream).
+func TestRelaySeesNoPlaintext(t *testing.T) {
+	addr := relayFixture(t)
+	relay, err := pipeFor(t, addr, rRelay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() (*recorder, net.Conn) {
+		s, err := relay.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := &recorder{Conn: s}
+		if err := tunproto.WriteAsHeader(rec, tunproto.AsHeader{User: "ali", KeyID: rk(rAli)}); err != nil {
+			t.Fatal(err)
+		}
+		return rec, e2e.Client(rec, rAli, rTehran.ID, nil)
+	}
+	// The account answer: the app reads it, the relay never sees it.
+	rec, app := open()
+	_ = app.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := app.Write([]byte{tunproto.StreamAccount}); err != nil {
+		t.Fatal(err)
+	}
+	var a users.Account
+	if err := tunproto.ReadJSON(app, &a); err != nil || a.User != "ali" || len(a.Routes) != 1 {
+		t.Fatalf("%+v %v", a, err)
+	}
+	app.Close()
+	if w := rec.String(); strings.Contains(w, "r.example.ir") || strings.Contains(w, `"user"`) {
+		t.Fatalf("the relay saw the account answer: %q", w)
+	} else if !strings.Contains(w, "ali") {
+		t.Fatal("the recorder saw nothing of the stream")
+	}
+	// A TCP stream to a canary name, and UDP with a canary payload.
+	rec, app = open()
+	_ = app.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := tunproto.WriteTCPHeader(app, "canary-host.invalid:443"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = app.Write([]byte("GET /canary-path HTTP/1.1\r\n\r\n"))
+	_, _ = io.Copy(io.Discard, app)
+	app.Close()
+	rec2, udp := open()
+	_ = udp.SetDeadline(time.Now().Add(2 * time.Second))
+	if err := tunproto.WriteUDPHeader(udp); err != nil {
+		t.Fatal(err)
+	}
+	_ = tunproto.WriteDatagram(udp, tunproto.Addr{Domain: "canary-udp.invalid", Port: 53}, []byte("canary-datagram"))
+	time.Sleep(200 * time.Millisecond)
+	udp.Close()
+	for _, w := range []string{rec.String(), rec2.String()} {
+		if strings.Contains(w, "canary") {
+			t.Fatalf("the relay saw plaintext: %q", w)
+		}
 	}
 }
