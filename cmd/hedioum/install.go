@@ -116,7 +116,7 @@ func cmdInstall(args []string) {
 	// setup-foreign later re-renders it locked-down. This keeps the foreign minimal
 	// while ensuring the hub has CAP_NET_ADMIN ready for an opt-in TUN.
 	tunCapable := true
-	if cfg, err := config.LoadConfig(); err == nil && cfg.Role == "foreign" {
+	if cfg, err := config.LoadConfig(); err == nil && (cfg.Role == "foreign" || cfg.Role == "relay") {
 		tunCapable = false
 	}
 	if err := os.WriteFile(installUnitPath, []byte(renderUnit(tunCapable)), 0644); err != nil {
@@ -131,6 +131,7 @@ func cmdInstall(args []string) {
 	color.HiWhite("\nNext:")
 	color.HiWhite("  Foreign: hedioum-tunnel setup-foreign [--move-ssh]")
 	color.HiWhite("  Iran:    hedioum-tunnel setup-iran --alias ... --target IP:PORT --socks-port N --token HEX")
+	color.HiWhite("  Relay:   hedioum-tunnel setup-relay --token RELAY_TOKEN [--move-ssh]")
 	color.HiWhite("  Then:    systemctl start hedioum.service")
 }
 
