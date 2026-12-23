@@ -61,6 +61,7 @@ type YamuxSession struct {
 	// watches its streams.
 	id      uint32
 	watched *stallLog
+	answers *Answers  // the pool's, on a client: whether streams hear back
 	wire    *WireConn // the connection below, when its dialer tracks it (wire.go)
 
 	// Adaptive per-pipe cap (capstep.go); only the pool's watchCaps touches these.
@@ -122,12 +123,18 @@ type monitoredStream struct {
 
 	tag   string // the tag the stream counts under on its pipe ("" = none)
 	untag sync.Once
+
+	heardBack atomic.Bool // a byte came back on this stream (see Answers)
+	ended     atomic.Bool
 }
 
 // Close cancels the stream context so a goroutine blocked in the rate limiter's
 // WaitN returns promptly instead of waiting out the full token delay.
 func (m *monitoredStream) Close() error {
 	m.cancel()
+	if a := m.parent.answers; a != nil && !m.ended.Swap(true) && !m.heardBack.Load() {
+		a.unanswered(time.Now())
+	}
 	if m.tag != "" {
 		m.untag.Do(func() { m.parent.addTag(m.tag, -1) })
 	}
@@ -168,6 +175,10 @@ func (m *monitoredStream) Read(b []byte) (int, error) {
 		m.parent.heard() // a close from the far side came over the pipe too
 	}
 	if n > 0 {
+		if a := m.parent.answers; a != nil && !m.heardBack.Load() {
+			m.heardBack.Store(true)
+			a.got()
+		}
 		m.parent.bytesTransferred.Add(uint64(n))
 		m.parent.cumulativeBytes.Add(uint64(n))
 

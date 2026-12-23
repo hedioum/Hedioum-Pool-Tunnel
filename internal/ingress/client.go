@@ -226,3 +226,8 @@ func (c *hubPacketConn) Close() error {
 	c.once.Do(func() { close(c.done) })
 	return c.Conn.Close()
 }
+
+// Silence is the run of streams in a row that closed without a byte back, and when it
+// began (see pool.Answers): pipes that stay up while nothing answers, such as a relay
+// whose foreign is down.
+func (h *LocalHub) Silence() (int, time.Time) { return h.cur.Load().mgr.Silence(h.node.Alias) }

@@ -81,6 +81,7 @@ type NodePool struct {
 	dialing        atomic.Int32 // dials in flight
 	lost           func()       // adaptive mode: a pipe stopped answering
 	watch          *stallLog    // adaptive TCP pool: logs streams that stand still (stall.go)
+	answers        *Answers     // a client's pools: whether streams hear back (answers.go)
 	evaluated      time.Time    // the last health check; only that check touches it
 	capAdaptive    bool         // relay upstream: per-pipe caps follow the load (capstep.go)
 }
@@ -107,6 +108,8 @@ const (
 type nodePools struct {
 	tcp *NodePool
 	udp *NodePool
+	// answers, on a client's node only, follows whether its streams hear back.
+	answers *Answers
 }
 
 // HubManager oversees all active foreign node pools in the Iran Hub.
@@ -123,7 +126,7 @@ func NewHubManager() *HubManager {
 }
 
 // newNodePool builds and starts a monitored connection pool.
-func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, dialer DialFunc, lifecycle LifecyclePolicy, gate *dialGate, lost func()) *NodePool {
+func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, dialer DialFunc, lifecycle LifecyclePolicy, gate *dialGate, lost func(), answers ...*Answers) *NodePool {
 	pool := &NodePool{
 		Alias:          cfg.Alias,
 		label:          label,
@@ -142,6 +145,9 @@ func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, d
 	}
 	if pool.adaptive && label == "tcp" {
 		pool.watch = newStallLog(cfg.Alias, label)
+	}
+	if len(answers) > 0 {
+		pool.answers = answers[0]
 	}
 	if cfg.AdaptiveMbps && !pool.adaptive && cfg.BandwidthLimitMbps >= 0 {
 		// Every pipe starts at the first step of the ladder, whatever the node says.
@@ -188,9 +194,11 @@ func (hm *HubManager) RegisterNodeSized(cfg config.ForeignNode, dialer DialFunc,
 	gate := newDialGate(userDialSlots, userDialMaxWait)
 	hm.mu.Lock()
 	defer hm.mu.Unlock()
+	answers := &Answers{}
 	hm.pools[cfg.Alias] = &nodePools{
-		tcp: newNodePool(cfg, "tcp", cfg.MinConnections, cfg.MaxConnections, dialer, lifecycle, gate, lost),
-		udp: newNodePool(cfg, "udp", udpMin, udpMax, dialer, lifecycle, gate, lost),
+		tcp:     newNodePool(cfg, "tcp", cfg.MinConnections, cfg.MaxConnections, dialer, lifecycle, gate, lost, answers),
+		udp:     newNodePool(cfg, "udp", udpMin, udpMax, dialer, lifecycle, gate, lost, answers),
+		answers: answers,
 	}
 }
 
@@ -590,6 +598,7 @@ func (np *NodePool) dialOne() bool {
 		// retirement budget are rolled inside).
 		wrappedSession := NewYamuxSession(rawYamuxSession, np.baseLimitMbps, np.jitterMbps, mimicType, np.lifecycle)
 		wrappedSession.watched = np.watch // before any stream can open on it
+		wrappedSession.answers = np.answers
 
 		np.mu.Lock()
 		// Admit a fresh ACTIVE pipe when we still need one. Gating on active count

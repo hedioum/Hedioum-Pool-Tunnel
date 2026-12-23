@@ -257,6 +257,7 @@ type engine struct {
 	probed   map[string]netip.Addr // the address of a route that answered while measuring
 	lookup   lookupFunc            // nil: the network's resolvers
 	learned  *Account              // the account whose routes were taken last
+	relay    relayWatch            // whether a relay route still reaches the server
 }
 
 // placeOf is an exit address and, once known, where it is.
@@ -614,7 +615,7 @@ func (e *engine) supervise(ctx context.Context) error {
 		} else if noPipe.IsZero() {
 			noPipe = time.Now()
 		}
-		if e.autoSwitches() && switchDue(e.failedDials(), noPipe, time.Now()) {
+		if e.autoSwitches() && (switchDue(e.failedDials(), noPipe, time.Now()) || e.relayLost(ctx, time.Now())) {
 			e.leaveRoute()
 			if err := e.reconnect(ctx); err != nil {
 				return err
