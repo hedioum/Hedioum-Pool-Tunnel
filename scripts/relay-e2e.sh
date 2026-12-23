@@ -52,6 +52,9 @@ docker cp "$CLIENT" client:/usr/local/bin/hedioum-client
 ip_of() { docker inspect -f '{{(index .NetworkSettings.Networks "relay-lan").IPAddress}}' "$1"; }
 FIP=$(ip_of foreign) RIP=$(ip_of relay)
 echo "foreign $FIP, relay $RIP, client $(ip_of client)"
+# The client wants a default route (it asks the way to 1.1.1.1). It gets one to an
+# address nobody holds, so nothing reaches the internet except through the tunnel.
+on client 'ip route add default via 10.72.0.254' || exit 1
 logs() {
 	for c in foreign relay; do echo "--- $c journal"; on $c 'journalctl -u hedioum --no-pager -n 60' 2>/dev/null | cut -c1-300; done
 	echo "--- client"; on client 'tail -40 /tmp/client.log' 2>/dev/null
@@ -150,8 +153,8 @@ for _ in range(5):
         pass
 print(ok, "of 5 answered"); sys.exit(0 if ok >= 3 else 1)
 P
-docker cp "$W/udp.py" client:/tmp/udp.py
-check "DNS over UDP through the relay" on client 'python3 /tmp/udp.py'
+docker cp "$W/udp.py" client:/root/udp.py
+check "DNS over UDP through the relay" on client 'python3 /root/udp.py'
 check "status says the upstream is healthy" eventually 20 on relay 'hedioum-tunnel status --users | grep -E "^nl +ok"'
 
 echo "== the relay restarts while the foreign is down =="
