@@ -89,41 +89,100 @@ every Hedioum app, never changes how the server looks, and can be limited or rem
 
 <a id="relays"></a>
 
-## 🔁 Relays (foreign, v0.14+)
+## 🔁 Relays (v0.14+)
 
-A relay is a box (usually inside Iran) that the apps connect to instead of this server. It
-ends the apps' pipes with the users' own keys, which it fetches from this server, and carries
-their streams here over a pool of its own. This server stays the one place that decides:
-users, quotas, end dates, devices, traffic and the exit to the internet are all here. The
-relay never resolves names or dials the internet.
+A relay is a box (usually inside Iran) that the apps connect to instead of the foreign. It
+ends the apps' pipes with the users' own keys, which it fetches from the foreign, and carries
+their streams there over a pool of its own. The foreign stays the one place that decides:
+users, quotas, end dates, devices, traffic and the exit to the internet are all there. The
+relay never resolves names and never dials the internet, so a censor's resolver next to it
+neither learns the names nor answers them with a block page.
 
-    sudo hedioum-tunnel relays add tehran --host r.example.ir --ip 203.0.113.5 --ports tls=443,ssh=2200   # prints the relay token
-    sudo hedioum-tunnel relays                      # list
-    sudo hedioum-tunnel relays show tehran          # the relay token again
-    sudo hedioum-tunnel relays remove tehran        # the relay's pipes close at once
-    sudo hedioum-tunnel users set ali --routes relay   # ali only through relays (all | relay | direct)
+    app ──(mimic pipes, the user's key)──▶ RELAY ──(its own pool, the relay key)──▶ FOREIGN ──▶ internet
 
-- **Relay token:** `relays add` prints a token with this server's address and ports and a key
-  of the relay's own (never yours or a user's). Set the relay box up with it
-  (`hedioum-tunnel setup-relay --token ...`). Keep it private: it lets the relay fetch the
-  users' keys. Removing the relay stops it at once.
+### 1. On the foreign: register the relay
+
+    sudo hedioum-tunnel relays add tehran --host r.example.ir    # prints the relay token
+    sudo hedioum-tunnel relays                                   # list
+    sudo hedioum-tunnel relays set tehran --host 203.0.113.5 --ports ssh=22,tls=443   # change what the apps dial
+    sudo hedioum-tunnel relays show tehran                       # the relay token again
+    sudo hedioum-tunnel relays remove tehran                     # the relay's pipes close at once
+    sudo hedioum-tunnel users set ali --routes relay             # ali only through relays (all | relay | direct)
+
+- **Relay token:** `relays add` prints a token with the foreign's address and ports, the
+  relay's name and a key of the relay's own (never yours or a user's). Keep it private: it
+  lets the relay fetch the users' keys. Removing the relay stops it at once.
 - **What the apps are told:** `--host` / `--ip` are what the apps dial to reach the relay
-  (behind NAT, the public addresses), `--ports` the relay's public mimic ports (default: this
-  server's), `--sni` the TLS name the apps send to it. Every user's token (`users show`) and
-  account answer then lists the relay as a route; apps of v0.14 learn a relay added later on
-  their next connect. Older apps keep using the first route of the token.
-- **This server's address for the apps:** the domain when there is one, else the address in
-  the last relay token (`relays add`, auto-detected or `--public-ip`). It is kept in
+  (behind NAT, the public addresses), `--ports` the relay's public mimic ports (default: the
+  foreign's), `--sni` the TLS name the apps send to it. You do not need to know the ports
+  yet: the relay box prints the exact `relays set` line after its setup (step 2).
+- **`relays set`** changes only the flags you give and keeps the relay's key, so the relay
+  and its pipes stay up. `--ip ""` clears the extra addresses, `--ports ""` copies the
+  foreign's ports again.
+- Every user's token (`users show`) and account answer list the relay as a route; apps of
+  v0.14 learn a relay added or changed later on their next connect. Older apps keep using the
+  first route of the token.
+- **The foreign's own address for the apps:** the domain when there is one, else the address
+  in the last relay token (`relays add`, auto-detected or `--public-ip`). It is kept in
   `relays.json` as `direct_host`.
-- **Routes per user:** `all` (default: this server first, then every relay), `relay` (only
-  relays: the token never names this server, and the user's key does not open it directly:
+- **Routes per user:** `all` (default: the foreign first, then every relay), `relay` (only
+  relays: the token never names the foreign, and the user's key does not open it directly:
   such a connection meets the decoy) or `direct` (never through a relay).
+- **Your own token never goes through a relay:** the relay never receives the owner's key.
+  To use a relay yourself, make a user for yourself (`users add`). Update, restart and user
+  management from the apps go to the foreign directly (or over SSH), never through a relay.
 - **Devices and limits** work through a relay exactly as on a direct connection: the app's
   device id travels with each stream, so one phone is one device on either route.
 - The relay's own connections count as trusted once they log in, like a hub's, so one relay
   carrying many users is never locked out by the SSH penalty.
-- Relays live in `/etc/hedioum/users/relays.json` next to the users; the running server picks
+- Relays live in `/etc/hedioum/users/relays.json` next to the users; the running foreign picks
   changes up within seconds, without a restart.
+
+### 2. On the relay box: set it up
+
+    sudo hedioum-tunnel install
+    sudo hedioum-tunnel setup-relay --token RELAY_TOKEN --move-ssh [--persona auto|cpanel|directadmin|devops] [--mimics ssh,tls,...] [--domain r.example.ir] [--public-ip IP]
+
+- The relay wears a persona of its own (its own seed, certificate name and decoys), so it
+  does not look like the foreign. The camouflage flags are those of `setup-foreign`.
+- At the end it prints the line to run on the foreign, with its name, address and ports:
+
+      hedioum-tunnel relays set tehran --host 203.0.113.5 --ports ssh=22,tls=443,postgres=5432
+
+  Run it on the foreign; the apps learn the relay's real ports on their next connect.
+- **Behind NAT** (a box whose public address is not on its interface): pass `--public-ip`
+  with the public address, or set `--host` on the foreign to the name or address the apps
+  can reach. Forward the relay's mimic ports from the public address to the box.
+- **The pool to the foreign:** 6 to 20 pipes (`--min`, `--max`); the per-pipe cap adapts to
+  the load (from 8±2 up to 60±15 Mbit/s), or set a fixed one with `--cap MBPS`.
+- **One relay, several foreigns:** `hedioum-tunnel relay-add-upstream --token RELAY_TOKEN
+  --name NAME` adds another foreign (it prints its `relays set` line too);
+  `relay-remove-upstream NAME` removes one. The key an app logs in with picks the foreign.
+- `hedioum-tunnel status` shows each upstream (pipes, traffic, last key sync) and the users
+  online. The relay fetches the keys at start, every 2 minutes and when an app logs in with
+  a key it does not know yet (that login waits up to 3 s for the sync, so a user added a
+  moment ago gets in on the first try). It keeps the last list on disk (`0600`), so it can
+  restart while the foreign is down.
+- The relay runs the foreign's sandboxed unit, with no egress rules: it never reaches the
+  internet itself.
+
+### CDN in front of a relay (TCP / L4)
+
+A CDN's TCP (L4) forwarding, such as Arvan's, can carry the apps' pipes to the relay: the
+apps dial the CDN's edge, the CDN forwards each connection byte for byte to the relay's
+mimic ports. Point `relays set NAME --host` at the CDN's name or edge address, with the
+ports the CDN listens on.
+
+- Without the PROXY protocol every app seems to come from the CDN's addresses: per-source
+  limits then see the CDN as one source.
+- With the PROXY protocol (v1 or v2) the relay reads each app's real address from the
+  header. The relay takes it the way a foreign behind a front proxy does: a local TCP proxy
+  (nginx `stream` with `listen ... proxy_protocol` toward the CDN and `proxy_protocol on`
+  toward the relay) in front of the relay's listeners, and `front_proxy` /
+  `proxy_protocol: true` in the relay's `/etc/hedioum/config.json` (loopback bind only;
+  `edit-foreign` does not edit a relay yet, so set them by hand and restart with
+  `systemctl restart hedioum`). SSH has no SNI and is never behind the proxy.
+- Paid CDN L4 is an option for owners who pay for it, not a default.
 
 <a id="dashboard"></a>
 
