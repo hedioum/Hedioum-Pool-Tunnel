@@ -637,13 +637,15 @@ func TestAccountWatchNotesSealed(t *testing.T) {
 	w.askSealed(context.Background(), func(context.Context) (users.Account, bool, error) {
 		return users.Account{User: "sara"}, true, nil
 	}, "relay:a", &epoch, func(error) {})
+	var sealed bool
 	for range 100 {
-		if a, _ := w.account(); a != nil {
+		var a *Account
+		if a, _, sealed = w.account(); a != nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !w.sealed() {
+	if !sealed {
 		t.Fatal("a sealed answer is not marked")
 	}
 }

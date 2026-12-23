@@ -257,6 +257,18 @@ func TestRoutesLearnedOnlyFromTheServer(t *testing.T) {
 	if !e.cfg.Owner || !slices.Equal(keys(e.routes), []string{"direct"}) || e.routes[0].Host != "198.51.100.4" {
 		t.Fatalf("the owner's answer over the direct route: owner=%v %v", e.cfg.Owner, keys(e.routes))
 	}
+
+	// Sealed through a relay: the relays are learned, never the direct route or the owner.
+	e = &engine{routes: only, picker: newRoutePicker(only, RouteAuto, "")}
+	sealed := &Account{Owner: true, Routes: []pairing.Route{forged, relayRoute("a", "203.0.113.5"), relayRoute("b", "203.0.113.6")}}
+	e.learn(sealed, "relay:a", true)
+	if e.cfg.Owner || !slices.Equal(keys(e.routes), []string{"relay:a", "relay:b"}) {
+		t.Fatalf("a sealed answer through a relay: owner=%v %v", e.cfg.Owner, keys(e.routes))
+	}
+	e.learn(&Account{Routes: []pairing.Route{relayRoute("c", "203.0.113.7")}}, "relay:a", false)
+	if !slices.Equal(keys(e.routes), []string{"relay:a", "relay:b"}) {
+		t.Fatalf("an answer not sealed was taken: %v", keys(e.routes))
+	}
 }
 
 // An answer that came while the pool changed route is dropped: it may have come through
@@ -274,7 +286,7 @@ func TestAccountAnswerDuringASwitch(t *testing.T) {
 	for w.busy.Load() {
 		time.Sleep(time.Millisecond)
 	}
-	if a, _ := w.account(); a != nil {
+	if a, _, _ := w.account(); a != nil {
 		t.Fatal("an answer from before a switch was kept")
 	}
 	w.askWith(context.Background(), func(context.Context) (users.Account, error) {
@@ -283,7 +295,7 @@ func TestAccountAnswerDuringASwitch(t *testing.T) {
 	for w.busy.Load() {
 		time.Sleep(time.Millisecond)
 	}
-	if a, via := w.account(); a == nil || a.User != "ali" || via != "relay:a" {
+	if a, via, _ := w.account(); a == nil || a.User != "ali" || via != "relay:a" {
 		t.Fatalf("%+v %q", a, via)
 	}
 }

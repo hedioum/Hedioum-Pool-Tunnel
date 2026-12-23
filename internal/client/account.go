@@ -53,23 +53,19 @@ type accountAnswer struct {
 	sealed bool // it came inside the inner layer (a relay route): the server's own word
 }
 
-// account is the last answer and the route it came over (nil, "" before one).
-func (w *accountWatch) account() (*users.Account, string) {
+// account is the last answer, the route it came over and whether it came inside the
+// inner layer (nil, "", false before one).
+func (w *accountWatch) account() (*users.Account, string, bool) {
 	if a := w.last.Load(); a != nil {
-		return &a.acct, a.via
+		return &a.acct, a.via, a.sealed
 	}
-	return nil, ""
-}
-
-// sealed reports whether the last answer came inside the inner layer.
-func (w *accountWatch) sealed() bool {
-	a := w.last.Load()
-	return a != nil && a.sealed
+	return nil, "", false
 }
 
 // via is the key of the route the pool is on when it asks, and epoch moves on whenever
 // the pool changes route: an answer that came while it did is dropped, so no answer is
-// taken for the server's own that may have come through a relay (Event.AccountVia).
+// taken for the server's own that may have come through a relay unsealed
+// (Event.AccountVia, Event.AccountSealed).
 func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, via string, epoch *atomic.Int64, refused func(error)) {
 	w.askSealed(ctx, hub.AccountSealed, via, epoch, refused)
 }

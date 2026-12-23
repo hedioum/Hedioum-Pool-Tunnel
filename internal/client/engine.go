@@ -221,8 +221,9 @@ type Event struct {
 	// What the server said about the key in use (traffic used, end date); nil until it
 	// answered, and always from a server older than v0.13.
 	Account *Account `json:"account,omitempty"`
-	// AccountVia is the key of the route Account came over. Only an answer that came
-	// over the direct route names routes the app learns: a relay could answer itself.
+	// AccountVia is the key of the route Account came over. An answer over the direct
+	// route names the routes the app learns; one through a relay only when it came
+	// sealed (AccountSealed): unsealed, the relay could have written it.
 	AccountVia string `json:"account_via,omitempty"`
 	// AccountSealed: Account came inside the inner layer through a relay, so the relay
 	// could neither read nor forge it; its relays are learned (never the direct route).
@@ -426,8 +427,9 @@ func (e *engine) set(ev Event) {
 	}
 	ev.Ping = e.ping.Load()
 	ev.Speed = e.speed.result.Load()
-	ev.Account, ev.AccountVia = e.account.account()
-	ev.AccountSealed = ev.Account != nil && ev.AccountVia != RouteDirect && e.account.sealed()
+	var sealed bool
+	ev.Account, ev.AccountVia, sealed = e.account.account()
+	ev.AccountSealed = sealed && ev.AccountVia != RouteDirect
 	if v := e.serverVer.Load(); v != nil {
 		ev.ServerVer = v.judged(ev.Account, e.account.silent.Load())
 		if e.cfg.Owner {
