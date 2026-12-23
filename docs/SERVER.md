@@ -94,7 +94,7 @@ every Hedioum app, never changes how the server looks, and can be limited or rem
 A relay is a box (usually inside Iran) that the apps connect to instead of the foreign. It
 ends the apps' pipes with keys it fetches from the foreign, and carries their streams there
 over a pool of its own. Those keys are not the users' own: each is derived from the
-user's key for that one relay, so they open no direct connection to the foreign, do not
+user's key and the relay's id (random, new each time a relay is added), so they open no direct connection to the foreign, do not
 read anyone's direct sessions and do not work on another relay. The foreign stays the one place that decides:
 users, quotas, end dates, devices, traffic and the exit to the internet are all there. The
 relay never resolves names and never dials the internet, so a censor's resolver next to it
@@ -112,14 +112,16 @@ neither learns the names nor answers them with a block page.
     sudo hedioum-tunnel users set ali --routes relay             # ali only through relays (all | relay | direct)
 
 - **Relay token:** `relays add` prints a token with the foreign's address and ports, the
-  relay's name and a key of the relay's own (never yours or a user's). Keep it private: it
+  relay's name and a key of the relay's own (never yours or a user's). It also gives the
+  relay a new random id, kept in `relays.json` and sent to the apps with the route; a
+  relay from an older `relays.json` gets one when the file is next read. Keep it private: it
   lets the relay fetch the keys derived for it. Removing the relay stops it at once.
 - **What the apps are told:** `--host` / `--ip` are what the apps dial to reach the relay
   (behind NAT, the public addresses), `--ports` the relay's public mimic ports (default: the
   foreign's), `--sni` the TLS name the apps send to it. You do not need to know the ports
   yet: the relay box prints the exact `relays set` line after its setup (step 2).
-- **`relays set`** changes only the flags you give and keeps the relay's key, so the relay
-  and its pipes stay up. `--ip ""` clears the extra addresses, `--ports ""` copies the
+- **`relays set`** changes only the flags you give and keeps the relay's key and id, so the
+  relay and its pipes stay up. `--ip ""` clears the extra addresses, `--ports ""` copies the
   foreign's ports again.
 - Every user's token (`users show`) and account answer list the relay as a route; apps of
   v0.14 learn a relay added or changed later on their next connect, from the foreign's own
@@ -158,18 +160,23 @@ neither learns the names nor answers them with a block page.
 ### A relay was seized or is no longer trusted
 
     sudo hedioum-tunnel relays remove tehran
-    sudo hedioum-tunnel users reset-key NAME      # each user whose app lists that relay
+    sudo hedioum-tunnel users show NAME           # a new token for each relay-only user
+    sudo hedioum-tunnel users reset-key NAME      # optional: stops the box serving NAME's app at once
 
 - Its pipes to the foreign close at once and its relay token stops working.
 - **What it held:** the keys derived for it, never the users' own keys or yours. Nothing
   it holds opens the foreign or reads a user's direct sessions, and the keys do not work
   on another relay.
-- **What it can still do:** apps that list it keep dialing it, and it can still let them
-  in (it has their keys for it), though it can no longer carry anything to the foreign.
-  So reset the key of every user whose token or app lists that relay (at least the
-  relay-only ones, who reach the server through relays alone): their new tokens no
-  longer name it. Never give a new relay the name of a removed one: the keys are derived
-  from the name, so the old box's keys would work on it again.
+- **What it can still do:** apps that still list it keep dialing it, and it can still let
+  them in (it has their keys for it), though it can no longer carry anything to the
+  foreign. Apps with a direct route drop it at their next direct connect (the foreign no
+  longer names it); a relay-only user's app keeps its token's routes, so give such a user a
+  new token (`users show NAME`). Resetting a user's key is only needed to stop the seized
+  box serving that user's app before then, not to protect the user's direct sessions: the
+  key it held is derived and does not reveal the user's own.
+- **Adding a relay again** under the same name (`relays remove`, then `relays add`) is
+  safe: it gets a new id, so none of the old box's keys work on it. Relay-only users need a
+  new token for it (their token names the old id).
 - **What it could see:** a relay ends the mimic layer, so the traffic it carried was
   visible to it (where each stream went, and the bytes of anything not encrypted end to
   end, such as plain HTTP). It never had the users' keys, so it saw nothing of their

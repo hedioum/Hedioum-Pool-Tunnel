@@ -135,7 +135,7 @@ web() { on client 'curl -fsS -m 15 -o /dev/null --socks5-hostname 127.0.0.1:1080
 
 echo "== through the relay =="
 check "a blocked name works through the relay" eventually 60 web
-# The app's unknown key made the relay sync at once (not in 2 minutes).
+# The foreign's long poll brought the new user to the relay at once (not in 2 minutes).
 check "the relay keeps its user list, private" on relay 'grep -q alice /var/lib/hedioum/relay-users-nl.json && [ $(stat -c %a /var/lib/hedioum/relay-users-nl.json) = 600 ]'
 FEXIT=$(on foreign 'curl -fsS -m 10 https://api.ipify.org')
 CEXIT=$(on client 'curl -fsS -m 15 --socks5-hostname 127.0.0.1:10808 https://api.ipify.org')
@@ -162,7 +162,9 @@ for _ in range(5):
 print(ok, "of 5 answered"); sys.exit(0 if ok >= 3 else 1)
 P
 docker cp "$W/udp.py" client:/root/udp.py
-check "DNS over UDP through the relay" on client 'python3 /root/udp.py'
+# The UDP pipe may still be backing off from a dial the relay refused before it knew
+# the new user (a login does not wait for the sync): a few tries.
+check "DNS over UDP through the relay" eventually 4 on client 'python3 /root/udp.py'
 check "status says the upstream is healthy" eventually 20 on relay 'hedioum-tunnel status --users | grep -E "^nl +ok"'
 
 echo "== the relay restarts while the foreign is down =="
