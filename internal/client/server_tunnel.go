@@ -220,8 +220,9 @@ func (h *Helper) startServerJob(id, action string) error {
 	}
 	h.job = j
 	h.changed()
+	run := runServerJob
 	go func() {
-		ev := runServerJob(context.Background(), token, action, func(e SetupEvent) {
+		ev := run(context.Background(), token, action, func(e SetupEvent) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if e.Step != "" {

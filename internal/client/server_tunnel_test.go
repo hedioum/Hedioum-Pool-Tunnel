@@ -226,7 +226,13 @@ func TestServerJobInStatus(t *testing.T) {
 			if r := h.handle(Request{Cmd: "server-tunnel", ID: id, Action: TunnelRestart}); !r.OK || r.Status.ServerJob.Seq <= seq {
 				t.Fatalf("%+v", r.Status.ServerJob)
 			}
-			return
+			for range 300 { // let it end before the test does
+				if j := h.status().ServerJob; j.Done {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatal("the second job did not end")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
