@@ -230,3 +230,39 @@ func TestValidateEgressUpstream(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayConfig(t *testing.T) {
+	cfg, err := parseConfig([]byte(`{"role":"relay","auth_token":"00000000000000000000000000000001",
+		"mimics":[{"type":"ssh","port":22},{"type":"tls","port":443}],
+		"foreign_nodes":[{"alias":"nl","auth_token":"0123456789abcdef0123456789abcdef","adaptive_mbps":true,
+			"endpoints":[{"target":"192.0.2.1:443","mimic":"tls"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DecoyPort != 2022 || cfg.HTTPDecoyPort != 80 || cfg.DecoyStyle != "apache" || cfg.EgressIPMode != "" {
+		t.Fatalf("relay defaults: %+v", cfg)
+	}
+	if n := cfg.ForeignNodes[0]; n.MinConnections != 6 || n.MaxConnections != 20 || !n.AdaptiveMbps {
+		t.Fatalf("upstream defaults: %+v", n)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("a good relay config: %v", err)
+	}
+	bad := func(what string, edit func(c *AppConfig)) {
+		t.Helper()
+		c := *cfg
+		c.ForeignNodes = append([]ForeignNode(nil), cfg.ForeignNodes...)
+		c.Mimics = append([]MimicListener(nil), cfg.Mimics...)
+		edit(&c)
+		if c.Validate() == nil {
+			t.Errorf("%s was accepted", what)
+		}
+	}
+	bad("no upstream", func(c *AppConfig) { c.ForeignNodes = nil })
+	bad("two upstreams of one name", func(c *AppConfig) { c.ForeignNodes = append(c.ForeignNodes, c.ForeignNodes[0]) })
+	bad("a port used twice", func(c *AppConfig) { c.Mimics[1].Port = 22 })
+	bad("the HTTP decoy on a mimic port", func(c *AppConfig) { c.HTTPDecoyPort = 443 })
+	bad("an upstream without endpoints", func(c *AppConfig) { c.ForeignNodes[0].Endpoints = nil })
+	bad("a short relay key", func(c *AppConfig) { c.ForeignNodes[0].AuthToken = "abc" })
+	bad("the relay's own key as relay key", func(c *AppConfig) { c.ForeignNodes[0].AuthToken = c.AuthToken })
+}

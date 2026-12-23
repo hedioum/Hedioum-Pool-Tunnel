@@ -160,3 +160,6 @@ func (r *Relay) servePipeConn(p inbound.Pipe, trust *netx.TrustSet) {
 	go inbound.KeepTrusted(sess, trust, src, 10*time.Minute)
 	go r.ServePipe(sess, key, p.ClientIP)
 }
+
+// CachePath is where the relay keeps the user list of upstream alias.
+func CachePath(alias string) string { return cachePath(StateDir, alias) }

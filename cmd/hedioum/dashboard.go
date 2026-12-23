@@ -19,6 +19,10 @@ import (
 
 func runInteractiveDashboard(cfg *config.AppConfig) {
 	printHeader()
+	if cfg.Role == "relay" {
+		showRelayDashboard(cfg)
+		return
+	}
 
 	for {
 		var action string

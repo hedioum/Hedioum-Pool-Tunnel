@@ -248,13 +248,15 @@ func parseConfig(data []byte) (*AppConfig, error) {
 	if cfg.Role == "foreign" && cfg.EgressIPMode == "" {
 		cfg.EgressIPMode = "ipv4" // default: no IPv6 identity leak
 	}
-	if cfg.Role == "foreign" && cfg.DecoyPort == 0 {
+	// A relay wears the same camouflage as a foreign: the same decoy defaults.
+	inbound := cfg.Role == "foreign" || cfg.Role == "relay"
+	if inbound && cfg.DecoyPort == 0 {
 		cfg.DecoyPort = 2022 // default decoy sshd port
 	}
-	if cfg.Role == "foreign" && cfg.HTTPDecoyPort == 0 {
+	if inbound && cfg.HTTPDecoyPort == 0 {
 		cfg.HTTPDecoyPort = 80 // default: serve an Apache decoy on :80 (negative = off)
 	}
-	if cfg.Role == "foreign" && cfg.DecoyStyle == "" {
+	if inbound && cfg.DecoyStyle == "" {
 		cfg.DecoyStyle = "apache" // default persona (backward compatible)
 	}
 	// Synthesize a single SSH listener from the legacy fields if none configured,
