@@ -1,0 +1,97 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	tMaster = "00112233445566778899aabbccddeeff"
+	tUser   = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	tRelay  = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+)
+
+func goodRelay() Relay {
+	return Relay{Name: "tehran", Key: tRelay, Host: "r.example.ir", Eps: map[string]int{"tls": 443}}
+}
+
+func TestValidateRelays(t *testing.T) {
+	users := []User{{Name: "ali", Key: tUser}}
+	if err := ValidateRelays(tMaster, users, []Relay{goodRelay()}); err != nil {
+		t.Fatal(err)
+	}
+	ipOnly := goodRelay()
+	ipOnly.Host, ipOnly.IPs = "", []string{"203.0.113.5", "2001:db8::1"}
+	if err := ValidateRelays(tMaster, users, []Relay{ipOnly}); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]func(*Relay){
+		"name":      func(r *Relay) { r.Name = "-x" },
+		"key form":  func(r *Relay) { r.Key = "ABC" },
+		"owner key": func(r *Relay) { r.Key = tMaster },
+		"user key":  func(r *Relay) { r.Key = tUser },
+		"no addr":   func(r *Relay) { r.Host = "" },
+		"bad host":  func(r *Relay) { r.Host = "a b" },
+		"bad ip":    func(r *Relay) { r.IPs = []string{"1.2.3"} },
+		"bad sni":   func(r *Relay) { r.SNI = "x_y!" },
+		"no ports":  func(r *Relay) { r.Eps = nil },
+		"bad port":  func(r *Relay) { r.Eps = map[string]int{"tls": 70000} },
+	}
+	for what, f := range bad {
+		r := goodRelay()
+		f(&r)
+		if err := ValidateRelays(tMaster, users, []Relay{r}); err == nil {
+			t.Errorf("%s: accepted", what)
+		}
+	}
+	other := goodRelay()
+	other.Name = "TEHRAN"
+	other.Key = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+	if err := ValidateRelays(tMaster, users, []Relay{goodRelay(), other}); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("same name twice: %v", err)
+	}
+	other.Name, other.Key = "karaj", tRelay
+	if err := ValidateRelays(tMaster, users, []Relay{goodRelay(), other}); err == nil {
+		t.Error("same key twice: accepted")
+	}
+}
+
+func TestSaveLoadRelays(t *testing.T) {
+	dir := t.TempDir()
+	defer OverridePath(filepath.Join(dir, "hedioum.json"))()
+	if l, err := LoadRelays(); err != nil || l != nil {
+		t.Fatalf("no file: %v %v", l, err)
+	}
+	bad := goodRelay()
+	bad.Key = tMaster
+	if err := SaveRelays(tMaster, nil, []Relay{bad}); err == nil {
+		t.Fatal("saved a relay with the owner's key")
+	}
+	if err := SaveRelays(tMaster, nil, []Relay{goodRelay()}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(RelaysPath())
+	if err != nil || fi.Mode().Perm() != 0o600 || filepath.Dir(RelaysPath()) != UsersDir() {
+		t.Fatalf("relays file: %v %v", fi, err)
+	}
+	l, err := LoadRelays()
+	if err != nil || len(l) != 1 || l[0].Name != "tehran" || l[0].Eps["tls"] != 443 {
+		t.Fatalf("load: %+v %v", l, err)
+	}
+	if RelayIndex(l, "TEHRAN") != 0 || RelayIndex(l, "x") != -1 {
+		t.Fatal("RelayIndex")
+	}
+}
+
+func TestUserRoutesValidated(t *testing.T) {
+	for _, r := range []string{RoutesAll, RoutesRelay, RoutesDirect} {
+		if err := ValidateUsers(tMaster, []User{{Name: "ali", Key: tUser, Routes: r}}); err != nil {
+			t.Errorf("%q: %v", r, err)
+		}
+	}
+	if err := ValidateUsers(tMaster, []User{{Name: "ali", Key: tUser, Routes: "all"}}); err == nil {
+		t.Error("routes \"all\" stored as is")
+	}
+}

@@ -129,6 +129,7 @@ func runInteractiveDashboard(cfg *config.AppConfig) {
 				fmt.Printf(" ├─ Listen Port : %d\n", cfg.ForeignListenPort)
 				fmt.Printf(" └─ Auth Token  : %s\n", color.HiYellowString(maskToken(cfg.AuthToken)))
 				color.HiBlack("    (masked; print the full pairing token for your Iran Hub with: hedioum-tunnel pairing-token)")
+				printRelaysSummary()
 			}
 
 		case strings.Contains(action, "View Real-time Logs"):
