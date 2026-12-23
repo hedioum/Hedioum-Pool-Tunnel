@@ -143,6 +143,10 @@ func TestRelaySetLine(t *testing.T) {
 	if got := relaySetLine(cfg, "203.0.113.7", "tehran"); got != "hedioum-tunnel relays set tehran --host 203.0.113.7 --ports ssh=22,tls=443" {
 		t.Error(got)
 	}
+	// No address given: the host set at 'relays add' stays.
+	if got := relaySetLine(cfg, "", "tehran"); got != "hedioum-tunnel relays set tehran --ports ssh=22,tls=443" {
+		t.Error(got)
+	}
 	cfg.Domain = "r.example.ir"
 	if got := relaySetLine(cfg, "203.0.113.7", ""); got != "hedioum-tunnel relays set NAME --host r.example.ir --ports ssh=22,tls=443 --sni r.example.ir" {
 		t.Error(got)

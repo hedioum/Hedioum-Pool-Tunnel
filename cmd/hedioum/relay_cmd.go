@@ -186,44 +186,49 @@ func cmdSetupRelay(args []string) {
 // printRelayRegistration shows the line that tells foreign upstream (named name there)
 // this relay's real address and ports, so the apps' tokens name them.
 func printRelayRegistration(cfg *config.AppConfig, publicIP, upstream, name string) {
-	ip := publicIP
-	if ip == "" {
-		if detected, err := sysutil.GetPublicIPv4(); err == nil {
-			ip = detected
+	if publicIP != "" {
+		if err := validIP(publicIP); err != nil {
+			fail("--public-ip: %v", err)
 		}
-	} else if err := validIP(ip); err != nil {
-		fail("--public-ip: %v", err)
 	}
 	color.HiGreen("\n━━━ On the foreign (%s) ━━━", upstream)
 	color.HiGreen("The relay listens on its own ports. Run this on the foreign, so the apps' tokens")
 	color.HiGreen("name them (the relay keeps its key; nothing restarts):")
-	if ip == "" && cfg.Domain == "" {
-		color.Yellow("[!] Public IP not detected; pass --public-ip next time, or fill it in below.")
-	}
 	if name == "" {
 		color.Yellow("[!] This relay token names no relay (a foreign older than this one): put the name from 'relays list' for NAME.")
 	}
-	fmt.Println("  " + relaySetLine(cfg, ip, name))
+	fmt.Println("  " + relaySetLine(cfg, publicIP, name))
+	if publicIP == "" && cfg.Domain == "" {
+		// The host given at 'relays add' (a name, a CDN, a NAT address) stays as it is.
+		hint := "RELAY_PUBLIC_IP"
+		if detected, err := sysutil.GetPublicIPv4(); err == nil {
+			hint = detected
+		}
+		color.Yellow("[i] The apps keep dialing the host given at 'relays add'. If that is not this box's")
+		color.Yellow("    address, add --host %s (or its name) to the line.", hint)
+	}
 }
 
-// relaySetLine is the 'relays set' command for this relay: its domain or public address
-// (behind NAT the public one, --public-ip), its mimic ports and, with a domain, its SNI.
-func relaySetLine(cfg *config.AppConfig, ip, name string) string {
+// relaySetLine is the 'relays set' command for this relay: its mimic ports and, only
+// when this setup was told one, its host (the domain, else --public-ip) and SNI. A host
+// given on the foreign at 'relays add' is not replaced by a guess.
+func relaySetLine(cfg *config.AppConfig, publicIP, name string) string {
 	if name == "" {
 		name = "NAME"
 	}
-	host := ip
+	host := publicIP
 	if cfg.Domain != "" {
 		host = cfg.Domain
-	}
-	if host == "" {
-		host = "RELAY_PUBLIC_IP"
 	}
 	ports := map[string]int{}
 	for _, ml := range cfg.Mimics {
 		ports[ml.Type] = ml.Port
 	}
-	line := fmt.Sprintf("hedioum-tunnel relays set %s --host %s --ports %s", name, host, formatPorts(ports))
+	line := "hedioum-tunnel relays set " + name
+	if host != "" {
+		line += " --host " + host
+	}
+	line += " --ports " + formatPorts(ports)
 	if cfg.Domain != "" {
 		line += " --sni " + cfg.Domain
 	}
