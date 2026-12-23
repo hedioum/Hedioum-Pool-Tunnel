@@ -129,7 +129,7 @@ func closedUnanswered(s net.Conn) bool {
 	_ = s.SetReadDeadline(time.Now().Add(5 * time.Second))
 	n, err := s.Read(make([]byte, 1))
 	var ne net.Error
-	return n == 0 && (errors.Is(err, io.EOF) || errors.Is(err, e2e.ErrAuth)) && !(errors.As(err, &ne) && ne.Timeout())
+	return n == 0 && (errors.Is(err, io.EOF) || errors.Is(err, e2e.ErrAuth) || errors.Is(err, e2e.ErrNoReply)) && !(errors.As(err, &ne) && ne.Timeout())
 }
 
 // userKeys are the test users' own keys, which the app holds and the relay does not.
