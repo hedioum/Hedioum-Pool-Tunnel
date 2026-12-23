@@ -149,7 +149,9 @@ go run ./scripts/e2e-release sign "$REL" 0.99.0 "$W/next" && go run ./scripts/e2
 CUR=$("$W/cur" version | awk '{print $2}' | tr -d v)
 put() { if [ "$1" = host ]; then sudo cp -r "$2" "$3"; else docker cp "$2" "vps:$3" >/dev/null; fi; }
 on "rm -rf /srv/e2e-release /root/cur"; put "$1" "$REL" /srv/e2e-release; put "$1" "$W/cur" /root/cur
-on "echo file:///srv/e2e-release/ >/etc/hedioum/e2e-release && systemctl stop hedioum && install -m 755 /root/cur /usr/local/bin/hedioum-tunnel && rm /root/cur && systemctl start hedioum && sleep 3"
+on "echo file:///srv/e2e-release/ >/etc/hedioum/e2e-release && systemctl stop hedioum && install -m 755 /root/cur /usr/local/bin/hedioum-tunnel && rm /root/cur
+# A unit older than this program's is rewritten at the first start, which fails once on purpose.
+systemctl start hedioum; for _ in \$(seq 30); do systemctl is-active -q hedioum && break; sleep 1; done; sleep 2"
 check "the server installs its helper at start" on "systemctl is-active hedioum && systemctl is-enabled hedioum-admin.path && systemctl is-active hedioum-admin.path"
 live() { env HEDIOUM_LIVE_TOKEN="$TOKEN" "$@" /tmp/client.test -test.run TestTunnelServerLive -test.v -test.timeout 8m; }
 PID=$(on "systemctl show -p MainPID --value hedioum")
