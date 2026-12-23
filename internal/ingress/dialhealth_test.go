@@ -150,6 +150,12 @@ func TestFreshRelayRouteCoolsShortly(t *testing.T) {
 			t.Errorf("cooled for %v, want about %v s", left, want)
 		}
 	}
+	for range 40 { // many pipes failing the same port: still 8 s at most, no overflow
+		d.recordFailure(tgt, errHandshake)
+	}
+	if left := time.Until(d.health[tgt].cooldownUntil); left <= 0 || left > freshCooldownMax*5/4 {
+		t.Errorf("after many failures cooled for %v", left)
+	}
 	// Tries in the window: one at the start, one after each cooldown.
 	tries, at := 2, time.Duration(0)
 	for _, back := range []time.Duration{2, 4, 8, 8, 8} {

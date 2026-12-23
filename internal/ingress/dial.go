@@ -304,7 +304,7 @@ func (d *endpointDialer) recordFailure(target string, err error) {
 		}
 		if h.reason == "handshake" && d.node.E2EKey != "" && time.Since(d.born) < freshWindow {
 			// 2 s, 4 s, then 8 s, each ±25%: a few logins in the window, not a burst.
-			back = min(freshCooldown<<uint(h.fails-epFailThreshold), freshCooldownMax)
+			back = min(freshCooldown<<uint(min(h.fails-epFailThreshold, 2)), freshCooldownMax)
 			back += time.Duration(mrand.Int64N(int64(back)/2)) - back/4
 		}
 		h.cooldownUntil = time.Now().Add(back)
