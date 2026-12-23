@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,15 +208,28 @@ func recv(t *testing.T, ch chan seen) seen {
 	return seen{}
 }
 
-// failResolver makes every name lookup of this process fail the test.
-func failResolver(t *testing.T) {
-	t.Helper()
-	old := net.DefaultResolver
+// resolved counts the name lookups of this process. No test here resolves a name:
+// the package's own lookups are the relay's. The resolver is set once, before any
+// test, as pools of earlier tests may still be dialing.
+var resolved atomic.Int64
+
+func TestMain(m *testing.M) {
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-		t.Errorf("the relay tried to resolve a name (dial %s %s)", network, address)
+		resolved.Add(1)
 		return nil, errors.New("no resolving on a relay")
 	}}
-	t.Cleanup(func() { net.DefaultResolver = old })
+	os.Exit(m.Run())
+}
+
+// failResolver fails the test if anything resolved a name while it ran.
+func failResolver(t *testing.T) {
+	t.Helper()
+	before := resolved.Load()
+	t.Cleanup(func() {
+		if n := resolved.Load() - before; n > 0 {
+			t.Errorf("the relay tried to resolve a name (%d lookups)", n)
+		}
+	})
 }
 
 func TestRelayCarriesNamesUnresolved(t *testing.T) {
