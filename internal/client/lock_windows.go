@@ -1,7 +1,6 @@
 package client
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -41,17 +40,19 @@ func (l *winLock) Close(s lockState) error {
 			return fmt.Errorf("the tunnel's adapter: %w", err)
 		}
 	}
+	old, held := l.State()
 	// Written first: a crash from here on leaves a file that gets the rules removed.
 	if err := l.save(s); err != nil {
 		return err
 	}
 	ses, err := openWFP(false)
 	if err != nil {
-		return errors.Join(err, l.Open())
+		return l.Lock.failed(err, old, held, l.Open, nil)
 	}
 	defer ses.Close()
+	// One transaction: when it fails, the filters before it are still in force.
 	if err := replaceRules(ses, lockSublayer, lockWeight, lockLayers, killSwitchRules(s), t); err != nil {
-		return errors.Join(err, l.Open())
+		return l.Lock.failed(err, old, held, l.Open, nil)
 	}
 	return nil
 }

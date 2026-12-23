@@ -58,6 +58,9 @@ const (
 	CodeBadToken    = "bad_token"
 	CodePermission  = "permission"
 	CodeInternal    = "internal"
+	// CodeKillSwitch: the kill switch is on but could not block the internet outside the
+	// tunnel (or move with the route), so the tunnel does not run without it.
+	CodeKillSwitch = "kill_switch"
 )
 
 // CodedError carries a stable code next to the technical message.

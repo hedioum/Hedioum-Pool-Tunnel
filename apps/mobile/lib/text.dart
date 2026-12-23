@@ -225,6 +225,10 @@ class T {
       'سرور نتوانست برای اشتراک کاربر بسازد. لاگ سرور را ببینید یا به‌روزش کنید.',
     ),
     'bad_code' => this('The code does not open this text. Check both.', 'این کد، این متن را باز نمی‌کند. هر دو را بررسی کنید.'),
+    'kill_switch' => this(
+      'The kill switch could not block the internet outside the tunnel, so the tunnel stays off. Turn the kill switch off in Settings to connect without it, or save a report and send it.',
+      'قطع خودکار اینترنت نتوانست اینترنتِ بیرون از تانل را ببندد، برای همین تانل خاموش ماند. برای وصل شدن بدون آن، قطع خودکار را در تنظیمات خاموش کنید، یا گزارش را ذخیره کنید و بفرستید.',
+    ),
     'permission' => this(
       'Android did not allow the VPN. Another VPN may be set to “Always-on” in the phone\'s settings.',
       'اندروید اجازه‌ی VPN را نداد. شاید در تنظیمات گوشی، یک VPN دیگر روی «همیشه روشن» است.',

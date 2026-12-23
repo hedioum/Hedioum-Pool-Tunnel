@@ -238,6 +238,9 @@ struct T {
         case "share_failed":
             return self("The server could not make a user to share with. Check its log, or update it.",
                         "سرور نتوانست برای اشتراک کاربر بسازد. لاگ سرور را ببینید یا به‌روزش کنید.")
+        case "kill_switch":
+            return self("The kill switch could not block the internet outside the tunnel, so the tunnel stays off. Turn the kill switch off in Settings to connect without it, or save a report and send it.",
+                        "قطع خودکار اینترنت نتوانست اینترنتِ بیرون از تانل را ببندد، برای همین تانل خاموش ماند. برای وصل شدن بدون آن، قطع خودکار را در تنظیمات خاموش کنید، یا گزارش را ذخیره کنید و بفرستید.")
         case "permission": return self("macOS refused the network change. Save a report and send it to support.", "macOS اجازه‌ی تغییر شبکه را نداد. گزارش را ذخیره کنید و بفرستید.")
         default: return text
         }

@@ -169,23 +169,43 @@ func (l *Lock) Close(s lockState) error {
 	if err := l.save(s); err != nil {
 		return err
 	}
+	undo := func(err error) error {
+		return l.failed(err, old, held, l.Open, func() error {
+			_, err := l.run(old.rules(), pfctl, "-a", pfAnchor, "-f", "-")
+			return err
+		})
+	}
 	if _, err := l.run(s.rules(), pfctl, "-a", pfAnchor, "-f", "-"); err != nil {
-		return errors.Join(err, l.Open())
+		return undo(err)
 	}
 	if refs, err := l.run("", pfctl, "-s", "References"); s.PFToken == "" || err != nil || !strings.Contains(refs, s.PFToken) {
 		out, err := l.run("", pfctl, "-E")
 		if err != nil {
-			return errors.Join(err, l.Open())
+			return undo(err)
 		}
 		s.PFToken = pfToken(out)
 		if err := l.save(s); err != nil {
-			return errors.Join(err, l.Open())
+			return undo(err)
 		}
 	}
 	if !l.active() {
-		return errors.Join(errors.New("the firewall did not take the rules"), l.Open())
+		return undo(errors.New("the firewall did not take the rules"))
 	}
 	return nil
+}
+
+// failed ends a Close that went wrong after it wrote the new state. With no lock before,
+// the half-made rules go, as before the call. With a lock before, that lock stays (restore
+// puts its rules back where the change was not one atomic step): a failed move never
+// opens the network, so the kill switch fails closed. open is the platform's Open.
+func (l *Lock) failed(err error, old lockState, held bool, open, restore func() error) error {
+	if !held {
+		return errors.Join(err, open())
+	}
+	if restore != nil {
+		err = errors.Join(err, restore())
+	}
+	return errors.Join(err, l.save(old))
 }
 
 func (l *Lock) save(s lockState) error {

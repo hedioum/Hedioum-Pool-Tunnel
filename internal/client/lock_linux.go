@@ -3,7 +3,6 @@
 package client
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -71,15 +70,17 @@ func (l *linuxLock) Close(s lockState) error {
 	if s.Tun != "" && s.Tun != tunDevice {
 		return fmt.Errorf("unexpected interface name %q", s.Tun)
 	}
-	if old, held := l.State(); held && s.same(old) && l.active() {
+	old, held := l.State()
+	if held && s.same(old) && l.active() {
 		return nil
 	}
 	// Written first: a crash from here on leaves a file that gets the rules removed.
 	if err := l.save(s); err != nil {
 		return err
 	}
+	// nft -f is one transaction: when it fails, the rules before it are still in force.
 	if _, err := l.run(s.nftRules(), nft, "-f", "-"); err != nil {
-		return errors.Join(err, l.Open())
+		return l.failed(err, old, held, l.Open, nil)
 	}
 	return nil
 }

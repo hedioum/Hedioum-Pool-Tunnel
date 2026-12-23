@@ -191,3 +191,64 @@ func TestReconnectsAreCounted(t *testing.T) {
 		t.Errorf("%+v", st)
 	}
 }
+
+// A kill switch that cannot be put on ends the connection with a clear error: the tunnel
+// never runs without it, and nothing is retried behind the user's back.
+func TestKillSwitchFailsClosed(t *testing.T) {
+	h, f := newTestHelper(t)
+	h.handle(Request{Cmd: "add", Token: testToken("203.0.113.1")})
+	f.fail = "-E" // the firewall cannot be switched on
+	runs := 0
+	h.spawn = func(ctx context.Context, _ EngineConfig, emit func(Event)) error {
+		runs++
+		emit(Event{State: StateConnected, Server: "203.0.113.1", Tun: "utun7"})
+		<-ctx.Done()
+		return nil
+	}
+	h.handle(Request{Cmd: "up"})
+	st := waitState(t, h, StateError)
+	if st.Code != CodeKillSwitch || st.Locked || runs != 1 {
+		t.Fatalf("%+v runs=%d", st, runs)
+	}
+	h.handle(Request{Cmd: "down"})
+}
+
+// A lock that cannot move to another route stays where it was, so the network stays
+// blocked (fail closed), and the connection ends with the reason.
+func TestKillSwitchMoveFailsClosed(t *testing.T) {
+	h, f := newTestHelper(t)
+	h.handle(Request{Cmd: "add", Token: testToken("203.0.113.1")})
+	move := make(chan struct{})
+	h.spawn = func(ctx context.Context, _ EngineConfig, emit func(Event)) error {
+		emit(Event{State: StateConnected, Server: "203.0.113.1", Pin: []string{"203.0.113.1"}, PinRoute: "direct", Tun: "utun7"})
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-move:
+		}
+		emit(Event{State: StateConnecting, Server: "198.51.100.7", Pin: []string{"198.51.100.7"}, PinRoute: "relay:r1", PinAsk: true, Tun: "utun7"})
+		<-ctx.Done()
+		return nil
+	}
+	h.handle(Request{Cmd: "up"})
+	if st := waitState(t, h, StateConnected); !st.Locked {
+		t.Fatalf("%+v", st)
+	}
+	f.fail = "-f -" // the new rules are refused
+	move <- struct{}{}
+	st := waitState(t, h, StateError)
+	if st.Code != CodeKillSwitch || !st.Locked {
+		t.Fatalf("%+v", st)
+	}
+	if !strings.Contains(f.pfRules, "203.0.113.1") || strings.Contains(f.pfRules, "198.51.100.7") || f.pfToken == "" {
+		t.Errorf("the old lock did not stay in force: %q", f.pfRules)
+	}
+	if s, _ := h.lock.State(); s.Route != "direct" {
+		t.Errorf("the lock file names %q", s.Route)
+	}
+	f.fail = ""
+	h.handle(Request{Cmd: "down"})
+	if h.status().Locked || f.pfRules != "" {
+		t.Error("disconnecting left the network blocked")
+	}
+}

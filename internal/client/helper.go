@@ -427,11 +427,15 @@ func (h *Helper) rest() {
 // locks reports whether these settings call for the kill switch.
 func (s Settings) locks() bool { return s.KillSwitch && s.Mode == ModeSystem }
 
-func (h *Helper) close(l lockState, s Settings) {
+// close puts the kill switch on, or moves it. When that fails the connection must not go
+// on without it: the caller ends it (see CodeKillSwitch).
+func (h *Helper) close(l lockState, s Settings) error {
 	l.Direct = s.BypassIran || len(s.Direct) > 0
 	if err := h.lock.Close(l); err != nil {
 		slog.Error("the kill switch is not active", "err", err)
+		return coded(CodeKillSwitch, fmt.Errorf("the kill switch could not block the internet outside the tunnel, so the tunnel stays off: %w", err))
 	}
+	return nil
 }
 
 func (h *Helper) start() error {
@@ -454,7 +458,12 @@ func (h *Helper) start() error {
 				return err
 			}
 		} else {
-			h.close(l, cfg.Settings)
+			// A lock that cannot move stays as it is (it blocks): no connection unlocked.
+			if err := h.close(l, cfg.Settings); err != nil {
+				h.event = Event{State: StateError, Code: CodeKillSwitch, Error: err.Error()}
+				h.changed()
+				return err
+			}
 			cfg.Pinned, cfg.PinnedRoute = addrStrings(l.addrs()), l.Route
 		}
 	}
@@ -492,7 +501,14 @@ var retryDelays = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second
 func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, done chan struct{}) {
 	defer close(done)
 	for fails := 0; ; {
-		err := h.spawn(ctx, cfg, func(ev Event) {
+		// A kill switch that cannot be put on or moved ends this engine: the tunnel never
+		// runs without it (fail closed).
+		run, stopRun := context.WithCancel(ctx)
+		var lockErr error
+		err := h.spawn(run, cfg, func(ev Event) {
+			if lockErr != nil {
+				return // ending: nothing more is published or locked
+			}
 			if ev.State == StateConnected {
 				fails = 0
 			}
@@ -502,7 +518,11 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 				// no moment without one or the other; and before it dials another route,
 				// to move a lock that holds already.
 				if _, held := h.lock.State(); cfg.Settings.locks() && (ev.State == StateConnected || held) {
-					h.close(lockState{ServerID: id, Server: pin[0], Servers: pin, Route: ev.PinRoute, Tun: ev.Tun}, cfg.Settings)
+					if err := h.close(lockState{ServerID: id, Server: pin[0], Servers: pin, Route: ev.PinRoute, Tun: ev.Tun}, cfg.Settings); err != nil {
+						lockErr = err
+						stopRun()
+						return
+					}
 					cfg.Pinned, cfg.PinnedRoute = pin, ev.PinRoute
 				}
 				if ev.State == StateConnected && ev.PinRoute != "" {
@@ -523,11 +543,15 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 				h.mu.Unlock()
 			}
 		})
+		stopRun()
 		if rerr := h.conf.Repair(); rerr != nil {
 			slog.Error("could not restore the network settings", "err", rerr)
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if lockErr != nil {
+			err = lockErr
 		}
 		if err == nil {
 			err = errors.New("the engine stopped unexpectedly")
@@ -541,7 +565,7 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 			state = StateReconnecting
 		}
 		switch ErrorCode(err) {
-		case CodeBadToken, CodeOtherVPN, CodePermission, // retrying cannot help
+		case CodeBadToken, CodeOtherVPN, CodePermission, CodeKillSwitch, // retrying cannot help
 			CodeAccountDisabled, CodeAccountExpired, CodeAccountQuota: // until the owner changes the user
 			h.publish(Event{State: StateError, Code: ErrorCode(err), Error: err.Error()})
 			<-ctx.Done()
