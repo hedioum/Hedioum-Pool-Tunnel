@@ -87,6 +87,41 @@ every Hedioum app, never changes how the server looks, and can be limited or rem
   someone you trust, change the token (`edit-foreign --rotate-token`): the server's look
   changes with it, and hubs and your own apps need the new token.
 
+<a id="relays"></a>
+
+## 🔁 Relays (foreign, v0.14+)
+
+A relay is a box (usually inside Iran) that the apps connect to instead of this server. It
+ends the apps' pipes with the users' own keys, which it fetches from this server, and carries
+their streams here over a pool of its own. This server stays the one place that decides:
+users, quotas, end dates, devices, traffic and the exit to the internet are all here. The
+relay never resolves names or dials the internet.
+
+    sudo hedioum-tunnel relays add tehran --host r.example.ir --ip 203.0.113.5 --ports tls=443,ssh=2200   # prints the relay token
+    sudo hedioum-tunnel relays                      # list
+    sudo hedioum-tunnel relays show tehran          # the relay token again
+    sudo hedioum-tunnel relays remove tehran        # the relay's pipes close at once
+    sudo hedioum-tunnel users set ali --routes relay   # ali only through relays (all | relay | direct)
+
+- **Relay token:** `relays add` prints a token with this server's address and ports and a key
+  of the relay's own (never yours or a user's). Set the relay box up with it
+  (`hedioum-tunnel setup-relay --token ...`). Keep it private: it lets the relay fetch the
+  users' keys. Removing the relay stops it at once.
+- **What the apps are told:** `--host` / `--ip` are what the apps dial to reach the relay
+  (behind NAT, the public addresses), `--ports` the relay's public mimic ports (default: this
+  server's), `--sni` the TLS name the apps send to it. Every user's token (`users show`) and
+  account answer then lists the relay as a route; apps of v0.14 learn a relay added later on
+  their next connect. Older apps keep using the first route of the token.
+- **Routes per user:** `all` (default: this server first, then every relay), `relay` (only
+  relays: the token never names this server, and the user's key does not open it directly:
+  such a connection meets the decoy) or `direct` (never through a relay).
+- **Devices and limits** work through a relay exactly as on a direct connection: the app's
+  device id travels with each stream, so one phone is one device on either route.
+- The relay's own connections count as trusted once they log in, like a hub's, so one relay
+  carrying many users is never locked out by the SSH penalty.
+- Relays live in `/etc/hedioum/users/relays.json` next to the users; the running server picks
+  changes up within seconds, without a restart.
+
 <a id="dashboard"></a>
 
 ## ⚙️ Management Dashboard
