@@ -312,7 +312,7 @@ func TestRelayTCPPipes(t *testing.T) {
 	defer hm.Close()
 	hm.RegisterRelayNode(config.ForeignNode{Alias: "a", AuthToken: "k", MinConnections: 6, MaxConnections: 20, AdaptiveMbps: true}, dial)
 	hm.RegisterRelayNode(config.ForeignNode{Alias: "f", AuthToken: "k", MinConnections: 6, MaxConnections: 20, BandwidthLimitMbps: 50}, dial)
-	if lo, hi := hm.pools["a"].tcp.sizes(); lo != 12 || hi != 24 {
+	if lo, hi := hm.TCPSizes("a"); lo != 12 || hi != 24 {
 		t.Fatalf("adaptive relay pool %d/%d, want 12/24", lo, hi)
 	}
 	if lo, hi := hm.pools["f"].tcp.sizes(); lo != 6 || hi != 20 {

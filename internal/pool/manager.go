@@ -310,6 +310,15 @@ func (hm *HubManager) SetRelayTCPMin(nodeAlias string, users int) {
 	np.tcp.mu.Unlock()
 }
 
+// TCPSizes is the minimum and maximum of a node's TCP sub-pool in force (0, 0: none).
+func (hm *HubManager) TCPSizes(nodeAlias string) (minConns, maxConns int) {
+	np, err := hm.lookup(nodeAlias)
+	if err != nil {
+		return 0, 0
+	}
+	return np.tcp.sizes()
+}
+
 // SetUDPSize changes the minimum and maximum of a node's UDP sub-pool. The watchdog
 // dials up to the new minimum and lets idle pipes above it drain.
 func (hm *HubManager) SetUDPSize(nodeAlias string, minConns, maxConns int) {
@@ -759,6 +768,9 @@ func (np *NodePool) dialOne() bool {
 		}
 		np.mu.Unlock()
 		return true
+	}
+	if errors.Is(err, ErrRetrySoon) {
+		np.gate.retrySoon()
 	}
 	slog.Warn("failed to dial new connection", "node", np.Alias, "pool", np.label, "err", err)
 	return false
