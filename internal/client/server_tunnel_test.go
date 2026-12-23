@@ -30,7 +30,7 @@ type fakeServer struct {
 	// fetchErr: the release the helper downloads does not check out (its manifest
 	// unsigned, or signed for another version).
 	fetchErr error
-	pending []func()
+	pending  []func()
 }
 
 func newFakeServer(t *testing.T, version string) *fakeServer {
