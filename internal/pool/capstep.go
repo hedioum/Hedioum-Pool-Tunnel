@@ -12,7 +12,10 @@ import (
 // relay carrying apps needs more (the field test: 9 Mbit/s per download at the hub
 // cap, 45 at 60±15). The relay therefore starts every pipe at the hub profile and
 // lets a pipe that is held at its cap climb the ladder below, one step at a time,
-// and fall back to the start once it has been idle for a while.
+// and step back down one rung for every CapIdleStep it stays idle. New streams go
+// where the cap has the most room (pickFor), so a download that starts a minute
+// after the last one gets the warm pipe and its speed at once, instead of a cold pipe
+// that climbs from 8 Mbit/s for 15 s.
 //
 // The whole policy is NextCap and the values next to it; the owner tunes it here.
 
@@ -25,8 +28,9 @@ var CapLadder = []CapStep{{8, 2}, {16, 4}, {32, 8}, {60, 15}}
 const (
 	// CapStepAfter is how long a pipe must run at its cap before it climbs a step.
 	CapStepAfter = 5 * time.Second
-	// CapIdleBack is how long a pipe must be idle before it goes back to the start.
-	CapIdleBack = 2 * time.Minute
+	// CapIdleStep is how long a pipe must be idle to step one rung down: a pipe at the
+	// top is back at the start after three of them (4.5 min).
+	CapIdleStep = 90 * time.Second
 	// capAtCapShare is the share of the cap a pipe must carry to count as held at it
 	// (the token bucket keeps a busy pipe just below the cap).
 	capAtCapShare = 0.8
@@ -46,8 +50,8 @@ type CapState struct {
 // NextCap is the adaptive cap policy: the state after a pipe carried mbps (in the
 // cap's units) for dt under a cap of capMbps. A pipe held at its cap for
 // CapStepAfter climbs one step (and needs another CapStepAfter for the next); a
-// pipe idle for CapIdleBack returns to the first step. Anything in between keeps
-// the step it has.
+// pipe idle for CapIdleStep steps one rung down (and needs another CapIdleStep for
+// the next). Anything in between keeps the step it has.
 func NextCap(st CapState, mbps float64, capMbps int, dt time.Duration) CapState {
 	if capMbps > 0 && mbps >= capAtCapShare*float64(capMbps) {
 		st.AtCap += dt
@@ -63,8 +67,8 @@ func NextCap(st CapState, mbps float64, capMbps int, dt time.Duration) CapState 
 		st.Level++
 		st.AtCap = 0
 	}
-	if st.Idle >= CapIdleBack && st.Level > 0 {
-		st.Level = 0
+	if st.Idle >= CapIdleStep && st.Level > 0 {
+		st.Level--
 		st.Idle = 0
 	}
 	return st
@@ -105,6 +109,7 @@ func (ys *YamuxSession) stepCap(dt time.Duration) {
 		return
 	}
 	mbps := float64(moved) / dt.Seconds() / bytesPerCapMbps
+	ys.setLoad(mbps * bytesPerCapMbps * 8 / 1e6) // fresher than the 10 s health check, for pickFor
 	next := NextCap(ys.capState, mbps, ys.CurrentCap(), dt)
 	if next.Level != ys.capState.Level {
 		step := CapLadder[next.Level]

@@ -169,6 +169,13 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 		// An open stream may be an idle one of a browser, so traffic weighs more; the
 		// count still spreads a burst of new streams.
 		score := s.getLoad() + 0.2*float64(s.ActiveStreams())
+		if np.capAdaptive {
+			// Where the cap has the most room: a warm pipe carries a new download at
+			// its speed at once, a cold one climbs from the first step. Each open
+			// stream counts as capStreamMbps taken, so a burst of new streams (the load
+			// is measured once a second) does not all pile onto one pipe.
+			score = capStreamMbps*float64(s.ActiveStreams()) - capRoom(s)
+		}
 		if tag != "" {
 			score += tagWeight * float64(s.tagged(tag))
 		}
@@ -180,6 +187,15 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 		}
 	}
 	return best
+}
+
+// capStreamMbps is what pickFor counts each open stream of an adaptive-cap pipe as.
+const capStreamMbps = 2
+
+// capRoom is how much more a pipe may carry under its cap now, in Mbit/s (the cap's
+// units, near enough).
+func capRoom(s *YamuxSession) float64 {
+	return max(float64(s.CurrentCap())-s.getLoad(), 0)
 }
 
 // asked and heard track whether a pipe answers. They see only real traffic, so watching

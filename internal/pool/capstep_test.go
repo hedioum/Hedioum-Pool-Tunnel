@@ -61,21 +61,65 @@ func TestNextCapBreakResetsTheClock(t *testing.T) {
 	}
 }
 
-func TestNextCapFallsBackAfterTwoMinutesIdle(t *testing.T) {
+func TestNextCapStepsDownWhenIdle(t *testing.T) {
 	st := CapState{Level: 3}
-	st = run(st, 0.1, 119)
+	st = run(st, 0.1, 89)
 	if st.Level != 3 {
-		t.Fatalf("119 s idle: level %d, want 3", st.Level)
+		t.Fatalf("89 s idle: level %d, want 3", st.Level)
 	}
 	st = run(st, 0.1, 1)
+	if st.Level != 2 {
+		t.Fatalf("90 s idle: level %d, want 2", st.Level)
+	}
+	st = run(st, 0.1, 2*90)
 	if st.Level != 0 {
-		t.Fatalf("120 s idle: level %d, want 0", st.Level)
+		t.Fatalf("4.5 min idle: level %d, want 0", st.Level)
 	}
 	// Some traffic below the cap keeps the step: it is not idle.
 	st = CapState{Level: 2}
 	st = run(st, 5, 600)
 	if st.Level != 2 {
 		t.Fatalf("10 min of light traffic: level %d, want 2", st.Level)
+	}
+}
+
+// delivered is what one download that fills its pipe moves in secs, starting at st.
+func delivered(st CapState, secs int) (mbit float64) {
+	for range secs {
+		cap := CapLadder[st.Level].Base
+		mbit += float64(cap)
+		st = NextCap(st, float64(cap), cap, time.Second)
+	}
+	return mbit
+}
+
+// A download that starts a minute after the last one: on the warm pipe it runs at the
+// top cap at once; on a cold pipe it climbs for 15 s. The pick takes the warm pipe.
+func TestNewDownloadGetsTheWarmPipe(t *testing.T) {
+	warmSt := run(CapState{}, 1000, 3*int(CapStepAfter/time.Second)) // a download climbed to the top
+	warmSt = run(warmSt, 0.1, 60)                                    // a minute of pause
+	if warmSt.Level != len(CapLadder)-1 {
+		t.Fatalf("a minute of pause took the pipe to level %d", warmSt.Level)
+	}
+	const secs = 20
+	warm, cold := delivered(warmSt, secs)/secs, delivered(CapState{}, secs)/secs
+	t.Logf("a %d s download: %.0f Mbit/s on the warm pipe, %.0f on a cold one", secs, warm, cold)
+	if warm < 2*cold {
+		t.Errorf("warm %.0f, cold %.0f", warm, cold)
+	}
+
+	np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{}), capAdaptive: true}
+	coldPipe, warmPipe := pipePair(t), pipePair(t)
+	coldPipe.setProfile(CapLadder[0].Base, 0)
+	warmPipe.setProfile(CapLadder[warmSt.Level].Base, 0)
+	np.sessions = []*YamuxSession{coldPipe, warmPipe}
+	if got := np.pickFor(nil, "alice"); got != warmPipe {
+		t.Fatal("a new stream went to the cold pipe")
+	}
+	// A warm pipe that is full leaves the new stream to a pipe with room.
+	warmPipe.setLoad(float64(CapLadder[warmSt.Level].Base) - 1)
+	if got := np.pickFor(nil, "alice"); got != coldPipe {
+		t.Fatal("a new stream went to the full pipe")
 	}
 }
 
