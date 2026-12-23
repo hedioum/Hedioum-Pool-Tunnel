@@ -63,6 +63,17 @@ type Manager struct {
 	gen       atomic.Int64      // changes with every change of users or relays (SyncGen)
 	genCh     chan struct{}     // closed (and replaced) when gen moves on; under mu
 	direct    atomic.Pointer[pairing.Route]
+
+	// The lists RelayUsers derived, per relay id, for one generation: a relay asking
+	// again and again costs no HKDF and holds mu only to copy the keys. One entry per
+	// relay id ever asked about (a few). The lists are shared: never changed.
+	cacheMu    sync.Mutex
+	relayCache map[string]relayCached
+}
+
+type relayCached struct {
+	gen  int64
+	list []tunproto.RelayUser
 }
 
 type relay struct {
@@ -332,9 +343,9 @@ func (m *Manager) SyncGen() int64 { return m.gen.Load() }
 // relay (from its id), never the user's own key, and the master key is never among
 // them. A relay not in use gets nobody.
 func (m *Manager) RelayUsers(name string) (int64, []tunproto.RelayUser) {
+	type pending struct{ name, key string }
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := []tunproto.RelayUser{}
+	gen := m.gen.Load()
 	id := ""
 	for _, r := range m.relayList {
 		if r.Name == name {
@@ -342,16 +353,39 @@ func (m *Manager) RelayUsers(name string) (int64, []tunproto.RelayUser) {
 		}
 	}
 	if id == "" {
-		return m.gen.Load(), out
+		m.mu.Unlock()
+		return gen, []tunproto.RelayUser{}
 	}
+	m.cacheMu.Lock()
+	c, ok := m.relayCache[id]
+	m.cacheMu.Unlock()
+	if ok && c.gen == gen {
+		m.mu.Unlock()
+		return gen, c.list
+	}
+	var todo []pending
 	for _, u := range m.users {
 		if !u.cfg.MayUseRelay(id) || u.cfg.Key == m.master {
 			continue
 		}
-		out = append(out, tunproto.RelayUser{Name: u.cfg.Name, Key: tunproto.RelayAuthKey(u.cfg.Key, id)})
+		todo = append(todo, pending{u.cfg.Name, u.cfg.Key})
+	}
+	m.mu.Unlock()
+	// The keys are derived outside mu: the users' pipes do not wait for them.
+	out := make([]tunproto.RelayUser, 0, len(todo))
+	for _, p := range todo {
+		out = append(out, tunproto.RelayUser{Name: p.name, Key: tunproto.RelayAuthKey(p.key, id)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return m.gen.Load(), out
+	m.cacheMu.Lock()
+	if m.relayCache == nil {
+		m.relayCache = map[string]relayCached{}
+	}
+	if old, ok := m.relayCache[id]; !ok || old.gen <= gen {
+		m.relayCache[id] = relayCached{gen, out}
+	}
+	m.cacheMu.Unlock()
+	return gen, out
 }
 
 // Session is one authenticated pipe.

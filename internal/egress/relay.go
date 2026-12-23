@@ -13,6 +13,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
+	"golang.org/x/time/rate"
 )
 
 // Relays (v0.14). A relay box ends the apps' pipes, lets them in with the users' own
@@ -200,10 +201,16 @@ func handleSyncStream(stream net.Conn, name string) {
 	if err := tunproto.ReadJSON(stream, &req); err != nil {
 		return
 	}
+	// A relay that asks too often gets no answer and asks again later: a full list at
+	// most every few seconds, and two answers being made at once.
+	if !syncs.allow(name, req.Since == 0) {
+		return
+	}
 	if wait := min(req.Wait, tunproto.MaxSyncWait); wait > 0 && req.Since != 0 && polls.take(name) {
 		defer polls.give(name)
 		changed := accounts.Changed() // before the generation is read: no change is missed
 		if accounts.SyncGen() == req.Since {
+			syncs.done(name) // waiting costs nothing; the answer takes a slot again
 			_ = stream.SetDeadline(time.Now().Add(time.Duration(wait)*time.Second + syncTimeout))
 			timer := time.NewTimer(time.Duration(wait) * time.Second)
 			select {
@@ -211,9 +218,67 @@ func handleSyncStream(stream net.Conn, name string) {
 			case <-timer.C:
 			}
 			timer.Stop()
+			if !syncs.allow(name, false) {
+				return
+			}
 		}
 	}
+	defer syncs.done(name)
 	_ = tunproto.WriteSyncReply(stream, syncReply(req.Since, name))
+}
+
+// syncLimits bounds what each relay's syncs cost the foreign: maxSyncsAtOnce answers
+// being made at once (a long poll waiting does not count), and fullSyncs full lists
+// (Since 0) at most every fullSyncEvery.
+type syncLimits struct {
+	mu   sync.Mutex
+	busy map[string]int
+	full map[string]*rate.Limiter
+}
+
+const (
+	maxSyncsAtOnce = 2
+	fullSyncEvery  = 2 * time.Second
+	fullSyncBurst  = 3
+)
+
+var syncs = &syncLimits{busy: map[string]int{}, full: map[string]*rate.Limiter{}}
+
+// allow takes one of name's slots (full: the question asks for the whole list); done
+// gives it back. A long poll gives its slot back while it waits.
+func (l *syncLimits) allow(name string, full bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.busy[name] >= maxSyncsAtOnce {
+		return false
+	}
+	if full {
+		lim := l.full[name]
+		if lim == nil {
+			lim = rate.NewLimiter(rate.Every(fullSyncEvery), fullSyncBurst)
+			l.full[name] = lim
+		}
+		if !lim.Allow() {
+			return false
+		}
+	}
+	l.busy[name]++
+	return true
+}
+
+// reset forgets every relay's use (tests).
+func (l *syncLimits) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	clear(l.full)
+}
+
+func (l *syncLimits) done(name string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.busy[name]--; l.busy[name] <= 0 {
+		delete(l.busy, name)
+	}
 }
 
 // maxWaitingPolls is how many long polls one relay may hold open at once; more are

@@ -22,6 +22,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -60,6 +61,7 @@ func relayFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	masterKey = rOwner
+	syncs.reset()
 	accounts = users.New(rOwner, list, usagePath())
 	oldSet := authedSources
 	authedSources = netx.NewTrustSet()
@@ -543,6 +545,40 @@ func TestLongPollsPerRelayBounded(t *testing.T) {
 	}
 	if len(polls.n) != 0 {
 		t.Fatalf("left %v", polls.n)
+	}
+}
+
+// A relay's syncs are bounded: two answers at once, full lists at most a few in a
+// burst and then one every fullSyncEvery; another relay is not held back.
+func TestSyncsPerRelayBounded(t *testing.T) {
+	l := &syncLimits{busy: map[string]int{}, full: map[string]*rate.Limiter{}}
+	for range maxSyncsAtOnce {
+		if !l.allow("x", false) {
+			t.Fatal("refused within the bound")
+		}
+	}
+	if l.allow("x", false) || !l.allow("y", false) {
+		t.Fatal("the bound is not per relay")
+	}
+	l.done("x")
+	l.done("x")
+	l.done("y")
+	n := 0
+	for range 10 {
+		if l.allow("x", true) {
+			n++
+			l.done("x")
+		}
+	}
+	if n != fullSyncBurst {
+		t.Fatalf("%d full lists in a burst, want %d", n, fullSyncBurst)
+	}
+	if !l.allow("x", false) {
+		t.Fatal("a question for changes was refused with the full lists used up")
+	}
+	l.done("x")
+	if len(l.busy) != 0 {
+		t.Fatalf("left %v", l.busy)
 	}
 }
 

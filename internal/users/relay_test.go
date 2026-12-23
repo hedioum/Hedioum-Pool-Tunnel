@@ -283,6 +283,10 @@ func TestRelayUsersAndGeneration(t *testing.T) {
 			t.Fatalf("sync carries a key it must not: %+v", u)
 		}
 	}
+	// Asked again in the same generation: the list derived before, not derived again.
+	if g, again := m.RelayUsers("tehran"); g != g0 || &again[0] != &list[0] {
+		t.Fatal("the same generation derived the keys again")
+	}
 	m.Update([]config.User{newUser("ali", aliKey), {Name: "off", Key: onlyKey, Disabled: true}})
 	g1, list := m.RelayUsers("tehran")
 	if g1 == g0 || len(list) != 2 {
