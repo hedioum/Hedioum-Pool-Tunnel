@@ -56,6 +56,26 @@ type Server struct {
 
 	penaltyOnce sync.Once
 	penalty     *mimic.SSHPenalty
+
+	lnMu      sync.Mutex
+	listeners []net.Listener
+}
+
+// track remembers a listener Start opened, for Close.
+func (s *Server) track(ln net.Listener) {
+	s.lnMu.Lock()
+	s.listeners = append(s.listeners, ln)
+	s.lnMu.Unlock()
+}
+
+// Close stops the listeners Start opened (open pipes stay up).
+func (s *Server) Close() {
+	s.lnMu.Lock()
+	defer s.lnMu.Unlock()
+	for _, ln := range s.listeners {
+		ln.Close()
+	}
+	s.listeners = nil
 }
 
 // PreAuthBudget is each listener's budget of connections that have not
@@ -130,6 +150,7 @@ func (s *Server) Start() (int, error) {
 			continue
 		}
 		bound++
+		s.track(ln)
 		go s.ServeListener(ml, m, ln, addr, proxied, NewPreAuth(s.Authed))
 	}
 	if bound == 0 {
@@ -171,6 +192,7 @@ func (s *Server) startHTTPServer(port int, pre *netx.PreAuth) {
 		slog.Warn("HTTP :80 not served", "addr", addr, "err", err)
 		return
 	}
+	s.track(ln)
 	var acme http.Handler
 	if s.CertMgr.ACMEConfigured() {
 		acme = s.CertMgr.HTTPChallengeHandler(http.NotFoundHandler())
