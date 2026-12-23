@@ -36,6 +36,10 @@ type Layout struct {
 	Undone string
 	Units  string // the systemd unit folder
 	Bin    string // the installed program
+	// Keep holds the program and unit an update replaced, on disk and root's alone, with
+	// "pending" while the update is not confirmed: a reboot empties /run and its timer,
+	// so the privileged start step puts them back (RestoreAfterReboot).
+	Keep string
 }
 
 // Default is the layout of an installed server.
@@ -45,6 +49,7 @@ var Default = Layout{
 	Undone: "/run/hedioum-undone",
 	Units:  "/etc/systemd/system",
 	Bin:    "/usr/local/bin/hedioum-tunnel",
+	Keep:   "/var/lib/hedioum-undo",
 }
 
 // The files in Layout.Dir.
@@ -215,7 +220,10 @@ func (l Layout) effective(j *users.ServerJob, now time.Time) *users.ServerJob {
 			c.State, c.Error = users.JobReverted, "the update was not confirmed in time"
 		}
 	case users.JobRunning, users.JobQueued:
-		if now.Sub(c.Time) > maxRunning {
+		if undone, _ := readSmall(l.Undone); c.Action == ActUpdate && strings.TrimSpace(string(undone)) == c.ID {
+			// Cut off by a reboot after the swap; the start step took it back.
+			c.State, c.Error = users.JobReverted, "the server went down during the update; it runs its old program again"
+		} else if now.Sub(c.Time) > maxRunning {
 			c.State, c.Error = users.JobFailed, "the change was cut off"
 		}
 	}
@@ -229,6 +237,11 @@ func (l Layout) busy(j *users.ServerJob, now time.Time) string {
 	}
 	if _, err := os.Stat(l.Undo); err == nil {
 		return "an earlier change waits for its confirmation or is being undone; try again in 3 minutes"
+	}
+	if l.Keep != "" {
+		if _, err := os.Stat(filepath.Join(l.Keep, "pending")); err == nil {
+			return "an earlier update is being undone; try again in a minute"
+		}
 	}
 	if j == nil {
 		return ""

@@ -184,8 +184,11 @@ func TunnelServer(ctx context.Context, token, action string, emit func(SetupEven
 // ServerJob is an update or restart through the tunnel as the apps follow it: the step
 // it is at, and once Done how it ended (Code and Error as with SetupEvent).
 type ServerJob struct {
-	ID        string `json:"id"` // the saved server
-	Action    string `json:"action"`
+	ID     string `json:"id"` // the saved server
+	Action string `json:"action"`
+	// Seq tells one change from the one before; the "server-tunnel" answer carries it, and
+	// the app follows only that change.
+	Seq       int64  `json:"seq"`
 	Step      string `json:"step,omitempty"`
 	Done      bool   `json:"done,omitempty"`
 	Installed string `json:"installed,omitempty"`
@@ -211,7 +214,10 @@ func (h *Helper) startServerJob(id, action string) error {
 	if h.job != nil && !h.job.Done {
 		return coded(CodeServerBusy, errors.New("a change of a server is under way"))
 	}
-	j := &ServerJob{ID: id, Action: action, Step: "connect"}
+	j := &ServerJob{ID: id, Action: action, Step: "connect", Seq: time.Now().UnixMilli()}
+	if h.job != nil && j.Seq <= h.job.Seq {
+		j.Seq = h.job.Seq + 1
+	}
 	h.job = j
 	h.changed()
 	go func() {

@@ -22,6 +22,16 @@ func cmdAdminHelper() {
 	}
 }
 
+// adminLayout is where an update through the tunnel keeps the program it replaced (a
+// variable for tests).
+var adminLayout = serveradmin.Default
+
+// restoreUnconfirmedUpdate runs before the daemon starts, as root: an update through the
+// tunnel that a reboot or crash cut off before its confirmation is taken back.
+func restoreUnconfirmedUpdate() bool {
+	return serveradmin.RestoreAfterReboot(adminLayout, daemonReload)
+}
+
 // unitDir is where systemd units are installed; systemctl runs systemctl. Variables so
 // tests never touch the host's systemd.
 var (

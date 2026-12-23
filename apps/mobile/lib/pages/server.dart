@@ -34,6 +34,7 @@ class _ServerPageState extends State<ServerPage> {
   bool _tunnelOver = false; // the try through the tunnel failed: SSH from here on
   bool _viaSsh = false; // the server cannot do it through the tunnel: log in instead
   int _misses = 0; // status updates without the job
+  int? _seq; // the change this page follows
 
   bool get _tunnel => widget.tunnel != null && !_tunnelOver;
 
@@ -116,6 +117,7 @@ class _ServerPageState extends State<ServerPage> {
     final r = await model.ask({'cmd': 'server-tunnel', 'id': widget.tunnel, 'action': widget.restart ? 'restart' : 'update'});
     if (!mounted) return;
     if (r['ok'] != true) return _tunnelEnded(SetupEvent.failed(r['code'] ?? 'internal', r['error']));
+    _seq = r['status']?['server_job']?['seq'];
     model.addListener(_follow);
     _follow();
   }
@@ -123,7 +125,7 @@ class _ServerPageState extends State<ServerPage> {
   void _follow() {
     if (!mounted) return;
     final j = model.status.serverJob;
-    if (j == null || j.id != widget.tunnel) {
+    if (j == null || j.id != widget.tunnel || (_seq != null && j.seq != _seq)) {
       // The service restarted and forgot the job: the server's version row tells the rest.
       if (++_misses > 5) {
         model.removeListener(_follow);

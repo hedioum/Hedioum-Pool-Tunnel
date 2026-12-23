@@ -319,6 +319,8 @@ func Uninstall() {
 	exec.Command("systemctl", "disable", "--now", "hedioum-admin.path").Run()
 	os.Remove("/etc/systemd/system/hedioum-admin.path")
 	os.Remove("/etc/systemd/system/hedioum-admin.service")
+	// What an unconfirmed update kept: a later install must not take it back.
+	os.RemoveAll("/var/lib/hedioum-undo")
 
 	color.Yellow("[*] Removing Systemd service file...")
 	os.Remove(unitPath)

@@ -28,8 +28,9 @@ func newWorld(t *testing.T) *world {
 	root := t.TempDir()
 	w := &world{t: t, now: time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC), healthy: true, fail: map[string]error{},
 		l: Layout{Dir: filepath.Join(root, "state", "admin"), Undo: filepath.Join(root, "run", "hedioum-undo"),
-			Units: filepath.Join(root, "units"), Bin: filepath.Join(root, "bin", "hedioum-tunnel"), Undone: filepath.Join(root, "run", "hedioum-undone")}}
-	for _, d := range []string{filepath.Dir(w.l.Undo), w.l.Units, filepath.Dir(w.l.Bin)} {
+			Units: filepath.Join(root, "units"), Bin: filepath.Join(root, "bin", "hedioum-tunnel"), Undone: filepath.Join(root, "run", "hedioum-undone"),
+			Keep: filepath.Join(root, "lib", "hedioum-undo")}}
+	for _, d := range []string{filepath.Dir(w.l.Undo), w.l.Units, filepath.Dir(w.l.Bin), filepath.Dir(w.l.Keep)} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -449,5 +450,123 @@ func TestServerID(t *testing.T) {
 	a, b := ServerID("key-one"), ServerID("key-two")
 	if a == b || len(a) != 16 || strings.Contains(a, "key") || ServerID("key-one") != a {
 		t.Fatal(a, b)
+	}
+}
+
+// A reboot (or crash) before the confirmation empties /run and its timer: the start step
+// puts the kept program and unit back, from disk.
+func TestRebootBeforeConfirmIsUndone(t *testing.T) {
+	w := newWorld(t)
+	w.ask(w.daemon("0.13.1"), users.AdminRequest{Op: users.OpServerUpdate, Version: "0.14.0"})
+	_ = w.helper("0.13.1").Serve(context.Background())
+	id := w.job().ID
+	if b, _ := os.ReadFile(filepath.Join(w.l.Keep, "pending")); strings.TrimSpace(string(b)) != id {
+		t.Fatalf("no pending mark on disk: %q", b)
+	}
+	// While the timer runs, the start step leaves the change alone.
+	if RestoreAfterReboot(w.l, func() {}) {
+		t.Fatal("restored while the undo timer runs")
+	}
+	w.write(filepath.Join(w.l.Units, "hedioum.service"), "new unit")
+	_ = os.RemoveAll(w.l.Undo) // the reboot empties /run
+	reloaded := false
+	if !RestoreAfterReboot(w.l, func() { reloaded = true }) {
+		t.Fatal("not restored")
+	}
+	if b, _ := os.ReadFile(w.l.Bin); string(b) != "old program" {
+		t.Fatalf("program %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(w.l.Units, "hedioum.service")); string(b) != "old unit" || !reloaded {
+		t.Fatalf("unit %q, reloaded %v", b, reloaded)
+	}
+	if exists(w.l.Keep) {
+		t.Fatal("kept copy left behind")
+	}
+	if jb := w.job(); jb.State != users.JobReverted {
+		t.Fatalf("%+v", jb)
+	}
+	if RestoreAfterReboot(w.l, func() {}) {
+		t.Fatal("restored twice")
+	}
+}
+
+func TestConfirmDropsTheKeptCopy(t *testing.T) {
+	w := newWorld(t)
+	w.ask(w.daemon("0.13.1"), users.AdminRequest{Op: users.OpServerUpdate, Version: "0.14.0"})
+	_ = w.helper("0.13.1").Serve(context.Background())
+	w.now = w.now.Add(20 * time.Second)
+	w.ask(w.daemon("0.14.0"), users.AdminRequest{Op: users.OpServerConfirm})
+	if err := w.helper("0.14.0").Serve(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if exists(w.l.Keep) || exists(w.l.Undo) {
+		t.Fatal("a confirmed update still could be undone")
+	}
+	_ = os.RemoveAll(filepath.Dir(w.l.Undo))
+	if RestoreAfterReboot(w.l, func() {}) {
+		t.Fatal("a confirmed update was undone")
+	}
+}
+
+// A link in place of the request folder is removed (the path unit would start the
+// helper forever) and never written through.
+func TestHelperRemovesALinkedFolder(t *testing.T) {
+	w := newWorld(t)
+	elsewhere := t.TempDir()
+	w.write(filepath.Join(elsewhere, RequestFile), `{"id":"0123456789abcdef","action":"restart","time":"`+w.now.Format(time.RFC3339Nano)+`"}`)
+	_ = os.MkdirAll(filepath.Dir(w.l.Dir), 0o755)
+	if err := os.Symlink(elsewhere, w.l.Dir); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.helper("0.13.1").Serve(context.Background())
+	if len(w.runs) != 0 {
+		t.Fatalf("acted through a link: %q", w.runs)
+	}
+	if _, err := os.Lstat(w.l.Dir); !os.IsNotExist(err) {
+		t.Fatal("the link stays")
+	}
+	if !exists(filepath.Join(elsewhere, RequestFile)) || exists(filepath.Join(elsewhere, JobFile)) {
+		t.Fatal("wrote through the link")
+	}
+}
+
+func TestHelperCleansLeftovers(t *testing.T) {
+	w := newWorld(t)
+	left := filepath.Join(filepath.Dir(w.l.Bin), ".hedioum-update-123")
+	w.write(filepath.Join(left, "hedioum-tunnel"), "half")
+	_ = w.helper("0.13.1").Serve(context.Background())
+	if exists(left) {
+		t.Fatal("leftover download stays")
+	}
+}
+
+func TestDownloadHasALimit(t *testing.T) {
+	w := newWorld(t)
+	w.ask(w.daemon("0.13.1"), users.AdminRequest{Op: users.OpServerUpdate, Version: "0.14.0"})
+	h := w.helper("0.13.1")
+	var left time.Duration
+	h.Fetch = func(ctx context.Context, _, _ string) (string, error) {
+		if dl, ok := ctx.Deadline(); ok {
+			left = time.Until(dl)
+		}
+		return "", errors.New("stop")
+	}
+	_ = h.Serve(context.Background())
+	if left <= 0 || left > fetchLimit || fetchLimit >= 15*time.Minute {
+		t.Fatalf("download limit %v", left)
+	}
+}
+
+// A request refused while a change is under way keeps that change's record.
+func TestRefusalKeepsTheRunningJob(t *testing.T) {
+	w := newWorld(t)
+	w.ask(w.daemon("0.13.1"), users.AdminRequest{Op: users.OpServerUpdate, Version: "0.14.0"})
+	_ = w.helper("0.13.1").Serve(context.Background())
+	before := w.job()
+	// A request the daemon would not write, written anyway.
+	w.write(w.l.path(RequestFile), `{"id":"00000000000000ff","action":"restart","time":"`+w.now.Format(time.RFC3339Nano)+`"}`)
+	_ = w.helper("0.14.0").Serve(context.Background())
+	if jb := w.job(); jb.ID != before.ID || jb.State != users.JobInstalled {
+		t.Fatalf("%+v", jb)
 	}
 }

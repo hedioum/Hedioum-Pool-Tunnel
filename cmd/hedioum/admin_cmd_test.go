@@ -19,6 +19,8 @@ func TestMain(m *testing.M) {
 	unitDir = dir
 	systemctl = func(...string) error { return nil }
 	daemonReload = func() {}
+	adminLayout = serveradmin.Layout{Dir: filepath.Join(dir, "admin"), Undo: filepath.Join(dir, "undo"),
+		Undone: filepath.Join(dir, "undone"), Units: dir, Bin: filepath.Join(dir, "bin"), Keep: filepath.Join(dir, "keep")}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

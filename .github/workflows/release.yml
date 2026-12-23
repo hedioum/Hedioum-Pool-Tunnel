@@ -65,6 +65,10 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$flags" -o out/hedioum-tunnel-arm64 ./cmd/hedioum
           CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="$flags" -o out/hedioum-tunnel-armv7 ./cmd/hedioum
           out/hedioum-tunnel version
+          # A server built without the key could never update itself through the tunnel.
+          for f in out/hedioum-tunnel*; do
+            grep -qaF "$key" "$f" || { echo "::error::$f does not carry the release key"; exit 1; }
+          done
       - uses: actions/upload-artifact@v5
         with: {name: release-server, path: out/*, if-no-files-found: error}
 

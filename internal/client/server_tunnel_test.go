@@ -33,7 +33,7 @@ type fakeServer struct {
 func newFakeServer(t *testing.T, version string) *fakeServer {
 	root := t.TempDir()
 	f := &fakeServer{t: t, healthy: true, l: serveradmin.Layout{Dir: filepath.Join(root, "admin"), Undo: filepath.Join(root, "undo"), Undone: filepath.Join(root, "undone"),
-		Units: root, Bin: filepath.Join(root, "bin", "hedioum-tunnel")}}
+		Units: root, Bin: filepath.Join(root, "bin", "hedioum-tunnel"), Keep: filepath.Join(root, "keep")}}
 	_ = os.MkdirAll(filepath.Dir(f.l.Bin), 0o755)
 	_ = os.WriteFile(f.l.Bin, []byte(version), 0o755)
 	f.start()
@@ -208,17 +208,23 @@ func TestServerJobInStatus(t *testing.T) {
 	if r := h.handle(Request{Cmd: "server-tunnel", ID: id, Action: "reboot"}); r.OK {
 		t.Fatal("unknown action accepted")
 	}
-	if r := h.handle(Request{Cmd: "server-tunnel", ID: id, Action: TunnelRestart}); !r.OK {
-		t.Fatalf("%+v", r)
+	r := h.handle(Request{Cmd: "server-tunnel", ID: id, Action: TunnelRestart})
+	if !r.OK || r.Status == nil || r.Status.ServerJob == nil || r.Status.ServerJob.Seq == 0 {
+		t.Fatalf("the answer must name the change: %+v", r)
 	}
+	seq := r.Status.ServerJob.Seq
 	if r := h.handle(Request{Cmd: "server-tunnel", ID: id, Action: TunnelRestart}); r.OK || r.Code != CodeServerBusy {
 		t.Fatalf("a second one while the first runs: %+v", r)
 	}
 	close(release)
 	for range 300 {
 		if j := h.status().ServerJob; j != nil && j.Done {
-			if j.Installed != "0.14.0" || j.ID != id || j.Action != TunnelRestart {
+			if j.Installed != "0.14.0" || j.ID != id || j.Action != TunnelRestart || j.Seq != seq {
 				t.Fatalf("%+v", j)
+			}
+			// The next change is told apart from this one.
+			if r := h.handle(Request{Cmd: "server-tunnel", ID: id, Action: TunnelRestart}); !r.OK || r.Status.ServerJob.Seq <= seq {
+				t.Fatalf("%+v", r.Status.ServerJob)
 			}
 			return
 		}

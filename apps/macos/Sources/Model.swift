@@ -50,6 +50,7 @@ struct ServerVer: Codable, Equatable {
 struct ServerJob: Codable, Equatable {
     var id: String
     var action: String
+    var seq: Int?  // which change: the "server-tunnel" answer names it
     var step: String?
     var done: Bool?
     var installed: String?
@@ -355,6 +356,7 @@ final class Model: ObservableObject {
     @Published var viaSsh = false  // the server cannot do it through the tunnel: log in instead
     @Published var tunnelOffer: Server?  // to change through the tunnel, once the owner says yes
     private var tunnelMisses = 0  // status updates without the job
+    private var tunnelSeq: Int?  // the change the page follows
     /// The version Hedioum was updated to since it was last seen, until the notice is closed.
     @Published var updatedTo: String?
 
@@ -602,6 +604,7 @@ final class Model: ObservableObject {
     private func viaTunnel(_ server: Server) {
         tunnelID = server.id
         tunnelMisses = 0
+        tunnelSeq = nil
         stage = .running("connect")
         Task {
             let r = await ask(request: ["cmd": "server-tunnel", "id": server.id, "action": restarting ? "restart" : "update"])
@@ -609,13 +612,14 @@ final class Model: ObservableObject {
                 tunnelID = nil
                 return tunnelEnded(SetupEvent(code: r?.code ?? "internal", error: r?.error ?? message))
             }
+            tunnelSeq = r.status?.serverJob?.seq
             followTunnel()
         }
     }
 
     private func followTunnel() {
         guard let id = tunnelID else { return }
-        guard let j = status.serverJob, j.id == id else {
+        guard let j = status.serverJob, j.id == id, tunnelSeq == nil || j.seq == tunnelSeq else {
             // The service restarted and forgot the job: the server's version row tells the rest.
             tunnelMisses += 1
             if tunnelMisses > 5 {

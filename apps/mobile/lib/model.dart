@@ -45,12 +45,14 @@ class ServerJob {
   ServerJob(Map<String, dynamic> j)
     : id = j['id'] ?? '',
       action = j['action'] ?? '',
+      seq = j['seq'] ?? 0,
       step = j['step'] ?? 'connect',
       done = j['done'] ?? false,
       installed = j['installed'],
       code = j['code'],
       error = j['error'];
   final String id, action, step;
+  final int seq; // which change: the "server-tunnel" answer names it
   final bool done;
   final String? installed, code, error;
 }
