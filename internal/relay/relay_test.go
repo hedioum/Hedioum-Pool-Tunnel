@@ -279,6 +279,10 @@ func TestRelayCarriesEveryAppType(t *testing.T) {
 		if s.inner != ty {
 			t.Fatalf("sent %#x, the foreign got %#x", ty, s.inner)
 		}
+		// The foreign refuses a header without the key id: every type carries it.
+		if s.hdr.KeyID != tunproto.KeyID(aliceKey) {
+			t.Fatalf("type %#x: key id %q", ty, s.hdr.KeyID)
+		}
 		b := make([]byte, 3)
 		_ = st.SetReadDeadline(time.Now().Add(5 * time.Second))
 		if _, err := io.ReadFull(st, b); err != nil || !bytes.Equal(b, []byte{1, 2, 3}) {

@@ -60,7 +60,7 @@ type AsHeader struct {
 	Src    string `json:"s,omitempty"` // the app's address as the relay saw it (PROXY protocol included)
 	// KeyID is KeyID of the key the app authenticated with on the relay, so the foreign
 	// refuses a key the user no longer has (a reset key) before the relay's next sync.
-	// "" = a relay that does not say (accepted for now).
+	// Required: the foreign closes a StreamAs without it like one of an unknown user.
 	KeyID string `json:"k,omitempty"`
 }
 

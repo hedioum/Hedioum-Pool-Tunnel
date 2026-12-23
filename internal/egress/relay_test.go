@@ -207,7 +207,7 @@ func TestRelayEndToEnd(t *testing.T) {
 	}
 
 	// Relayed streams as users.
-	ali := tunproto.AsHeader{User: "ali", Device: rDev, Src: "5.6.7.8:4000"}
+	ali := tunproto.AsHeader{User: "ali", Device: rDev, Src: "5.6.7.8:4000", KeyID: tunproto.KeyID(rAli)}
 	a, err := asAccount(t, relay, ali)
 	if err != nil || a.User != "ali" || a.Owner || a.State != users.OK || len(a.Routes) != 2 {
 		t.Fatalf("ali through the relay: %+v %v", a, err)
@@ -215,26 +215,26 @@ func TestRelayEndToEnd(t *testing.T) {
 	if !asSpeedWorks(t, relay, ali) {
 		t.Fatal("ali's relayed stream was not served")
 	}
-	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "only"}); err != nil || a.User != "only" || len(a.Routes) != 1 ||
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "only", KeyID: tunproto.KeyID(rOnly)}); err != nil || a.User != "only" || len(a.Routes) != 1 ||
 		a.Routes[0].Kind != pairing.RouteRelay {
 		t.Fatalf("relay-only user through the relay: %+v %v", a, err)
 	}
-	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "small"}); err != nil || a.State != users.Quota {
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "small", KeyID: tunproto.KeyID(rSmall)}); err != nil || a.State != users.Quota {
 		t.Fatalf("a user out of quota is not told why: %+v %v", a, err)
 	}
-	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "small"}) {
+	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "small", KeyID: tunproto.KeyID(rSmall)}) {
 		t.Fatal("a user out of quota got a stream through the relay")
 	}
-	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "old"}); err != nil || a.State != users.Expired {
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "old", KeyID: tunproto.KeyID(rOld)}); err != nil || a.State != users.Expired {
 		t.Fatalf("an expired user is not told why: %+v %v", a, err)
 	}
-	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "old"}) {
+	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "old", KeyID: tunproto.KeyID(rOld)}) {
 		t.Fatal("an expired user got a stream through the relay")
 	}
 	// Device limit: two devices of "one" behind the relay; the second is refused and
 	// told why, the first keeps working.
-	one1 := tunproto.AsHeader{User: "one", Device: rDev}
-	one2 := tunproto.AsHeader{User: "one", Device: "1112131415161718191a1b1c1d1e1f20"}
+	one1 := tunproto.AsHeader{User: "one", Device: rDev, KeyID: tunproto.KeyID(rOne)}
+	one2 := tunproto.AsHeader{User: "one", Device: "1112131415161718191a1b1c1d1e1f20", KeyID: tunproto.KeyID(rOne)}
 	if !asSpeedWorks(t, relay, one1) {
 		t.Fatal("the first device of a one-device user was refused")
 	}
@@ -254,8 +254,11 @@ func TestRelayEndToEnd(t *testing.T) {
 	if _, err := asAccount(t, relay, tunproto.AsHeader{User: "ali", KeyID: tunproto.KeyID(rOnly)}); err == nil {
 		t.Fatal("ali was served with a key id that is not ali's key")
 	}
-	for _, name := range []string{"nobody", "home"} {
-		if _, err := asAccount(t, relay, tunproto.AsHeader{User: name}); err == nil {
+	if _, err := asAccount(t, relay, tunproto.AsHeader{User: "ali"}); err == nil {
+		t.Fatal("ali was served with no key id")
+	}
+	for name, key := range map[string]string{"nobody": rAli, "home": rHome} {
+		if _, err := asAccount(t, relay, tunproto.AsHeader{User: name, KeyID: tunproto.KeyID(key)}); err == nil {
 			t.Fatalf("%s was carried through the relay", name)
 		}
 	}
@@ -320,7 +323,7 @@ func TestRelayFramesOnlyFromRelays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		st := openAs(t, p, tunproto.AsHeader{User: "ali"})
+		st := openAs(t, p, tunproto.AsHeader{User: "ali", KeyID: tunproto.KeyID(rAli)})
 		_, _ = st.Write([]byte{tunproto.StreamAccount})
 		if !closedUnanswered(st) {
 			t.Fatalf("StreamAs from a non-relay pipe (%s) was served", key[:4])
