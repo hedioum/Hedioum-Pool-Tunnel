@@ -24,6 +24,10 @@ class ServerUser {
   final DateTime? expires, lastSeen;
   final int quota, devices, used, online;
 
+  /// A user an owner's device made for itself, for the relays (owner-<4 hex>; see
+  /// internal/client/personal.go).
+  bool get personal => RegExp(r'^owner-[0-9a-f]{4}$').hasMatch(name);
+
   static DateTime? _time(Object? v) {
     final t = v is String ? DateTime.tryParse(v) : null;
     return t == null || t.year < 2 ? null : t.toLocal();
@@ -170,6 +174,8 @@ class _UsersPageState extends State<UsersPage> {
                   Ltr(
                     child: Text(u.name, style: Typo.heading, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
+                  if (u.personal)
+                    Text(t('This owner\'s device', 'دستگاهِ خودِ صاحب سرور'), style: Typo.caption.copyWith(color: p.text2)),
                   const SizedBox(height: Sp.xs),
                   Text(_state(t, u), style: Typo.label.copyWith(color: _colour(p, u))),
                   Text(
@@ -374,7 +380,12 @@ class _EditSheetState extends State<_EditSheet> {
                 onPressed: () => _act({
                   'op': 'remove',
                   'name': u.name,
-                }, confirm: t('Remove ${u.name}? Their token stops working at once.', '${u.name} حذف شود؟ توکنش همان لحظه از کار می‌افتد.')),
+                }, confirm: u.personal
+                    ? t(
+                        'Remove ${u.name}? It is the user one of your own devices uses for the relays; that device makes it again on its next connect.',
+                        '${u.name} حذف شود؟ این کاربری است که یکی از دستگاه‌های خودت برای رله‌ها می‌سازد؛ آن دستگاه در اتصال بعدی دوباره آن را می‌سازد.',
+                      )
+                    : t('Remove ${u.name}? Their token stops working at once.', '${u.name} حذف شود؟ توکنش همان لحظه از کار می‌افتد.')),
                 child: Text(t('Remove user', 'حذف کاربر')),
               ),
             ],

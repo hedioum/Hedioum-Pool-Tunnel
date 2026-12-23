@@ -1147,7 +1147,13 @@ struct UsersPage: View {
                 switch asking ?? "" {
                 case "reset_usage": confirm(t("Set \(u.name)'s used traffic back to zero?", "حجم مصرف‌شده‌ی \(u.name) صفر شود؟"), "reset_usage", u)
                 case "reset_key": confirm(t("Give \(u.name) a new token? The old one stops working.", "به \(u.name) توکن جدید داده شود؟ توکن قبلی دیگر کار نمی‌کند."), "reset_key", u)
-                case "remove": confirm(t("Remove \(u.name)? Their token stops working at once.", "\(u.name) حذف شود؟ توکنش همان لحظه از کار می‌افتد."), "remove", u)
+                case "remove":
+                    if u.personal {
+                        confirm(t("Remove \(u.name)? It is the user one of your own devices uses for the relays; that device makes it again on its next connect.",
+                                  "\(u.name) حذف شود؟ این کاربری است که یکی از دستگاه‌های خودت برای رله‌ها می‌سازد؛ آن دستگاه در اتصال بعدی دوباره آن را می‌سازد."), "remove", u)
+                    } else {
+                        confirm(t("Remove \(u.name)? Their token stops working at once.", "\(u.name) حذف شود؟ توکنش همان لحظه از کار می‌افتد."), "remove", u)
+                    }
                 default:
                     HStack {
                         Button(t("Reset traffic", "صفر کردن حجم")) { asking = "reset_usage" }.buttonStyle(.borderless)
@@ -1182,6 +1188,9 @@ struct UsersPage: View {
                     Button { open(u) } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(u.name).h(.heading).lineLimit(1).truncationMode(.middle).environment(\.layoutDirection, .leftToRight)
+                            if u.personal {
+                                Text(t("This owner's device", "دستگاهِ خودِ صاحب سرور")).h(.caption).foregroundStyle(Tk.text2)
+                            }
                             Text(state(u).0).h(.label).foregroundStyle(state(u).1)
                             Text(details(u)).h(.caption).foregroundStyle(Tk.text2)
                         }

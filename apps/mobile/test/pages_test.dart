@@ -185,6 +185,31 @@ void main() {
     }
   }
 
+  testWidgets('users: an owner\'s own device is marked, and its removal says it comes back', (tester) async {
+    final link = FakeLink({
+      'users': [
+        {
+          'ok': true,
+          'users': [
+            ...users,
+            {'name': 'owner-1a2b', 'used': 0, 'state': 'ok'},
+          ],
+        },
+      ],
+    });
+    final m = Model(link: link, status: Status(status('connected')), language: 'en');
+    await tester.pumpWidget(HedioumApp(model: m, home: UsersPage(m, m.status.active!)));
+    await tester.pumpAndSettle();
+    expect(find.text('owner-1a2b'), findsOneWidget);
+    expect(find.text('This owner\'s device'), findsOneWidget);
+    await tester.tap(find.text('owner-1a2b'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Remove user'), 100, scrollable: find.byType(Scrollable).last);
+    await tester.tap(find.text('Remove user'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('makes it again on its next connect'), findsOneWidget);
+  });
+
   testWidgets('users: listed, added with limits, then shown as a token', (tester) async {
     final link = FakeLink({
       'users': [

@@ -221,6 +221,10 @@ struct ServerUser: Codable, Identifiable, Equatable {
     var state: String?
     var id: String { name }
 
+    /// A user an owner's device made for itself, for the relays (owner-<4 hex>; see
+    /// internal/client/personal.go).
+    var personal: Bool { name.range(of: "^owner-[0-9a-f]{4}$", options: .regularExpression) != nil }
+
     var end: Date? { ServerUser.date(expires) }
 
     static func date(_ s: String?) -> Date? {

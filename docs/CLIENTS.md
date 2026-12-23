@@ -61,7 +61,9 @@ measures each route once, keeps the one that works and moves to the next when it
 working, also when a relay is up but the server behind it does not answer. The numbers
 card shows the route in use; through a relay the ping shows both legs, to the relay and to
 the server via the relay. Update and Restart of your own server always go to the server
-itself, never through a relay.
+itself, never through a relay. With the server's own token, the app first makes a user of
+its own for the relays (named `owner-…`, shown in Users as "this owner's device"); the
+relays are offered from the connection after that.
 
 <a id="install"></a>
 

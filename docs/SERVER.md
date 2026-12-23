@@ -128,9 +128,14 @@ neither learns the names nor answers them with a block page.
 - **Routes per user:** `all` (default: the foreign first, then every relay), `relay` (only
   relays: the token never names the foreign, and the user's key does not open it directly:
   such a connection meets the decoy) or `direct` (never through a relay).
-- **Your own token never goes through a relay:** the relay never receives the owner's key.
-  To use a relay yourself, make a user for yourself (`users add`). Update, restart and user
-  management from the apps go to the foreign directly (or over SSH), never through a relay.
+- **Your own token and the relays:** the relay never receives the owner's key. An app
+  connected with your own token learns the relays and makes a user of its own for them,
+  over the direct route: `owner-` and 4 hex letters of the device (one per device, no
+  limits, every route). Relay routes dial with that user's key; the direct route and all
+  management (users, update, restart) keep your key, over the direct route or SSH, never
+  through a relay. These users show in `users` and in the apps' Users page as "this
+  owner's device"; removing one is fine: that device makes it again on its next connect.
+  Until it has one (offline, a server older than v0.14), the app does not use the relays.
 - **Devices and limits** work through a relay exactly as on a direct connection: the app's
   device id travels with each stream, so one phone is one device on either route.
 - The relay's own connections count as trusted once they log in, like a hub's, so one relay
