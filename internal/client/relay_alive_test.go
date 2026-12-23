@@ -53,9 +53,55 @@ func TestRelayLostWhenTheServerIsSilent(t *testing.T) {
 	if e.relayLost(ctx, now.Add(10*relayCheckGap)) {
 		t.Error("left the direct route")
 	}
+	if e.relaySilent() {
+		t.Error("the direct route is marked silent")
+	}
 	e.using = &r
 	e.picker = newRoutePicker(rs, "relay:a", "relay:a")
 	if e.relayLost(ctx, now.Add(20*relayCheckGap)) {
 		t.Error("left a relay the user pinned")
+	}
+	// It is still watched: the app is told that the server does not answer through it,
+	// and the question is asked again until it does.
+	if !e.relaySilent() {
+		t.Error("a pinned relay that does not reach the server is not marked")
+	}
+	answer = nil
+	e.relayLost(ctx, now.Add(20*relayCheckGap+relayCheckGap/2))
+	if !e.relaySilent() {
+		t.Error("asked again too soon")
+	}
+	n := asked
+	e.relayLost(ctx, now.Add(21*relayCheckGap))
+	if e.relaySilent() || asked != n+1 {
+		t.Error("the server answers again, but the route is still marked", asked)
+	}
+	// Streams that hear back clear it at once.
+	answer = errors.New("closed unanswered")
+	e.relayLost(ctx, now.Add(30*relayCheckGap))
+	quiet = 0
+	e.relayLost(ctx, now.Add(30*relayCheckGap+time.Second))
+	if e.relaySilent() {
+		t.Error("answered streams did not clear the mark")
+	}
+}
+
+// A relay-only user (one route, so auto cannot move) sees why nothing works.
+func TestRelayOnlyUserIsToldTheServerIsSilent(t *testing.T) {
+	rs := []pairing.Route{relayRoute("a", "198.51.100.1")}
+	e := newEngine(EngineConfig{Token: testToken("203.0.113.9"), Settings: DefaultSettings()}, func(Event) {})
+	e.picker = newRoutePicker(rs, RouteAuto, "relay:a")
+	r, _ := e.picker.current()
+	e.using = &r
+	now := time.Unix(10_000, 0)
+	e.relay = relayWatch{
+		silence: func() (int, time.Time) { return relayQuietStreams, now.Add(-relayQuietFor) },
+		ask:     func(context.Context) error { return errors.New("closed unanswered") },
+	}
+	if e.relayLost(context.Background(), now) {
+		t.Error("a single route was left")
+	}
+	if !e.relaySilent() {
+		t.Error("a relay-only user is not told that the server does not answer")
 	}
 }

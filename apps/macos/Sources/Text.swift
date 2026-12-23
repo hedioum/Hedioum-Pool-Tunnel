@@ -223,6 +223,9 @@ struct T {
             return self("The server does not answer. Check that it is running. On a public Wi-Fi, disconnect here and sign in to the network first.",
                         "سرور جواب نمی‌دهد. روشن بودن سرور را بررسی کنید. اگر وای‌فای عمومی است، اول اینجا قطع کنید و وارد صفحه‌ی ورود وای‌فای شوید.")
         case "other_vpn": return self("Another VPN is on. Turn it off and try again.", "یک VPN دیگر روشن است. خاموشش کنید و دوباره امتحان کنید.")
+        case "relay_no_server":
+            return self("The relay answers, but the server does not answer through it. Hedioum keeps trying; if it lasts, tell the server's owner.",
+                        "رله جواب می‌دهد، ولی سرور از طریق آن جواب نمی‌دهد. هدیوم دوباره تلاش می‌کند؛ اگر ادامه داشت، به صاحب سرور خبر دهید.")
         case "bad_token": return self("The pairing token is not valid.", "توکن اتصال معتبر نیست.")
         case "account_disabled":
             return self("The server's owner has turned this connection off. Ask them to turn it on again.",

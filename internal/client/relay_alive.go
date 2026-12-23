@@ -35,7 +35,14 @@ type relayWatch struct {
 	silence func() (int, time.Time)
 	ask     func(ctx context.Context) error // nil error: the server answered through the route
 	checked time.Time
+	// silent: the last question went unanswered and the streams are still quiet. With
+	// no other route to move to (a relay-only user, a pinned relay) the app is told so
+	// and the question is asked again every relayCheckGap.
+	silent bool
 }
+
+// CodeRelayNoServer: the relay answers but the server does not answer through it.
+const CodeRelayNoServer = "relay_no_server"
 
 // askServer asks the server for its version over the pool. Every server a relay can
 // carry to (v0.14+) answers it; a stream that closes unanswered is the relay giving up.
@@ -50,24 +57,46 @@ func (e *engine) askServer(ctx context.Context) error {
 // relayLost reports whether auto should leave the relay route in use: its streams stopped
 // hearing back and the server itself does not answer through it.
 func (e *engine) relayLost(ctx context.Context, now time.Time) bool {
-	if !e.autoSwitches() || e.using.Kind != pairing.RouteRelay {
-		return false
-	}
 	w := &e.relay
+	before := w.checked
+	e.relayCheck(ctx, now)
+	return w.silent && w.checked != before && e.autoSwitches()
+}
+
+// relayCheck asks the server through the relay route in use when its streams have gone
+// quiet (at most every relayCheckGap) and notes in silent whether it answered. Any
+// relay route is watched, also one auto cannot leave: then the app shows why nothing
+// works instead of a silent "connected".
+func (e *engine) relayCheck(ctx context.Context, now time.Time) {
+	w := &e.relay
+	if e.using == nil || e.using.Kind != pairing.RouteRelay {
+		w.silent = false
+		return
+	}
 	if w.silence == nil {
 		w.silence, w.ask = e.hub.Silence, e.askServer
 	}
 	n, from := w.silence()
-	if !relayQuiet(n, from, now) || now.Sub(w.checked) < relayCheckGap {
-		return false
+	if !relayQuiet(n, from, now) {
+		w.silent = false
+		return
+	}
+	if now.Sub(w.checked) < relayCheckGap {
+		return
 	}
 	w.checked = now
 	ctx, cancel := context.WithTimeout(ctx, relayCheckTimeout)
 	defer cancel()
 	err := w.ask(ctx)
-	if err != nil {
+	if err != nil && !w.silent {
 		slog.Warn("the relay is up but the server does not answer through it", "route", routeKey(*e.using), "quiet_streams", n, "err", err)
-		return true
+	} else if err == nil && w.silent {
+		slog.Info("the server answers through the relay again", "route", routeKey(*e.using))
 	}
-	return false
+	w.silent = err != nil
+}
+
+// relaySilent reports whether the relay route in use is known not to reach the server.
+func (e *engine) relaySilent() bool {
+	return e.relay.silent && e.using != nil && e.using.Kind == pairing.RouteRelay
 }

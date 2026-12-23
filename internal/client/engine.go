@@ -645,6 +645,7 @@ func (e *engine) supervise(ctx context.Context) error {
 		}
 		if due {
 			e.leaveRoute()
+			e.relay.silent = false
 			if err := e.reconnect(ctx); err != nil {
 				return err
 			}
@@ -664,6 +665,12 @@ func (e *engine) supervise(ctx context.Context) error {
 			}
 		} else {
 			alive = time.Now()
+			if e.relaySilent() {
+				// The pipes are up, but nothing gets through: no "connected". The watch
+				// keeps asking, and the state comes back once the server answers.
+				ev.State = StateReconnecting
+				ev.Code, ev.Error = CodeRelayNoServer, "the server does not answer through the relay"
+			}
 		}
 		e.set(ev)
 	}
