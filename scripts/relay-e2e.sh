@@ -21,7 +21,8 @@ eventually() { local secs=$1; shift; for _ in $(seq "$secs"); do "$@" && return 
 # The relay's data path needs part A on the foreign (relay keys, StreamAs and
 # StreamRelaySync). Without it only the relay box itself is tested.
 PARTIAL=
-if "$SERVER" relays --help 2>&1 | grep -q 'Unknown command'; then
+HELP=$("$SERVER" relays --help 2>&1)
+if grep -q 'Unknown command' <<<"$HELP"; then
 	PARTIAL=1
 	echo "::notice title=relay e2e partial::this build's foreign has no 'relays' command yet (part A): only the relay box is tested, not the path through it"
 fi

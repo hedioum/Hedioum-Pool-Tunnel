@@ -105,7 +105,9 @@ func buildServerMimic(cfg *config.AppConfig, ml config.MimicListener, filter *se
 // handleIncomingConnection runs the mimic handshake on conn (see
 // inbound.Server.HandleConn) and serves the pipe when the peer authenticates.
 func handleIncomingConnection(conn, raw net.Conn, m mimic.ServerMimic, label string, release func()) {
-	inboundFor(&config.AppConfig{}, nil, nil).HandleConn(conn, raw, m, label, release)
+	// Only the handshake and the hand-over: m already holds the keys.
+	h := &inbound.Server{Authed: authedSources, OnPipe: func(p inbound.Pipe) { servePipe(p.Conn, p.Raw, p.ClientIP, p.Label) }}
+	h.HandleConn(conn, raw, m, label, release)
 }
 
 // StartForeignDaemon boots the egress: one camouflage listener per configured
