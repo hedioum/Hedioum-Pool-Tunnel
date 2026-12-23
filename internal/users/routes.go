@@ -57,7 +57,7 @@ var ErrNoRelayRoute = errors.New("the user may only use relays, and this server 
 // TokenFor turns base, the foreign's own token with the user's key, into the user's
 // token: the routes are added and the primary address, SNI and ports (what apps older
 // than v0.14 use) are the first route's. A relay-only user never gets the foreign's
-// address.
+// address, nor its persona (it would only tell the token's holder what the foreign wears).
 func TokenFor(base pairing.Token, u config.User, direct *pairing.Route, relays []config.Relay) (pairing.Token, error) {
 	base.Routes = RoutesFor(u, direct, relays)
 	if len(base.Routes) == 0 {
@@ -75,5 +75,8 @@ func TokenFor(base pairing.Token, u config.User, direct *pairing.Route, relays [
 		base.ExitIP = first.IPs[0]
 	}
 	base.SNI, base.Endpoints = first.SNI, maps.Clone(first.Endpoints)
+	if first.Kind == pairing.RouteRelay {
+		base.Persona = ""
+	}
 	return base, nil
 }

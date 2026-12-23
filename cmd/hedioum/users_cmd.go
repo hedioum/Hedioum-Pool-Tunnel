@@ -289,7 +289,7 @@ func describeLimits(u config.User, relays []config.Relay) string {
 	if u.Routes != config.RoutesAll {
 		parts = append(parts, u.Routes+" routes only")
 	}
-	if u.Relays != nil && u.Routes != config.RoutesDirect {
+	if len(relays) > 0 && u.Routes != config.RoutesDirect {
 		parts = append(parts, "relays: "+relaysLabel(u, relays))
 	}
 	if len(parts) == 0 {

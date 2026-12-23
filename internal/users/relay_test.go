@@ -299,7 +299,7 @@ func TestRelayUsersAndGeneration(t *testing.T) {
 
 func TestRoutesAndTokens(t *testing.T) {
 	direct := &pairing.Route{Kind: pairing.RouteDirect, Host: "198.51.100.9", SNI: "f.example.com", Endpoints: map[string]int{"ssh": 22, "tls": 443}}
-	base := pairing.Token{ExitIP: "198.51.100.9", AuthKey: aliKey, SNI: "f.example.com", Endpoints: map[string]int{"ssh": 22, "tls": 443}}
+	base := pairing.Token{ExitIP: "198.51.100.9", AuthKey: aliKey, Persona: "cpanel", SNI: "f.example.com", Endpoints: map[string]int{"ssh": 22, "tls": 443}}
 	all, only, home := newUser("ali", aliKey), config.User{Name: "only", Key: onlyKey, Routes: config.RoutesRelay},
 		config.User{Name: "home", Key: directK, Routes: config.RoutesDirect}
 
@@ -317,12 +317,12 @@ func TestRoutesAndTokens(t *testing.T) {
 	relays := []config.Relay{testRelay}
 	tok, err := TokenFor(base, all, direct, relays)
 	if err != nil || len(tok.Routes) != 2 || tok.Routes[0].Kind != pairing.RouteDirect || tok.Routes[1].Name != "tehran" || tok.Routes[1].ID != testRelay.ID ||
-		tok.ExitIP != "198.51.100.9" || tok.Endpoints["ssh"] != 22 {
+		tok.ExitIP != "198.51.100.9" || tok.Endpoints["ssh"] != 22 || tok.Persona != "cpanel" {
 		t.Fatalf("all routes: %+v %v", tok, err)
 	}
 	tok, err = TokenFor(base, only, direct, relays)
 	if err != nil || len(tok.Routes) != 1 || tok.Routes[0].Kind != pairing.RouteRelay || tok.ExitIP != "r.example.ir" ||
-		tok.SNI != "r.example.ir" || tok.Endpoints["tls"] != 443 || tok.Endpoints["ssh"] != 0 {
+		tok.SNI != "r.example.ir" || tok.Endpoints["tls"] != 443 || tok.Endpoints["ssh"] != 0 || tok.Persona != "" {
 		t.Fatalf("relay-only: %+v %v", tok, err)
 	}
 	enc := pairing.Encode(tok)
