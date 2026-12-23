@@ -165,7 +165,9 @@ func TestTunnelUpdateThatFailsIsReverted(t *testing.T) {
 
 // An update whose release does not check out on the server (its manifest unsigned, or
 // signed for an older version than the one asked for) is refused there: the app says
-// why, the server keeps its program, nothing restarts and no undo is armed.
+// why, the server keeps its program, nothing restarts and no undo is armed. The checks
+// themselves (the errors the helper's download returns here) are tested in
+// update.TestSourceDownload.
 func TestTunnelUpdateRefusedManifest(t *testing.T) {
 	for name, err := range map[string]error{
 		"unsigned": &update.Error{Code: update.CodeBadSignature, Err: errors.New("the manifest has no signature")},

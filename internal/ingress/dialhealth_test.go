@@ -223,9 +223,11 @@ func TestRedialHere(t *testing.T) {
 	}
 }
 
-// A route no port of which begins a handshake is unreachable at once; one whose ports
-// answer but refuse the handshake is not. Through a relay such refusals ask the pool
-// for the short retries (a key the relay learns a moment later), for a minute.
+// A relay route no port of which begins a handshake is unreachable once that went on
+// for unreachableAfter, not at the first instant failure; one whose ports answer but
+// refuse the handshake is not. Such refusals ask the pool for the short retries (a key
+// the relay learns a moment later), for refusedRetryFor; a direct route is never
+// marked.
 func TestUnreachableAndRefusedRelay(t *testing.T) {
 	var mu sync.Mutex
 	answer := false // the ports open, then close at once (the handshake fails)
@@ -244,6 +246,12 @@ func TestUnreachableAndRefusedRelay(t *testing.T) {
 	defer SetPhysicalDialer(nil)
 	d := threeEndpointDialer()
 	d.node.E2EKey = "k"
+	if _, _, err := d.dial(); err == nil || d.unreachable.Load() {
+		t.Fatalf("one instant failure marked the relay blocked: %v", err)
+	}
+	d.mu.Lock()
+	d.silentSince = time.Now().Add(-unreachableAfter)
+	d.mu.Unlock()
 	if _, _, err := d.dial(); err == nil || !d.unreachable.Load() || errors.Is(err, pool.ErrRetrySoon) {
 		t.Fatalf("a blocked relay: unreachable %v, err %v", d.unreachable.Load(), err)
 	}
@@ -263,11 +271,20 @@ func TestUnreachableAndRefusedRelay(t *testing.T) {
 	d.refusedSince = time.Now().Add(-refusedRetryFor)
 	d.mu.Unlock()
 	if _, _, err := d.dial(); errors.Is(err, pool.ErrRetrySoon) {
-		t.Fatal("the short retries outlasted their minute")
+		t.Fatal("the short retries outlasted their time")
 	}
 	d.node.E2EKey = "" // the server itself refusing: the usual backoff
 	if _, _, err := d.dial(); errors.Is(err, pool.ErrRetrySoon) {
 		t.Fatal("a direct route got the short retries")
+	}
+	mu.Lock()
+	answer = false
+	mu.Unlock()
+	d.mu.Lock()
+	d.silentSince = time.Now().Add(-time.Hour)
+	d.mu.Unlock()
+	if _, _, _ = d.dial(); d.unreachable.Load() {
+		t.Fatal("a direct route was marked blocked")
 	}
 }
 

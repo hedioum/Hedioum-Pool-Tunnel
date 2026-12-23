@@ -110,8 +110,10 @@ func TestRelayOnlyUserIsToldTheServerIsSilent(t *testing.T) {
 	}
 }
 
-// A relay that answers no port at all fails the route after one whole dial, and says so.
-func TestUnreachableRelayFailsTheRoute(t *testing.T) {
+// A relay that answers no port says so; one instant failure (the relay restarting,
+// the phone moving between networks) does not fail the route at once. (The flag that
+// fails it after unreachableAfter is tested in ingress.)
+func TestUnreachableRelayMessage(t *testing.T) {
 	ingress.SetPhysicalDialer(func(string, time.Duration) (net.Conn, error) {
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
 	})
@@ -124,15 +126,20 @@ func TestUnreachableRelayFailsTheRoute(t *testing.T) {
 	r := relayRoute("a", "192.0.2.1")
 	e := &engine{hub: hub, using: &r}
 	for range 300 {
-		if hub.Unreachable() {
+		if hub.DialFailures() > 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !hub.Unreachable() || e.failedDials() < routeDialFailures {
-		t.Fatalf("unreachable %v, failed dials %d", hub.Unreachable(), e.failedDials())
+	if hub.DialFailures() == 0 || hub.Unreachable() || e.failedDials() >= routeDialFailures {
+		t.Fatalf("failures %d, unreachable %v", hub.DialFailures(), hub.Unreachable())
 	}
 	if err := e.unansweredError(); err.Error() != "the relay did not answer on any port" {
+		t.Fatal(err)
+	}
+	d := directRoute("192.0.2.1")
+	e.using = &d
+	if err := e.unansweredError(); err.Error() != "the server did not answer on any port" {
 		t.Fatal(err)
 	}
 }

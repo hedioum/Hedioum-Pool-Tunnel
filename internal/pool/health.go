@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"errors"
 	"log/slog"
 	"math/rand"
 	"slices"
@@ -171,7 +172,9 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 	// Never the last good pipe: with nothing to move to, a bad pipe beats none. One a
 	// look at most, the worst first: no burst of new connections.
 	if len(out) >= len(looks) {
-		return nil
+		// Every pipe is bad alike: only those of the absolute rule are marked, as each
+		// is replaced only once a probe to another port did better.
+		out = slices.DeleteFunc(out, func(s *YamuxSession) bool { return !s.health.lineLoss })
 	}
 	// Those already marked stay marked (retireBad); the one a look is among the others.
 	out = slices.DeleteFunc(out, func(s *YamuxSession) bool { return s.health.avoid.Load() })
@@ -212,21 +215,27 @@ func (np *NodePool) retireBad(now time.Time) int {
 		}
 		if h.bad == 0 { // it looked fine again
 			h.avoid.Store(false)
+			h.lineLoss, h.probed, h.probe = false, time.Time{}, nil
 			continue
 		}
-		if now.Before(h.retireAt) || len(np.retired) >= retiresPerHour {
+		// A probe for it already used the hour's slot (and once it is in, the relative
+		// rule may judge the old pipe against it).
+		probing := !h.probed.IsZero()
+		if now.Before(h.retireAt) || !probing && len(np.retired) >= retiresPerHour {
 			continue
 		}
-		if h.lineLoss && !np.probeBetter(s, now) {
+		if (h.lineLoss || probing) && !np.probeBetter(s, now) {
 			continue
 		}
 		s.SetDraining()
-		np.retired = append(np.retired, now)
+		if !probing {
+			np.retired = append(np.retired, now)
+		}
 		n++
 		slog.Warn("retired: the pipe's path stayed bad", "node", np.Alias, "pool", np.label,
 			"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5), "rtt", h.rtt.Round(time.Millisecond),
 			"age", s.Age().Round(time.Second))
-		if s.wire != nil && s.wire.OnBad != nil {
+		if s.wire != nil && s.wire.OnBad != nil && !probing { // else its probe replaces it
 			go s.wire.OnBad()
 		}
 	}
@@ -235,35 +244,26 @@ func (np *NodePool) retireBad(now time.Time) int {
 
 // probeBetter is for a pipe only the absolute rule found bad, at its moment to be
 // replaced: whether a fresh pipe dialed to another port did better. The first call
-// asks for that pipe (counted in retiresPerHour); then the newest active pipe dialed
-// since is judged: a loss under lossProbeGood says the old pipe's path was bad, more
-// says the line loses alike everywhere, and the old pipe stays (avoided) and is
-// looked at again a retireDelay later. With np.mu held.
+// dials that pipe (counted in retiresPerHour); once the probe was judged, a loss under
+// lossProbeGood says the old pipe's path was bad; more says the line loses alike
+// everywhere, and the old pipe stays (avoided) and is looked at again a retireDelay
+// later. With np.mu held.
 func (np *NodePool) probeBetter(s *YamuxSession, now time.Time) bool {
 	h := &s.health
 	if h.probed.IsZero() {
-		h.probed = now
+		h.probed, h.probe = now, nil
 		np.retired = append(np.retired, now)
-		if s.wire != nil && s.wire.OnProbe != nil {
-			go s.wire.OnProbe()
-		}
 		slog.Info("the pipe's path looks bad: trying another port before replacing it", "node", np.Alias, "pool", np.label,
 			"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5))
-		go np.addProbe()
+		go np.dialProbe(s)
 		return false
 	}
-	if h.probe == nil {
-		for _, p := range np.sessions {
-			if p != s && p.IsActive() && p.bornAt.After(h.probed) && (h.probe == nil || p.bornAt.After(h.probe.bornAt)) {
-				h.probe = p
-			}
-		}
-	}
 	p := h.probe
+	later := func() { h.probed, h.probe, h.retireAt = time.Time{}, nil, now.Add(retireDelay()) }
 	switch {
 	case p == nil || p.IsClosed():
 		if now.Sub(h.probed) > 2*time.Minute { // the probe never came: try again later
-			h.probed, h.probe, h.retireAt = time.Time{}, nil, now.Add(retireDelay())
+			later()
 		}
 		return false
 	case p.health.judged == 0:
@@ -271,17 +271,66 @@ func (np *NodePool) probeBetter(s *YamuxSession, now time.Time) bool {
 	case p.health.avoid.Load() || p.health.bad > 0 || p.health.share >= lossProbeGood:
 		slog.Info("another port loses as much: the line, not the pipe; it stays", "node", np.Alias, "pool", np.label,
 			"pipe", s.id, "probe", p.id, "retransmits", int(p.health.share*100+0.5))
-		h.probed, h.probe, h.retireAt = time.Time{}, nil, now.Add(retireDelay())
+		later()
+		if np.activeCountLocked() > np.maxConnections {
+			p.SetDraining() // no better: the pool goes back to its size
+		}
 		return false
 	}
 	return true // judged, and it loses much less
 }
 
-// addProbe dials one more pipe for probeBetter, beside the pool's own dials.
-func (np *NodePool) addProbe() {
+// remote is the address the pipe's connection reaches (its port); "" when unknown.
+func (ys *YamuxSession) remote() string {
+	if ys.wire == nil || ys.wire.Raw == nil || ys.wire.Raw.RemoteAddr() == nil {
+		return ""
+	}
+	return ys.wire.Raw.RemoteAddr().String()
+}
+
+// dialProbe dials the pipe probeBetter judges, to another port than old's (the dialer
+// tries old's port last, see WireConn.OnProbe). It joins the pool beyond its size if
+// need be: old still carries its streams. A probe that reached old's port after all
+// (no other port answered) is dropped, and old waits for its next moment.
+func (np *NodePool) dialProbe(old *YamuxSession) {
 	np.dialing.Add(1)
 	defer np.dialing.Add(-1)
-	np.gatedDial()
+	if !np.gate.acquire(np.shutdown) {
+		return
+	}
+	reached := false
+	defer func() { np.gate.release(reached) }()
+	if old.wire != nil && old.wire.OnProbe != nil {
+		old.wire.OnProbe()
+	}
+	raw, mimicType, err := np.dialer()
+	if err != nil || raw == nil {
+		if errors.Is(err, ErrRetrySoon) {
+			np.gate.retrySoon()
+		}
+		slog.Warn("the probe of another port failed", "node", np.Alias, "pool", np.label, "err", err)
+		return
+	}
+	reached = true
+	p := NewYamuxSession(raw, np.baseLimitMbps, np.jitterMbps, mimicType, np.lifecycle)
+	p.watched = np.watch
+	p.answers = np.answers
+	np.mu.Lock()
+	defer np.mu.Unlock()
+	switch {
+	case np.stopped() || old.IsClosed() || !old.health.avoid.Load():
+		p.Close()
+	case p.remote() != "" && p.remote() == old.remote():
+		p.Close()
+		slog.Info("the probe reached the same port: no other port to try now", "node", np.Alias, "pool", np.label, "pipe", old.id)
+		old.health.probed, old.health.retireAt = time.Time{}, time.Now().Add(retireDelay())
+	case len(np.sessions) >= maxTotalFactor*np.maxConnections && !np.evictOldestDrainingLocked():
+		p.Close()
+	default:
+		np.sessions = append(np.sessions, p)
+		old.health.probe = p
+		slog.Info("probe dialed", "node", np.Alias, "pool", np.label, "pipe", p.id, "mimic", mimicType, "for", old.id)
+	}
 }
 
 // readTCPStats is tcpStats, replaced in tests.

@@ -129,8 +129,11 @@ type endpointDialer struct {
 	pings   pingPolicy   // how its pipes are kept alive
 	prefer  string       // the port the next dial tries first (redialHere); under mu
 	avoid   string       // the port the next dial tries last (avoidNext); under mu
-	// unreachable: the last whole dial reached no port at all (no handshake began).
+	// unreachable: for unreachableAfter, every whole dial of a relay route reached no
+	// port at all (no handshake began).
 	unreachable atomic.Bool
+	// silentSince is when that run of whole dials began (0: none); under mu.
+	silentSince time.Time
 	// refusedSince is when the run of whole dials refused at the handshake by a relay
 	// began (0: none); under mu. See freshRetry.
 	refusedSince time.Time
@@ -145,7 +148,11 @@ const (
 	// refusedRetryFor is how long a relay route refused at the handshake keeps the
 	// short retries (pool.ErrRetrySoon): a key the relay learns a moment later works
 	// within about 10 s.
-	refusedRetryFor = time.Minute
+	refusedRetryFor = 5 * time.Minute
+	// unreachableAfter is how long a relay route's whole dials must reach no port before
+	// it counts as blocked: an instant failure (the relay restarting, the phone moving
+	// between networks) does not flip the route at once.
+	unreachableAfter = 15 * time.Second
 )
 
 type epHealth struct {
@@ -359,6 +366,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	}
 	order := d.attemptOrder()
 	reached, refused := false, len(order) > 0
+	began := time.Now()
 	for _, ep := range order {
 		session, wire, err := dialWire(ep, d.node.AuthToken, d.cfg, d.certSeen(ep.ServerName), timeout)
 		if err != nil {
@@ -372,7 +380,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		}
 		d.unreachable.Store(false)
 		d.mu.Lock()
-		d.refusedSince = time.Time{}
+		d.refusedSince, d.silentSince = time.Time{}, time.Time{}
 		d.mu.Unlock()
 		d.recordSuccess(ep.Target)
 		if d.failRun.Swap(0) > 0 {
@@ -399,11 +407,27 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	d.failRun.Add(1)
 	// Every port tried and none began a handshake: the route is unreachable (blocked),
 	// not slow; auto need not wait for more dials (LocalHub.Unreachable).
-	d.unreachable.Store(!reached && len(order) >= min(len(d.node.Endpoints), dialMaxAttempts))
+	d.markSilent(!reached && len(order) >= min(len(d.node.Endpoints), dialMaxAttempts), began)
 	if refused && d.node.E2EKey != "" && d.freshRetry(time.Now()) {
 		lastErr = fmt.Errorf("%w: %w", pool.ErrRetrySoon, lastErr)
 	}
 	return nil, "", lastErr
+}
+
+// markSilent notes whether a whole dial that began at began reached no port, and marks
+// a relay route unreachable once such dials went on for unreachableAfter.
+func (d *endpointDialer) markSilent(silent bool, began time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !silent || d.node.E2EKey == "" {
+		d.silentSince = time.Time{}
+		d.unreachable.Store(false)
+		return
+	}
+	if d.silentSince.IsZero() {
+		d.silentSince = began
+	}
+	d.unreachable.Store(time.Since(d.silentSince) >= unreachableAfter)
 }
 
 // freshRetry reports whether a relay route whose every port refused the handshake gets

@@ -96,7 +96,8 @@ func TestLossyPipeIsRetired(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the dialer was not told")
 	}
-	// Loss on every pipe alike is the line's: none is retired.
+	// Loss on every pipe alike is the line's: none is replaced (a pipe losing that much
+	// takes no new streams; it is replaced only once another port did better).
 	np2, pipes2, stats2 := healthPool(t, 2)
 	np2.retireBad(now)
 	for range badLooks {
@@ -105,10 +106,12 @@ func TestLossyPipeIsRetired(t *testing.T) {
 			st.segs += 1000
 			st.retrans += 200
 		}
-		np2.retireBad(now)
+		if np2.retireBad(now.Add(time.Hour)) != 0 {
+			t.Fatal("a pipe was replaced")
+		}
 	}
-	if pipes2[0].health.avoid.Load() || pipes2[1].health.avoid.Load() {
-		t.Fatal("every pipe was retired")
+	if !pipes2[0].IsActive() || !pipes2[1].IsActive() {
+		t.Fatal("a pipe was retired")
 	}
 }
 
@@ -319,94 +322,134 @@ func TestRetireRecoveryAndCap(t *testing.T) {
 	}
 }
 
+// addrConn is a connection that reaches a given address (a port of the server).
+type addrConn struct {
+	net.Conn
+	to net.Addr
+}
+
+func (c addrConn) RemoteAddr() net.Addr { return c.to }
+
+func portAddr(port int) net.Addr { return &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: port} }
+
 // When every loaded pipe loses ~20% the relative rule cannot tell, and the absolute one
-// does: such a pipe takes no new streams after two looks. It is replaced only when a
-// fresh pipe to another port does better; one that loses as much says the line is at
-// fault, and the old pipe stays.
+// does: each such pipe takes no new streams after two looks, even when all of them
+// lose alike. It is replaced only when a fresh pipe dialed to another port does
+// better; one that loses as much says the line is at fault, and the old pipe stays;
+// one that reached the same port (no other answered) is dropped.
 func TestLineLossNeedsABetterProbe(t *testing.T) {
 	for _, c := range []struct {
 		name       string
+		otherPort  bool   // the dialer honours OnProbe
 		probeLoss  uint32 // per 1000 segments
 		wantRetire bool
-	}{{"the probe loses as much", 200, false}, {"the probe does better", 10, true}} {
-		np, pipes, stats := healthPool(t, 3)
-		np.dialer, np.minConnections, np.maxConnections = fakeDialer, 1, 8
-		probed := make(chan struct{}, 1)
-		pipes[0].wire.OnProbe = func() { probed <- struct{}{} }
-		send := func(raw net.Conn, segs, retrans uint32) {
-			st := stats[raw]
-			st.segs += segs
-			st.retrans += retrans
-		}
-		look := func() int {
-			np.mu.Lock()
-			defer np.mu.Unlock()
-			return np.retireBad(time.Now())
-		}
-		look()
-		for range 2 {
-			send(pipes[0].wire.Raw, 1000, 200) // both loaded pipes lose 20%
-			send(pipes[1].wire.Raw, 1000, 210)
-			look()
-		}
-		if !pipes[1].health.avoid.Load() || !pipes[1].health.lineLoss {
-			t.Fatalf("%s: a pipe losing 21%% beside one losing 20%% was not judged", c.name)
-		}
-		send(pipes[0].wire.Raw, 1000, 200)
-		send(pipes[1].wire.Raw, 1000, 210)
-		look() // one a look: now the other
-		if !pipes[0].health.avoid.Load() {
-			t.Fatalf("%s: the second lossy pipe was not judged", c.name)
-		}
-		if got := np.pickFor(nil, ""); got != pipes[2] {
-			t.Fatalf("%s: a new stream went to a lossy pipe", c.name)
-		}
-		// Its moment comes: a probe to another port first, no retire yet.
-		np.mu.Lock()
-		pipes[0].health.retireAt = time.Now().Add(-time.Second)
-		np.mu.Unlock()
-		send(pipes[0].wire.Raw, 1000, 200)
-		send(pipes[1].wire.Raw, 1000, 210)
-		if look() != 0 || !pipes[0].IsActive() {
-			t.Fatalf("%s: retired before a probe", c.name)
-		}
-		select {
-		case <-probed:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: no probe to another port", c.name)
-		}
-		var probe *YamuxSession
-		for range 500 {
-			np.mu.Lock()
-			if len(np.sessions) == 4 {
-				probe = np.sessions[3]
+	}{
+		{"the probe loses as much", true, 200, false},
+		{"the probe does better", true, 10, true},
+		{"the probe reached the same port", false, 10, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			np, pipes, stats := healthPool(t, 2)
+			for i, p := range pipes {
+				p.wire.Raw = addrConn{p.wire.Raw, portAddr(443 + i)}
+				stats[p.wire.Raw] = &fakeStats{rtt: 50 * time.Millisecond}
 			}
+			avoided := false
+			var probeRaw net.Conn
+			np.dialer = func() (*yamux.Session, string, error) {
+				a, b := net.Pipe()
+				t.Cleanup(func() { a.Close(); b.Close() })
+				go func() {
+					srv, err := yamux.Server(b, nil)
+					if err == nil {
+						_, _ = srv.AcceptStream()
+					}
+				}()
+				ys, err := yamux.Client(a, nil)
+				if err != nil {
+					return nil, "", err
+				}
+				port := 443 // pipes[0]'s
+				if avoided && c.otherPort {
+					port = 2200
+				}
+				raw := addrConn{a, portAddr(port)}
+				np.mu.Lock()
+				stats[raw] = &fakeStats{rtt: 50 * time.Millisecond}
+				probeRaw = raw
+				np.mu.Unlock()
+				TrackWire(ys, &WireConn{Raw: raw})
+				return ys, "ssh", nil
+			}
+			np.gate = newDialGate(1, userDialMaxWait)
+			np.minConnections, np.maxConnections = 1, 2
+			pipes[0].wire.OnProbe = func() { avoided = true }
+			send := func(raw net.Conn, segs, retrans uint32) {
+				np.mu.Lock()
+				defer np.mu.Unlock()
+				st := stats[raw]
+				st.segs += segs
+				st.retrans += retrans
+			}
+			look := func() int {
+				send(pipes[0].wire.Raw, 1000, 200) // both loaded pipes lose ~20%
+				send(pipes[1].wire.Raw, 1000, 210)
+				np.mu.Lock()
+				defer np.mu.Unlock()
+				return np.retireBad(time.Now())
+			}
+			np.mu.Lock()
+			np.retireBad(time.Now())
 			np.mu.Unlock()
-			if probe != nil {
-				break
+			for range 3 { // two looks for the worse, one more for the other
+				look()
 			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if probe == nil {
-			t.Fatalf("%s: the probe pipe never came", c.name)
-		}
-		raw, other := net.Pipe()
-		t.Cleanup(func() { raw.Close(); other.Close() })
-		np.mu.Lock()
-		probe.wire = &WireConn{Raw: raw}
-		stats[raw] = &fakeStats{rtt: 50 * time.Millisecond}
-		np.mu.Unlock()
-		for range 2 {
-			send(pipes[0].wire.Raw, 1000, 200)
-			send(pipes[1].wire.Raw, 1000, 210)
-			send(raw, 1000, c.probeLoss)
-			look()
-		}
-		if retired := !pipes[0].IsActive(); retired != c.wantRetire {
-			t.Fatalf("%s: retired %v", c.name, retired)
-		}
-		if !c.wantRetire && !pipes[0].health.retireAt.After(time.Now()) {
-			t.Fatalf("%s: the pipe kept no later moment", c.name)
-		}
+			if !pipes[0].health.avoid.Load() || !pipes[1].health.avoid.Load() || !pipes[0].health.lineLoss {
+				t.Fatal("pipes that all lose 20% were not marked")
+			}
+			np.mu.Lock()
+			pipes[1].health.retireAt = time.Now().Add(time.Hour) // one at a time here
+			pipes[0].health.retireAt = time.Now().Add(-time.Second)
+			np.mu.Unlock()
+			if look() != 0 || !pipes[0].IsActive() {
+				t.Fatal("retired before a probe")
+			}
+			var probe *YamuxSession
+			for range 500 {
+				np.mu.Lock()
+				probe = pipes[0].health.probe
+				probed := !pipes[0].health.probed.IsZero()
+				np.mu.Unlock()
+				if probe != nil || !c.otherPort && !probed {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !c.otherPort {
+				if probe != nil || len(np.sessions) != 2 || !pipes[0].IsActive() {
+					t.Fatal("a probe to the same port was kept")
+				}
+				return
+			}
+			if probe == nil || len(np.sessions) != 3 || probe.remote() == pipes[0].remote() {
+				t.Fatalf("no probe to another port: %v", probe)
+			}
+			np.mu.Lock()
+			raw := probeRaw
+			np.mu.Unlock()
+			for range 3 {
+				send(raw, 1000, c.probeLoss)
+				look()
+			}
+			if retired := !pipes[0].IsActive(); retired != c.wantRetire {
+				t.Fatalf("retired %v", retired)
+			}
+			if !c.wantRetire && (!pipes[0].health.retireAt.After(time.Now()) || probe.IsActive()) {
+				t.Fatal("the pipe kept no later moment, or the pool kept its extra pipe")
+			}
+			if c.wantRetire && len(np.retired) != 1 {
+				t.Fatalf("the replacement took %d of the hour's slots", len(np.retired))
+			}
+		})
 	}
 }

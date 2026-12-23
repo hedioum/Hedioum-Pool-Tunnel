@@ -23,7 +23,7 @@ type dialGate struct {
 }
 
 // ErrRetrySoon marks a dial that failed in a way soon over: a relay that refused a key
-// it may learn within a moment. The gate then waits 2 s, 4 s, then 6 s at most (±20%),
+// it may learn within a moment (the dialer marks only the first minutes of a refusal run). The gate then waits 2 s, 4 s, then 6 s at most (±20%),
 // so the key works within about 10 s, instead of up to its full wait.
 var ErrRetrySoon = errors.New("retry soon")
 
