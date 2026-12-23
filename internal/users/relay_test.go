@@ -144,7 +144,7 @@ func TestRelayedDeviceLimitAndOneDeviceAcrossRoutes(t *testing.T) {
 	if st := a.Allow(); st != OK {
 		t.Fatalf("first device: %s", st)
 	}
-	_, done := a.Track(&trackConn{})
+	_, done, _ := a.Track(&trackConn{})
 	b := m.Relayed(via, "one", devB, "")
 	if st := b.Allow(); st != Devices {
 		t.Fatalf("a second device behind the relay: %s", st)
@@ -180,7 +180,7 @@ func TestRelayedQuotaAndClose(t *testing.T) {
 	via := m.Open(relayKey, "198.51.100.2", nil)
 	s := m.Relayed(via, "small", devA, "")
 	c1 := &trackConn{}
-	conn, done := s.Track(c1)
+	conn, done, _ := s.Track(c1)
 	_, _ = conn.Write(make([]byte, 6))
 	_, _ = conn.Read(make([]byte, 6))
 	m.Enforce()
@@ -197,7 +197,7 @@ func TestRelayedQuotaAndClose(t *testing.T) {
 	// More quota, then out again: the new stream is closed too.
 	m.Update([]config.User{{Name: "small", Key: aliKey, QuotaBytes: 20}})
 	c2 := &trackConn{}
-	conn, done = s.Track(c2)
+	conn, done, _ = s.Track(c2)
 	_, _ = conn.Write(make([]byte, 10))
 	m.Enforce()
 	if c2.closed.Load() != 1 {
@@ -216,7 +216,7 @@ func TestRelayedRemovedUserAndRouteChange(t *testing.T) {
 	via := m.Open(relayKey, "198.51.100.2", nil)
 	s := m.Relayed(via, "ali", devA, "")
 	c := &trackConn{}
-	_, done := s.Track(c)
+	_, done, _ := s.Track(c)
 	defer done()
 	var directClosed atomic.Bool
 	m.Open(aliKey, "192.0.2.1", func() { directClosed.Store(true) })
@@ -241,7 +241,7 @@ func TestRelayedRemovedUserAndRouteChange(t *testing.T) {
 	m.Update([]config.User{{Name: "ali", Key: aliKey}})
 	s = m.Relayed(via, "ali", devA, "")
 	c3 := &trackConn{}
-	_, done3 := s.Track(c3)
+	_, done3, _ := s.Track(c3)
 	defer done3()
 	m.Update(nil)
 	if c3.closed.Load() != 1 || m.Relayed(via, "ali", devA, "") != nil {
@@ -255,7 +255,7 @@ func TestRelayedSessionReleased(t *testing.T) {
 	via := m.Open(relayKey, "198.51.100.2", nil)
 	idle := m.Relayed(via, "ali", devA, "")
 	busy := m.Relayed(via, "ali", devB, "")
-	_, done := busy.Track(&trackConn{})
+	_, done, _ := busy.Track(&trackConn{})
 	defer done()
 	old := time.Now().Add(-time.Hour).UnixNano()
 	idle.active.Store(old)
@@ -356,5 +356,50 @@ func TestAccountRoutes(t *testing.T) {
 	}
 	if info := m.Info(config.User{Name: "only", Key: onlyKey, Routes: config.RoutesRelay}); len(info.TokenRoutes) != 1 {
 		t.Fatalf("user info routes: %+v", info.TokenRoutes)
+	}
+}
+
+// A device behind a relay that went quiet gives up its slot; coming back on the same
+// session it must win a slot again, not keep the old one beside the new holder.
+func TestRelayedQuietDeviceLosesSlot(t *testing.T) {
+	m := New(master, []config.User{{Name: "one", Key: aliKey, MaxDevices: 1}}, "")
+	m.SetRelays([]config.Relay{testRelay})
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	a := m.Relayed(via, "one", devA, "")
+	if a.Allow() != OK {
+		t.Fatal("first device refused")
+	}
+	a.active.Store(time.Now().Add(-70 * time.Second).UnixNano()) // quiet past the window
+	b := m.Relayed(via, "one", devB, "")
+	if st := b.Allow(); st != OK {
+		t.Fatalf("the slot of a quiet device was not free: %s", st)
+	}
+	if again := m.Relayed(via, "one", devA, ""); again != a {
+		t.Fatal("the quiet device got a new session")
+	}
+	if st := a.Allow(); st != Devices {
+		t.Fatalf("the device that came back kept its old slot: %s", st)
+	}
+}
+
+// A user removed between finding the session and tracking the stream: the stream is
+// not taken.
+func TestRelayedTrackAfterRemoval(t *testing.T) {
+	m := relayBook(t)
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	s := m.Relayed(via, "ali", devA, "")
+	m.Update(nil)
+	if _, done, ok := s.Track(&trackConn{}); ok {
+		done()
+		t.Fatal("a stream was tracked on a removed user's session")
+	}
+	m.Update([]config.User{newUser("ali", aliKey)})
+	if _, _, ok := s.Track(&trackConn{}); ok {
+		t.Fatal("a stale session came back with the user")
+	}
+	if _, done, ok := m.Relayed(via, "ali", devA, "").Track(&trackConn{}); !ok {
+		t.Fatal("a fresh session refused its stream")
+	} else {
+		done()
 	}
 }

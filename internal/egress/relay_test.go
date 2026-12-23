@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/securestream"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
@@ -25,6 +26,8 @@ const (
 	rHome  = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 	rSmall = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 	rRelay = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+	rOld   = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+	rOne   = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
 	rDev   = "0102030405060708090a0b0c0d0e0f10"
 )
 
@@ -42,17 +45,23 @@ func relayFixture(t *testing.T) string {
 		{Name: "only", Key: rOnly, Routes: config.RoutesRelay},
 		{Name: "home", Key: rHome, Routes: config.RoutesDirect},
 		{Name: "small", Key: rSmall, QuotaBytes: 1},
+		{Name: "old", Key: rOld, Expires: time.Now().Add(-time.Hour)},
+		{Name: "one", Key: rOne, MaxDevices: 1},
 	}
 	if err := config.SaveUsers(rOwner, list); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.SaveRelays(rOwner, list, []config.Relay{rTehran}); err != nil {
+	if err := config.SaveRelayFile(rOwner, list, config.RelayFile{Relays: []config.Relay{rTehran}, DirectHost: "198.51.100.9"}); err != nil {
 		t.Fatal(err)
 	}
 	masterKey = rOwner
 	accounts = users.New(rOwner, list, usagePath())
-	t.Cleanup(func() { accounts = nil })
-	accounts.SetDirect(pairing.Route{Host: "198.51.100.9", Endpoints: map[string]int{"ssh": 22}})
+	oldSet := authedSources
+	authedSources = netx.NewTrustSet()
+	t.Cleanup(func() { authedSources = oldSet })
+	oldBase := directBase
+	directBase = pairing.Route{Kind: pairing.RouteDirect, Endpoints: map[string]int{"ssh": 22}}
+	t.Cleanup(func() { accounts, directBase = nil, oldBase })
 	reloadRelays()
 	used := accounts.Open(rSmall, "192.0.2.9", nil)
 	_, _ = used.Conn(nopConn{}).Write([]byte("xx"))
@@ -160,6 +169,12 @@ func TestRelayEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the relay's key did not open a pipe: %v", err)
 	}
+	// The relay's address is trusted once it logged in (evicted last, no SSH penalty).
+	for end := time.Now().Add(5 * time.Second); !authedSources.Has(netx.SourceKey("127.0.0.1")); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the relay's address is not trusted")
+		}
+	}
 
 	// Sync.
 	s, _ := relay.Open()
@@ -179,7 +194,7 @@ func TestRelayEndToEnd(t *testing.T) {
 			t.Fatalf("sync carried the key of %s", u.Name)
 		}
 	}
-	if got["ali"] != rAli || got["only"] != rOnly || got["small"] != rSmall || len(got) != 3 {
+	if got["ali"] != rAli || got["only"] != rOnly || got["small"] != rSmall || got["old"] != rOld || len(got) != 5 {
 		t.Fatalf("sync users %v", got)
 	}
 	s, _ = relay.Open()
@@ -210,13 +225,35 @@ func TestRelayEndToEnd(t *testing.T) {
 	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "small"}) {
 		t.Fatal("a user out of quota got a stream through the relay")
 	}
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "old"}); err != nil || a.State != users.Expired {
+		t.Fatalf("an expired user is not told why: %+v %v", a, err)
+	}
+	if asSpeedWorks(t, relay, tunproto.AsHeader{User: "old"}) {
+		t.Fatal("an expired user got a stream through the relay")
+	}
+	// Device limit: two devices of "one" behind the relay; the second is refused and
+	// told why, the first keeps working.
+	one1 := tunproto.AsHeader{User: "one", Device: rDev}
+	one2 := tunproto.AsHeader{User: "one", Device: "1112131415161718191a1b1c1d1e1f20"}
+	if !asSpeedWorks(t, relay, one1) {
+		t.Fatal("the first device of a one-device user was refused")
+	}
+	if asSpeedWorks(t, relay, one2) {
+		t.Fatal("a second device got in through the relay")
+	}
+	if a, err := asAccount(t, relay, one2); err != nil || a.State != users.Devices {
+		t.Fatalf("the second device is not told why: %+v %v", a, err)
+	}
+	if !asSpeedWorks(t, relay, one1) {
+		t.Fatal("the first device lost its slot")
+	}
 	for _, name := range []string{"nobody", "home"} {
 		if _, err := asAccount(t, relay, tunproto.AsHeader{User: name}); err == nil {
 			t.Fatalf("%s was carried through the relay", name)
 		}
 	}
 	// No admin, device or nested relay frames inside a relayed stream.
-	for _, inner := range []byte{tunproto.StreamAdmin, tunproto.StreamAs, tunproto.StreamRelaySync} {
+	for _, inner := range []byte{tunproto.StreamAdmin, tunproto.StreamDevice, tunproto.StreamAs, tunproto.StreamRelaySync} {
 		st := openAs(t, relay, ali)
 		_, _ = st.Write([]byte{inner})
 		_ = tunproto.WriteJSON(st, users.AdminRequest{Op: "list"})
@@ -291,33 +328,42 @@ func TestRelayFramesOnlyFromRelays(t *testing.T) {
 	}
 }
 
-func TestDirectRouteAndLearnedHost(t *testing.T) {
+func TestDirectRoute(t *testing.T) {
+	dir := t.TempDir()
+	defer config.OverridePath(filepath.Join(dir, "hedioum.json"))()
 	cfg := &config.AppConfig{Mimics: []config.MimicListener{{Type: "ssh", Port: 22}, {Type: "tls", Port: 443, ServerName: "www.example.com"}}}
 	r := directRoute(cfg)
 	if r.Kind != pairing.RouteDirect || r.Host != "" || r.SNI != "www.example.com" || r.Endpoints["tls"] != 443 || r.Endpoints["ssh"] != 22 {
 		t.Fatalf("direct route %+v", r)
 	}
+	masterKey = rOwner
 	accounts = users.New(rOwner, nil, "")
-	defer func() { accounts = nil }()
-	accounts.SetDirect(r)
-	learnDirectHost(&net.TCPAddr{IP: net.ParseIP("10.0.0.5")})
+	oldBase := directBase
+	defer func() { accounts, directBase = nil, oldBase }()
+	// No domain, no address from the CLI: no direct address is told.
+	startRelays(cfg)
 	if accounts.Direct().Host != "" {
-		t.Fatal("a private address was learned")
+		t.Fatalf("direct host %q from nowhere", accounts.Direct().Host)
 	}
-	learnDirectHost(&net.TCPAddr{IP: net.ParseIP("2a01:4f8::1")})
-	learnDirectHost(&net.TCPAddr{IP: net.ParseIP("::ffff:198.51.10.20")})
-	if h := accounts.Direct().Host; h != "198.51.10.20" {
-		t.Fatalf("learned %q, want the IPv4 address", h)
+	// The address the owner gave relays add.
+	if err := config.SaveRelayFile(rOwner, nil, config.RelayFile{Relays: []config.Relay{rTehran}, DirectHost: "198.51.100.9"}); err != nil {
+		t.Fatal(err)
 	}
-	learnDirectHost(&net.TCPAddr{IP: net.ParseIP("2a01:4f8::2")})
-	if h := accounts.Direct().Host; h != "198.51.10.20" {
-		t.Fatal("IPv6 replaced IPv4")
+	reloadRelays()
+	if h := accounts.Direct().Host; h != "198.51.100.9" {
+		t.Fatalf("direct host %q", h)
+	}
+	// Removing a relay keeps it; a domain wins over it.
+	if err := config.SaveRelays(rOwner, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := config.LoadRelayFile(); f.DirectHost != "198.51.100.9" {
+		t.Fatal("SaveRelays lost the direct host")
 	}
 	cfg.Domain = "f.example.com"
-	accounts.SetDirect(directRoute(cfg))
-	learnDirectHost(&net.TCPAddr{IP: net.ParseIP("198.51.10.21")})
+	startRelays(cfg)
 	if h := accounts.Direct().Host; h != "f.example.com" {
-		t.Fatalf("the domain was replaced by %q", h)
+		t.Fatalf("the domain lost to %q", h)
 	}
 }
 

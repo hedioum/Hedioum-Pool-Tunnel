@@ -12,36 +12,61 @@ import (
 // MaxRelays bounds the relays of one foreign: every login tries every key.
 const MaxRelays = 64
 
-type relayFile struct {
+// RelayFile is what the relays file holds.
+type RelayFile struct {
 	Relays []Relay `json:"relays"`
+	// DirectHost is this foreign's public address as the owner last gave it to the
+	// CLI (relays add, the address in the relay token). Without a domain it is what
+	// the apps are told for the direct route; the running server does not know its
+	// public address otherwise.
+	DirectHost string `json:"direct_host,omitempty"`
 }
 
-// LoadRelays reads the relays file; a missing file is no relays.
-func LoadRelays() ([]Relay, error) {
+// LoadRelayFile reads the relays file; a missing file is no relays.
+func LoadRelayFile() (RelayFile, error) {
+	var f RelayFile
 	b, err := os.ReadFile(RelaysPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return f, nil
 	}
 	if err != nil {
-		return nil, err
+		return f, err
 	}
-	var f relayFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("%s is damaged: %w", RelaysPath(), err)
+		return RelayFile{}, fmt.Errorf("%s is damaged: %w", RelaysPath(), err)
 	}
-	return f.Relays, nil
+	return f, nil
 }
 
-// SaveRelays checks the relays against the master key and the users and writes them
-// atomically (0600), next to the users.
+// LoadRelays reads the relays; a missing file is no relays.
+func LoadRelays() ([]Relay, error) {
+	f, err := LoadRelayFile()
+	return f.Relays, err
+}
+
+// SaveRelays replaces the relays in the relays file, keeping its DirectHost.
 func SaveRelays(master string, users []User, list []Relay) error {
-	if err := ValidateRelays(master, users, list); err != nil {
+	f, err := LoadRelayFile()
+	if err != nil {
+		f = RelayFile{}
+	}
+	f.Relays = list
+	return SaveRelayFile(master, users, f)
+}
+
+// SaveRelayFile checks the relays against the master key and the users and writes
+// the file atomically (0600), next to the users.
+func SaveRelayFile(master string, users []User, f RelayFile) error {
+	if err := ValidateRelays(master, users, f.Relays); err != nil {
 		return fmt.Errorf("not saved: %w", err)
 	}
-	if list == nil {
-		list = []Relay{}
+	if h := f.DirectHost; h != "" && net.ParseIP(h) == nil && !validHostName(h) {
+		return fmt.Errorf("not saved: %q is not a host name or address", h)
 	}
-	b, err := json.MarshalIndent(relayFile{Relays: list}, "", "  ")
+	if f.Relays == nil {
+		f.Relays = []Relay{}
+	}
+	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
 	}

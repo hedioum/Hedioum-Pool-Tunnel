@@ -525,7 +525,6 @@ func handleIncomingConnection(conn, raw net.Conn, m mimic.ServerMimic, label str
 		return
 	}
 	authedSources.Add(netx.SourceKey(clientIP))
-	learnDirectHost(raw.LocalAddr())
 	netx.SetKeepAlive(raw) // a hub's pipe: the tunnel's keep-alive from now on
 
 	// 2. Elevate the authenticated, decrypted connection to a Yamux server.

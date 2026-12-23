@@ -71,23 +71,26 @@ func cmdRelays(args []string) {
 		if err != nil {
 			fail("%v", err)
 		}
-		saveRelays(cfg, append(list, r))
+		ip := publicIPOr(*f.publicIP)
+		// The address in the relay token is also what the apps are told for this
+		// server itself when it has no domain (the running server cannot tell).
+		saveRelays(cfg, append(list, r), ip)
 		color.Green("[✓] Relay %s added.", r.Name)
-		printRelayToken(cfg, r, *f.publicIP, !*f.noQR)
+		printRelayToken(cfg, r, ip, !*f.noQR)
 	case "show":
 		name, f := relayFlags("show", args)
 		i := config.RelayIndex(list, name)
 		if i < 0 {
 			fail("no relay called %q", name)
 		}
-		printRelayToken(cfg, list[i], *f.publicIP, !*f.noQR)
+		printRelayToken(cfg, list[i], publicIPOr(*f.publicIP), !*f.noQR)
 	case "remove", "rm", "delete":
 		name, _ := relayFlags("remove", args)
 		i := config.RelayIndex(list, name)
 		if i < 0 {
 			fail("no relay called %q", name)
 		}
-		saveRelays(cfg, slices.Delete(list, i, i+1))
+		saveRelays(cfg, slices.Delete(list, i, i+1), "")
 		color.Green("[✓] Relay %s removed; its pipes close and its token no longer works.", name)
 	default:
 		color.Red("[x] Unknown relays command %q", op)
@@ -180,10 +183,19 @@ func parseRelayPorts(s string, cfg *config.AppConfig) (map[string]int, error) {
 	return out, nil
 }
 
-func saveRelays(cfg *config.AppConfig, list []config.Relay) {
+// saveRelays writes the relays; a directHost other than "" replaces the file's.
+func saveRelays(cfg *config.AppConfig, list []config.Relay, directHost string) {
 	ul, err := config.LoadUsers()
+	var f config.RelayFile
 	if err == nil {
-		err = config.SaveRelays(cfg.AuthToken, ul, list)
+		f, err = config.LoadRelayFile()
+	}
+	if err == nil {
+		f.Relays = list
+		if directHost != "" {
+			f.DirectHost = directHost
+		}
+		err = config.SaveRelayFile(cfg.AuthToken, ul, f)
 	}
 	if err != nil {
 		fail("%v", err)
@@ -241,9 +253,9 @@ func publicIPOr(publicIP string) string {
 }
 
 // printRelayToken prints the token the relay box is set up with: this foreign's own
-// address and ports, with the relay's key.
+// address (publicIP) and ports, with the relay's key.
 func printRelayToken(cfg *config.AppConfig, r config.Relay, publicIP string, qr bool) {
-	token := foreignPairingTokenFor(cfg, publicIPOr(publicIP), r.Key)
+	token := foreignPairingTokenFor(cfg, publicIP, r.Key)
 	fmt.Printf("\nApps reach the relay at %s (%s).\n\nRelay token of %s (on the relay box: hedioum-tunnel setup-relay --token TOKEN):\n\n%s\n",
 		relayAddrs(r), formatPorts(r.Eps), r.Name, token)
 	if qr {

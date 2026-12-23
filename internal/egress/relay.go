@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
@@ -25,10 +24,13 @@ import (
 // the addresses a relay advertises to the apps are not trusted, as the foreign never
 // sees them.
 
+// directBase is the direct route from the configuration (its host is the domain).
+var directBase pairing.Route
+
 // startRelays loads the relays, tells the users what the direct route is, and
 // follows the relays file. The users must be loaded.
 func startRelays(cfg *config.AppConfig) {
-	accounts.SetDirect(directRoute(cfg))
+	directBase = directRoute(cfg)
 	reloadRelays()
 	go watchFile(config.RelaysPath(), reloadRelays)
 }
@@ -36,20 +38,25 @@ func startRelays(cfg *config.AppConfig) {
 // reloadRelays reads the relays file; a file that cannot be used leaves the relays
 // as they are.
 func reloadRelays() {
-	list, err := config.LoadRelays()
+	f, err := config.LoadRelayFile()
 	if err == nil {
 		var ul []config.User
 		if ul, err = config.LoadUsers(); err == nil {
-			err = config.ValidateRelays(masterKey, ul, list)
+			err = config.ValidateRelays(masterKey, ul, f.Relays)
 		}
 	}
 	if err != nil {
 		slog.Warn("the relays file cannot be used; relays unchanged", "path", config.RelaysPath(), "err", err)
 		return
 	}
-	accounts.SetRelays(list)
-	if len(list) > 0 {
-		slog.Info("relays loaded", "count", len(list))
+	direct := directBase
+	if direct.Host == "" {
+		direct.Host = f.DirectHost
+	}
+	accounts.SetDirect(direct)
+	accounts.SetRelays(f.Relays)
+	if len(f.Relays) > 0 {
+		slog.Info("relays loaded", "count", len(f.Relays), "direct_host", direct.Host)
 	}
 }
 
@@ -70,7 +77,8 @@ func watchFile(path string, reload func()) {
 }
 
 // directRoute is how the apps reach this foreign itself: the domain when there is
-// one (else the address learned from the pipes, see learnDirectHost), the TLS server
+// one (else the relays file's DirectHost, see reloadRelays; with neither, the apps
+// are told no direct address and keep the one their token names), the TLS server
 // name, and the public mimic ports (front-proxied listeners keep theirs).
 func directRoute(cfg *config.AppConfig) pairing.Route {
 	eps := map[string]int{}
@@ -85,51 +93,6 @@ func directRoute(cfg *config.AppConfig) pairing.Route {
 		}
 	}
 	return pairing.Route{Kind: pairing.RouteDirect, Host: cfg.Domain, SNI: sni, Endpoints: eps}
-}
-
-var directMu sync.Mutex
-
-// learnDirectHost takes the address a pipe reached as the foreign's public address
-// for the direct route, when the configuration names no domain: the first public
-// one, IPv4 over IPv6. Behind a NAT the local address is private and nothing is
-// learned; the apps then keep the address their token names.
-func learnDirectHost(a net.Addr) {
-	ta, ok := a.(*net.TCPAddr)
-	if !ok || accounts == nil || !publicAddr(ta.IP) {
-		return
-	}
-	ip := ta.IP
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	}
-	directMu.Lock()
-	defer directMu.Unlock()
-	d := accounts.Direct()
-	if d == nil {
-		return
-	}
-	if d.Host != "" {
-		cur := net.ParseIP(d.Host)
-		if cur == nil || cur.To4() != nil || ip.To4() == nil {
-			return // a domain, an IPv4 address already, or IPv6 for IPv6
-		}
-	}
-	next := *d
-	next.Host = ip.String()
-	accounts.SetDirect(next)
-}
-
-// publicAddr reports whether ip is a public internet address.
-func publicAddr(ip net.IP) bool {
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return false
-	}
-	for _, n := range deniedNets {
-		if n.Contains(ip) {
-			return false
-		}
-	}
-	return true
 }
 
 // serveRelayStream serves a stream on a relay's own pipe: the relayed app streams
@@ -165,8 +128,11 @@ func handleAsStream(stream net.Conn, via *users.Session) {
 		slog.Debug("a relay named a user it may not carry", "relay", via.Relay(), "user", h.User)
 		return
 	}
-	conn, done := acct.Track(stream)
+	conn, done, ok := acct.Track(stream)
 	defer done()
+	if !ok {
+		return
+	}
 	inner, err := tunproto.ReadStreamType(conn)
 	if err != nil {
 		return

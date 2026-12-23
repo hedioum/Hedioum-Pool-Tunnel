@@ -112,6 +112,9 @@ relay never resolves names or dials the internet.
   server's), `--sni` the TLS name the apps send to it. Every user's token (`users show`) and
   account answer then lists the relay as a route; apps of v0.14 learn a relay added later on
   their next connect. Older apps keep using the first route of the token.
+- **This server's address for the apps:** the domain when there is one, else the address in
+  the last relay token (`relays add`, auto-detected or `--public-ip`). It is kept in
+  `relays.json` as `direct_host`.
 - **Routes per user:** `all` (default: this server first, then every relay), `relay` (only
   relays: the token never names this server, and the user's key does not open it directly:
   such a connection meets the decoy) or `direct` (never through a relay).

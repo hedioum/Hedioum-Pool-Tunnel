@@ -415,7 +415,13 @@ func (m *Manager) Relayed(via *Session, name, device, src string) *Session {
 		dev = "relay:" + via.relay.cfg.Name // an app the relay could not place: one device per relay
 	}
 	if s := u.relayed[dev]; s != nil {
-		s.active.Store(time.Now().UnixNano()) // not released before its stream is tracked
+		now := time.Now()
+		if !s.inUse(now.Add(-activeWindow).UnixNano()) {
+			// The device went quiet (its pings end at the relay) and stopped counting:
+			// it has to win a device slot again, as on a new pipe.
+			s.admitted.Store(false)
+		}
+		s.active.Store(now.UnixNano()) // not released before its stream is tracked
 		return s
 	}
 	s := &Session{m: m, u: u, name: u.cfg.Name, usage: u.usage, ip: ip, device: dev, named: named,
@@ -430,12 +436,18 @@ func (m *Manager) Relayed(via *Session, name, device, src string) *Session {
 
 // Track registers one stream of a relayed session: the returned conn counts the
 // user's traffic, and done must be called when the stream ends. Closing the session
-// (the user removed or out) closes its streams, never the relay's pipe.
-func (s *Session) Track(c net.Conn) (net.Conn, func()) {
+// (the user removed or out) closes its streams, never the relay's pipe. ok is false
+// when the session was dropped since Relayed returned it (the user removed, or no
+// longer allowed on relays): the stream must not be served.
+func (s *Session) Track(c net.Conn) (conn net.Conn, done func(), ok bool) {
 	if s == nil || !s.relayed {
-		return s.Conn(c), func() {}
+		return s.Conn(c), func() {}, true
 	}
 	s.m.mu.Lock()
+	if s.m.byName[s.name] != s.u || s.u.relayed[s.device] != s {
+		s.m.mu.Unlock()
+		return nil, func() {}, false
+	}
 	s.streams[c] = struct{}{}
 	s.open.Add(1)
 	s.m.mu.Unlock()
@@ -449,7 +461,7 @@ func (s *Session) Track(c net.Conn) (net.Conn, func()) {
 			s.m.mu.Unlock()
 			s.active.Store(time.Now().UnixNano())
 		})
-	}
+	}, true
 }
 
 // inUse reports whether the session counts as a device in use: it received something
