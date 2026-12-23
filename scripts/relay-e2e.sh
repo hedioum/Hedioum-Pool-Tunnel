@@ -91,10 +91,13 @@ on relay 'printf "10.10.34.36 www.example.com example.com api.ipify.org\n" >>/et
 check "the relay cannot reach the internet itself" on relay '! curl -m 5 -fsS -o /dev/null https://1.1.1.1/'
 full && check "the relay keeps its users across restarts" eventually 30 on relay 'ls /var/lib/hedioum/relay-users-nl.json && [ $(stat -c %a /var/lib/hedioum/relay-users-nl.json) = 600 ]'
 
-fp() { on client "ssh-keyscan -t ed25519 -p 22 $1 2>/dev/null | ssh-keygen -lf -" | awk '{print $2}'; }
+# The SSH host key a client sees on HOST:PORT (a few tries: keyscan gives up fast).
+fp() { local f; for _ in 1 2 3 4 5; do
+	f=$(on client "ssh-keyscan -T 5 -t ed25519 -p ${2:-22} $1 2>/dev/null | ssh-keygen -lf -" | awk '{print $2}')
+	[ -n "$f" ] && { echo "$f"; return; }; sleep 2; done; }
 RFP=$(fp "$RIP") FFP=$(fp "$FIP")
 check "the relay shows its own SSH host key" differ "$RFP" "$FFP"
-check "a stranger on the relay's SSH port meets the relay's sshd" on client "ssh-keyscan -p 2022 $RIP 2>/dev/null | ssh-keygen -lf - | grep -qF '$RFP'"
+check "a stranger on the relay's SSH port meets the relay's own sshd" same "$RFP" "$(fp "$RIP" 2022)"
 check "status names the upstream" eventually 20 on relay 'hedioum-tunnel status --users | grep -E "^nl "'
 check "the relay logged no panic" on relay '! journalctl -u hedioum --no-pager | grep -i "panic"'
 
