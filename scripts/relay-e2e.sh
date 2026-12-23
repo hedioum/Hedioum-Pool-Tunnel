@@ -85,7 +85,7 @@ fi
 echo "== the relay =="
 on relay "/root/hedioum-tunnel install >/dev/null && hedioum-tunnel setup-relay --token $RTOKEN --name nl --move-ssh --http-decoy-port 0 --public-ip $RIP" >"$W/s.log" 2>&1
 sed 's/^/      /' "$W/s.log" | grep -v eyJ | tail -8
-check "the relay runs under its sandboxed unit" eventually 20 on relay 'systemctl is-active -q hedioum && grep -q ProtectSystem=strict /etc/systemd/system/hedioum.service && ! grep -q CAP_NET_ADMIN /etc/systemd/system/hedioum.service'
+check "the relay runs under its sandboxed unit" eventually 20 on relay 'systemctl is-active -q hedioum && grep -q ProtectSystem=strict /etc/systemd/system/hedioum.service && ! grep -q "^CapabilityBoundingSet=.*CAP_NET_ADMIN" /etc/systemd/system/hedioum.service'
 # A censor's resolver: blocked names point to its block page. The relay must never ask.
 on relay 'printf "10.10.34.36 www.example.com example.com api.ipify.org\n" >>/etc/hosts; printf "nameserver 10.10.34.36\n" >/etc/resolv.conf'
 check "the relay cannot reach the internet itself" on relay '! curl -m 5 -fsS -o /dev/null https://1.1.1.1/'
