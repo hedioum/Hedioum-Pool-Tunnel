@@ -272,6 +272,57 @@ func TestCloseBeforeWrite(t *testing.T) {
 	}
 }
 
+// A peer that takes the hello and never answers: Close ends the waiting Write at once,
+// and without a Close the handshake gives up after handshakeTimeout.
+func TestHandshakeWithNoReply(t *testing.T) {
+	silent := func() (net.Conn, net.Conn) {
+		a, b := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, b) }() // reads everything, answers nothing
+		return a, b
+	}
+	a, b := silent()
+	defer b.Close()
+	c := Client(a, userKey, relayID, nil)
+	wrote := make(chan error, 1)
+	go func() { _, err := c.Write([]byte{typeTCP, 1, 2, 3}); wrote <- err }()
+	time.Sleep(50 * time.Millisecond) // the handshake waits for the reply
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	for _, ch := range []chan error{closed, wrote} {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close during a handshake with no reply hangs")
+		}
+	}
+
+	a, b = silent()
+	defer b.Close()
+	c = Client(a, userKey, relayID, nil)
+	c.hsTimeout = 100 * time.Millisecond
+	go func() { _, err := c.Write([]byte{typeTCP}); wrote <- err }()
+	select {
+	case err := <-wrote:
+		if err == nil {
+			t.Fatal("a handshake with no reply succeeded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the handshake has no deadline")
+	}
+	c.Close()
+}
+
+// CloseWrite before the first Write is an error: no half-closed stream without a handshake.
+func TestCloseWriteBeforeWrite(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	c := Client(a, userKey, relayID, nil)
+	if err := c.CloseWrite(); !errors.Is(err, ErrCloseWriteFirst) {
+		t.Fatalf("CloseWrite before Write: %v", err)
+	}
+	c.Close()
+}
+
 // pair is a connected TCP pair on loopback (a stream as a pipe of the pool carries).
 func pair(b *testing.B) (net.Conn, net.Conn) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

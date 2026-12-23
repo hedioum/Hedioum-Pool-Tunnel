@@ -33,6 +33,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -109,8 +110,10 @@ func sessionKeys(shared, mk []byte, transcript ...[]byte) (c2s, s2c []byte) {
 type Conn struct {
 	raw net.Conn
 
-	// client only: the handshake runs on the first Write.
-	start     sync.Once
+	// client only: the handshake runs on the first Write. state is stIdle, stShaking
+	// (the handshake runs) or stReady (ready is closed, err set).
+	state     atomic.Int32
+	hsTimeout time.Duration // handshakeTimeout; shorter in tests
 	ready     chan struct{}
 	err       error
 	clientKey []byte // mac key
@@ -154,8 +157,20 @@ func newState(key []byte) cipherState {
 // key, relayID the id of the relay the stream goes through, device the app's device id
 // (nil: none).
 func Client(raw net.Conn, key, relayID string, device []byte) *Conn {
-	return &Conn{raw: raw, ready: make(chan struct{}), clientKey: macKey(key), relayID: relayID, device: device}
+	return &Conn{raw: raw, ready: make(chan struct{}), hsTimeout: handshakeTimeout, clientKey: macKey(key), relayID: relayID, device: device}
 }
+
+const (
+	stIdle int32 = iota
+	stShaking
+	stReady
+)
+
+// handshakeTimeout bounds waiting for the foreign's reply to the hello.
+const handshakeTimeout = 12 * time.Second
+
+// ErrCloseWriteFirst: CloseWrite came before any Write, so the layer never started.
+var ErrCloseWriteFirst = errors.New("e2e: CloseWrite before the first Write")
 
 func (c *Conn) handshake(t byte) error {
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -170,7 +185,10 @@ func (c *Conn) handshake(t byte) error {
 		return err
 	}
 	reply := make([]byte, replyLen)
-	if _, err := io.ReadFull(c.raw, reply); err != nil {
+	_ = c.raw.SetReadDeadline(time.Now().Add(c.hsTimeout))
+	_, err = io.ReadFull(c.raw, reply)
+	_ = c.raw.SetReadDeadline(time.Time{})
+	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return ErrAuth // the foreign refused the hello, or the relay cut it
 		}
@@ -228,7 +246,7 @@ func Server(raw net.Conn, t byte, key, relayID string) (*Conn, []byte, error) {
 	}
 	c2s, s2c := sessionKeys(shared, mk, []byte(relayID), tb, hello, reply)
 	c := &Conn{raw: raw, ready: make(chan struct{})}
-	c.start.Do(func() {}) // nothing lazy on this side
+	c.state.Store(stReady) // nothing lazy on this side
 	close(c.ready)
 	c.wseal, c.ropen = newState(s2c), newState(c2s)
 	kind, data, err := c.readRecord()
@@ -289,13 +307,14 @@ func (c *Conn) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 	sent := 0
-	c.start.Do(func() {
+	if c.state.CompareAndSwap(stIdle, stShaking) {
 		c.wmu.Lock()
 		c.err = c.handshake(p[0])
 		c.wmu.Unlock()
+		c.state.Store(stReady)
 		close(c.ready)
 		sent = 1
-	})
+	}
 	<-c.ready
 	if c.err != nil {
 		return 0, c.err
@@ -354,6 +373,13 @@ func (c *Conn) Read(p []byte) (int, error) {
 // CloseWrite sends the end record and half-closes the stream (a yamux stream's Close
 // is a half-close); reading goes on.
 func (c *Conn) CloseWrite() error {
+	if c.state.Load() == stIdle {
+		return ErrCloseWriteFirst // a half-closed stream with no handshake is none
+	}
+	<-c.ready
+	if c.err != nil {
+		return c.err
+	}
 	err := c.end()
 	if cw, ok := c.raw.(interface{ CloseWrite() error }); ok {
 		if e := cw.CloseWrite(); err == nil {
@@ -390,12 +416,15 @@ func (c *Conn) end() error {
 }
 
 // Close sends the end record (bounded by endTimeout) and closes the stream. A client
-// closed before its first Write never starts the layer.
+// closed before its first Write never starts the layer; one closed while its handshake
+// waits closes the stream at once, which ends the handshake.
 func (c *Conn) Close() error {
-	c.start.Do(func() {
+	if c.state.CompareAndSwap(stIdle, stReady) {
 		c.err = net.ErrClosed
 		close(c.ready)
-	})
+	} else if c.state.Load() == stShaking {
+		return c.raw.Close()
+	}
 	_ = c.raw.SetWriteDeadline(time.Now().Add(endTimeout))
 	_ = c.end()
 	return c.raw.Close()
