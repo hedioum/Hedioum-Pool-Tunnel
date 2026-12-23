@@ -248,12 +248,12 @@ func TestRoutesLearnedOnlyFromTheServer(t *testing.T) {
 
 	e := &engine{routes: have, picker: newRoutePicker(have, RouteAuto, "")}
 	relayed := &Account{Owner: true, Routes: []pairing.Route{forged}}
-	e.learn(relayed, "relay:a")
+	e.learn(relayed, "relay:a", false)
 	if e.cfg.Owner || e.routes[0].Host != "198.51.100.4" || len(e.routes) != 3 {
 		t.Fatal("an answer through a relay was taken")
 	}
 	direct := &Account{Owner: true, Routes: []pairing.Route{forged, relayRoute("a", "203.0.113.5")}}
-	e.learn(direct, RouteDirect)
+	e.learn(direct, RouteDirect, false)
 	if !e.cfg.Owner || !slices.Equal(keys(e.routes), []string{"direct"}) || e.routes[0].Host != "198.51.100.4" {
 		t.Fatalf("the owner's answer over the direct route: owner=%v %v", e.cfg.Owner, keys(e.routes))
 	}

@@ -14,12 +14,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
 )
 
 func relayRoute(name, host string, ips ...string) pairing.Route {
@@ -573,5 +575,75 @@ func TestSameServer(t *testing.T) {
 	a := routedToken("198.51.100.1", relayRoute("a", "198.51.100.1"), directRoute("203.0.113.9"))
 	if !sameServer(a, testToken("203.0.113.9")) || sameServer(a, testToken("203.0.113.10")) {
 		t.Error("tokens with the server's own address")
+	}
+}
+
+// An Account sealed through a relay names relays the app learns, never the direct
+// route; an empty list changes nothing.
+func TestMergeSealedRoutes(t *testing.T) {
+	only := []pairing.Route{relayRoute("a", "198.51.100.1")}
+	got, changed := mergeSealedRoutes(only, []pairing.Route{directRoute("192.0.2.66"), relayRoute("a", "198.51.100.1"), relayRoute("b", "198.51.100.2")})
+	if !changed || !slices.Equal(keys(got), []string{"relay:a", "relay:b"}) {
+		t.Fatalf("%v", keys(got))
+	}
+	if got, changed := mergeSealedRoutes(only, []pairing.Route{directRoute("192.0.2.66")}); changed || !slices.Equal(keys(got), []string{"relay:a"}) {
+		t.Fatalf("a list without relays changed the routes: %v", keys(got))
+	}
+	both := []pairing.Route{directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1")}
+	got, _ = mergeSealedRoutes(both, []pairing.Route{directRoute("192.0.2.66"), relayRoute("b", "198.51.100.2")})
+	if !slices.Equal(keys(got), []string{"direct", "relay:b"}) || got[0].Host != "203.0.113.9" {
+		t.Fatalf("%v %+v", keys(got), got[0])
+	}
+}
+
+// A relay-only app learns its relays from an Account that came sealed through a relay;
+// one that did not come sealed (a relay could have written it) is ignored.
+func TestRelayOnlyLearnsFromSealedAccounts(t *testing.T) {
+	h, _ := newTestHelper(t)
+	tok := routedToken("198.51.100.1", relayRoute("a", "198.51.100.1"))
+	if r := h.handle(Request{Cmd: "add", Token: tok}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	in := make(chan Event)
+	h.spawn = func(ctx context.Context, _ EngineConfig, emit func(Event)) error {
+		for {
+			select {
+			case ev := <-in:
+				emit(ev)
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	}
+	h.handle(Request{Cmd: "up"})
+	routes := []pairing.Route{directRoute("192.0.2.66"), relayRoute("a", "198.51.100.1"), relayRoute("b", "198.51.100.2")}
+	in <- Event{State: StateConnected, Account: &Account{User: "sara", Routes: routes}, AccountVia: "relay:a"}
+	in <- Event{State: StateConnected}
+	if got := keys(h.status().Servers[0].Routes); !slices.Equal(got, []string{"relay:a"}) {
+		t.Fatalf("an Account not inside the inner layer was taken: %v", got)
+	}
+	in <- Event{State: StateConnected, Account: &Account{User: "sara", Routes: routes}, AccountVia: "relay:a", AccountSealed: true}
+	in <- Event{State: StateConnected}
+	if got := keys(h.status().Servers[0].Routes); !slices.Equal(got, []string{"relay:a", "relay:b"}) {
+		t.Fatalf("a sealed Account's relays were not learned (or its direct route was): %v", got)
+	}
+	h.handle(Request{Cmd: "down"})
+}
+
+// The account watch notes whether an answer came sealed.
+func TestAccountWatchNotesSealed(t *testing.T) {
+	var w accountWatch
+	var epoch atomic.Int64
+	w.askSealed(context.Background(), func(context.Context) (users.Account, bool, error) {
+		return users.Account{User: "sara"}, true, nil
+	}, "relay:a", &epoch, func(error) {})
+	for range 100 {
+		if a, _ := w.account(); a != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !w.sealed() {
+		t.Fatal("a sealed answer is not marked")
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -412,12 +413,12 @@ type Session struct {
 	admitted atomic.Bool  // served a stream: this device holds a device slot
 	once     sync.Once
 
-	relay   *relay                // set on a relay's own pipe (the relay principal)
-	relayed bool                  // a user's device behind a relay: shared by its streams
-	via     *relay                // relayed: the relay it came through first (counted there)
-	cur     *relay                // relayed: the relay of its last stream, under m.mu
-	streams map[net.Conn]*relay   // relayed: the open streams and the relay each came through, under m.mu
-	open    atomic.Int32          // relayed: how many streams are open
+	relay   *relay              // set on a relay's own pipe (the relay principal)
+	relayed bool                // a user's device behind a relay: shared by its streams
+	via     *relay              // relayed: the relay it came through first (counted there)
+	cur     *relay              // relayed: the relay of its last stream, under m.mu
+	streams map[net.Conn]*relay // relayed: the open streams and the relay each came through, under m.mu
+	open    atomic.Int32        // relayed: how many streams are open
 }
 
 // Open registers a pipe that authenticated with key from ip. close tears the pipe
@@ -956,14 +957,10 @@ func (s *Session) Account() Account {
 	c := s.u.cfg
 	routes := RoutesFor(c, s.m.direct.Load(), s.m.relayList)
 	if s.relayed {
-		// Through a relay: only that relay. The direct route comes from the token, and
-		// a relay does not learn the others.
-		routes = nil
-		if s.cur != nil && s.m.relays[s.cur.cfg.Key] == s.cur {
-			if r := RelayRoute(s.cur.cfg); routeUsable(r) {
-				routes = []pairing.Route{r}
-			}
-		}
+		// Through a relay: the user's relays, never the direct route (it comes from the
+		// token). The answer travels inside the inner layer, so the relay that carries
+		// it neither reads it nor can forge it, and the app learns its relays from it.
+		routes = slices.DeleteFunc(routes, func(r pairing.Route) bool { return r.Kind != pairing.RouteRelay })
 	}
 	return Account{User: c.Name, State: st, Used: s.usage.Up.Load() + s.usage.Down.Load(),
 		QuotaBytes: c.QuotaBytes, Expires: c.Expires, MaxDevices: c.MaxDevices, Routes: routes}

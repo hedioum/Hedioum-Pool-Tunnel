@@ -548,16 +548,16 @@ func TestRelayedBounds(t *testing.T) {
 	}
 }
 
-// Through a relay a user's account names only that relay; the direct route comes from
-// the user's token, and the relay learns no other relay.
-func TestRelayedAccountNamesOnlyItsRelay(t *testing.T) {
+// Through a relay a user's account names the user's relays and never the direct route
+// (which comes from the token); it travels sealed, so the relay learns nothing of it.
+func TestRelayedAccountNamesTheUsersRelays(t *testing.T) {
 	m := relayBook(t)
 	other := config.Relay{Name: "tabriz", Key: "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4", ID: "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4", Host: "t.example.ir", Eps: map[string]int{"tls": 443}}
 	m.SetRelays([]config.Relay{testRelay, other})
 	m.SetDirect(pairing.Route{Host: "198.51.100.9", Endpoints: map[string]int{"tls": 443}})
 	via := m.Open(relayKey, "198.51.100.2", nil)
 	r := m.Relayed(via, "ali", devA, "", rid(aliKey)).Account().Routes
-	if len(r) != 1 || r[0].Kind != pairing.RouteRelay || r[0].Name != "tehran" || r[0].ID != testRelay.ID {
+	if len(r) != 2 || r[0].Kind != pairing.RouteRelay || r[1].Kind != pairing.RouteRelay || r[0].Name != "tehran" || r[0].ID != testRelay.ID || r[1].Name != "tabriz" {
 		t.Fatalf("routes through a relay: %+v", r)
 	}
 	if r := m.Open(aliKey, "x", nil).Account().Routes; len(r) != 3 {

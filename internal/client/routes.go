@@ -191,6 +191,30 @@ func mergeRoutes(have, learned []pairing.Route) ([]pairing.Route, bool) {
 	return out, !sameRoutes(have, out)
 }
 
+// mergeSealedRoutes takes the relays an Account named that came inside the inner layer
+// through a relay: the server's own word, which the relay could neither read nor forge.
+// The direct route is never taken from it (it stays the token's), and a list with no
+// relay at all changes nothing, so a relay-only app is never left without a route.
+func mergeSealedRoutes(have, learned []pairing.Route) ([]pairing.Route, bool) {
+	var relays []pairing.Route
+	for _, r := range cleanRoutes(learned) {
+		if r.Kind == pairing.RouteRelay {
+			relays = append(relays, r)
+		}
+	}
+	if len(relays) == 0 {
+		return have, false
+	}
+	var out []pairing.Route
+	for _, r := range have {
+		if r.Kind == pairing.RouteDirect {
+			out = append(out, r)
+		}
+	}
+	out = cleanRoutes(append(out, relays...))
+	return out, !sameRoutes(have, out)
+}
+
 func sameRoutes(a, b []pairing.Route) bool {
 	return fmt.Sprint(a) == fmt.Sprint(b) // maps print sorted
 }

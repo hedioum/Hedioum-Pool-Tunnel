@@ -539,7 +539,10 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 			}
 			if ev.Account != nil && ev.AccountVia == RouteDirect {
 				// Only the server itself names routes: a relay could answer in its stead.
-				h.learnRoutes(id, ev.Account.Routes)
+				h.learnRoutes(id, ev.Account.Routes, false)
+			} else if ev.Account != nil && ev.AccountSealed {
+				// Through a relay, inside the inner layer: the server's own word on relays.
+				h.learnRoutes(id, ev.Account.Routes, true)
 			}
 			if ev.Account != nil && ev.State == StateConnected && !personalAsked {
 				// The owner's own device gets a user of its own for the relays (once per
@@ -643,10 +646,14 @@ func (h *Helper) remember(v *ServerVer) {
 }
 
 // learnRoutes saves the routes the Account of server id named.
-func (h *Helper) learnRoutes(id string, learned []pairing.Route) {
+func (h *Helper) learnRoutes(id string, learned []pairing.Route, sealed bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.store.learnRoutes(id, learned) {
+	learn := h.store.learnRoutes
+	if sealed {
+		learn = h.store.learnSealedRoutes
+	}
+	if learn(id, learned) {
 		if err := h.store.Save(); err != nil {
 			slog.Warn("could not save the server's routes", "err", err)
 		}

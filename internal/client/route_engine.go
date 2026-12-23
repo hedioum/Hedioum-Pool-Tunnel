@@ -304,13 +304,21 @@ func (e *engine) node(r pairing.Route, addr netip.Addr) (config.ForeignNode, err
 }
 
 // learn takes the routes of a new Account answer into this connection's choice.
-func (e *engine) learn(a *Account, via string) {
+func (e *engine) learn(a *Account, via string, sealed bool) {
 	if a == nil || a == e.learned || e.picker == nil {
 		return
 	}
 	e.learned = a
 	if via != RouteDirect {
-		return // only an answer from the server itself names routes or the owner
+		// Through a relay only a sealed answer (inside the inner layer) names relays;
+		// the direct route and the owner come from the server itself only.
+		if sealed {
+			if rs, changed := mergeSealedRoutes(e.routes, e.usable(a.Routes)); changed {
+				e.routes = rs
+				e.picker.update(rs)
+			}
+		}
+		return
 	}
 	if a.Owner {
 		e.cfg.Owner = true // the key is the server's own: no relay without a user of its own

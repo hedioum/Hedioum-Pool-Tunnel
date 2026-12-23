@@ -68,8 +68,9 @@ func (s Server) routes() []pairing.Route {
 }
 
 // allRoutes are the server's ways to it, relays included: the token's direct route as
-// it is, then the relays stored (learned over that direct route) or else the token's.
-// A token without a direct route (a relay-only user's) gives its own routes only.
+// it is, then the relays stored (learned from the server itself: over that direct route,
+// or sealed through a relay) or else the token's. A token without a direct route (a
+// relay-only user's) gives the relays stored, else its own.
 func (s Server) allRoutes() []pairing.Route {
 	tr, _ := TokenRoutes(s.Token)
 	var out []pairing.Route
@@ -79,6 +80,15 @@ func (s Server) allRoutes() []pairing.Route {
 		}
 	}
 	if len(out) == 0 {
+		var relays []pairing.Route
+		for _, r := range cleanRoutes(s.Routes) {
+			if r.Kind == pairing.RouteRelay {
+				relays = append(relays, r)
+			}
+		}
+		if len(relays) > 0 {
+			return relays
+		}
 		return tr
 	}
 	from := cleanRoutes(s.Routes)
@@ -328,12 +338,22 @@ func (s *Store) SetRoute(id, route string) error {
 // learnRoutes takes the relays an Account that came over the direct route named into
 // server id (see mergeRoutes: the direct route stays the token's); it reports a change.
 func (s *Store) learnRoutes(id string, learned []pairing.Route) bool {
+	return s.learnWith(id, learned, mergeRoutes)
+}
+
+// learnSealedRoutes is learnRoutes for an Account that came sealed through a relay
+// (mergeSealedRoutes).
+func (s *Store) learnSealedRoutes(id string, learned []pairing.Route) bool {
+	return s.learnWith(id, learned, mergeSealedRoutes)
+}
+
+func (s *Store) learnWith(id string, learned []pairing.Route, merge func(have, learned []pairing.Route) ([]pairing.Route, bool)) bool {
 	for i := range s.Servers {
 		srv := &s.Servers[i]
 		if srv.ID != id {
 			continue
 		}
-		rs, changed := mergeRoutes(srv.allRoutes(), learned)
+		rs, changed := merge(srv.allRoutes(), learned)
 		if changed {
 			srv.Routes = rs
 		}
