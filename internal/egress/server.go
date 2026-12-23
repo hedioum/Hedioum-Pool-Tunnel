@@ -222,6 +222,7 @@ func servePipe(secureConn, raw net.Conn, clientIP, label string) {
 	yamuxCfg.EnableKeepAlive = false // Hub handles custom randomized keep-alives
 	yamuxCfg.MaxStreamWindowSize = 4 * 1024 * 1024
 	yamuxCfg.StreamCloseTimeout = 3 * time.Minute
+	yamuxCfg.ConnectionWriteTimeout = 45 * time.Second // a download on a lossy line is not cut (as the hub's)
 
 	closing.Lock()
 	s, err := yamux.Server(netx.CoalesceYamux(netx.IdleTimeout(acct.Conn(secureConn), pipeIdleTimeout)), yamuxCfg)

@@ -21,7 +21,12 @@ import (
 // hubYamuxConfig tunes Yamux for high-latency, high-throughput WAN links.
 func hubYamuxConfig() *yamux.Config {
 	c := yamux.DefaultConfig()
-	c.EnableKeepAlive = false        // we run a custom randomized heartbeat
+	c.EnableKeepAlive = false // we run a custom randomized heartbeat
+	// A stream's write fails when the pipe's writer cannot take it for this long. On a
+	// lossy line (20% retransmits) TCP backs off for many seconds at a time, and
+	// yamux's 10 s cut a running upload (the app saw a reset). Pings keep their own
+	// 10 s (pool.PingTimeout), so a dead pipe is found as fast as before.
+	c.ConnectionWriteTimeout = 45 * time.Second
 	c.MaxStreamWindowSize = 16 << 20 // 16MB: headroom for 200-300 Mbps at high RTT
 	c.StreamCloseTimeout = 3 * time.Minute
 	return c
@@ -102,7 +107,7 @@ func ProbeEndpoint(ep config.Endpoint, token string) (time.Duration, error) {
 		return 0, err
 	}
 	defer sess.Close()
-	return sess.Ping() // real round-trip through the mux -> proves the pipe works
+	return pool.PingWithin(sess, pool.PingTimeout) // real round-trip through the mux -> proves the pipe works
 }
 
 // endpointDialer spreads new physical pipes across a node's endpoints with random
@@ -378,29 +383,16 @@ const (
 type pingPolicy struct {
 	wait     func() time.Duration
 	failures int
-	timeout  time.Duration        // a ping unanswered by then failed (0: yamux's own, 10 s)
+	timeout  time.Duration        // a ping unanswered by then failed (0: pool.PingTimeout)
 	retry    func() time.Duration // the wait after a failed ping (nil: wait)
 }
 
 // ping is one ping of s, given up after p.timeout.
 func (p pingPolicy) ping(s *yamux.Session) (time.Duration, error) {
 	if p.timeout <= 0 {
-		return s.Ping()
+		return pool.PingWithin(s, pool.PingTimeout)
 	}
-	type res struct {
-		rtt time.Duration
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() { rtt, err := s.Ping(); ch <- res{rtt, err} }()
-	t := time.NewTimer(p.timeout)
-	defer t.Stop()
-	select {
-	case r := <-ch:
-		return r.rtt, r.err
-	case <-t.C:
-		return 0, yamux.ErrTimeout
-	}
+	return pool.PingWithin(s, p.timeout)
 }
 
 // lastReader tells when a pipe's connection last received data (pool.WireConn).

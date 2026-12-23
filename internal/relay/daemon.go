@@ -150,6 +150,7 @@ func (r *Relay) servePipeConn(p inbound.Pipe, trust *netx.TrustSet) {
 	yc.EnableKeepAlive = false // the apps run their own randomized heartbeat
 	yc.MaxStreamWindowSize = 4 * 1024 * 1024
 	yc.StreamCloseTimeout = 3 * time.Minute
+	yc.ConnectionWriteTimeout = 45 * time.Second // a download on a lossy line is not cut (as the hub's)
 	sess, err := yamux.Server(netx.CoalesceYamux(netx.IdleTimeout(p.Conn, pipeIdleTimeout)), yc)
 	if err != nil {
 		p.Conn.Close()

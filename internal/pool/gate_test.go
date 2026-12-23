@@ -192,4 +192,31 @@ func TestEvictPrefersQuietDrainer(t *testing.T) {
 	if !ok || !empty.IsClosed() || busy.IsClosed() {
 		t.Fatalf("evicted the wrong pipe: empty closed %v, busy closed %v", empty.IsClosed(), busy.IsClosed())
 	}
+	np.sessions = []*YamuxSession{busy}
+
+	// A drainer whose stream still moves data (an upload) is not cut for a slot while
+	// the pool has its minimum of active pipes; the new pipe waits.
+	sess, _, err := fakeDialer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := NewYamuxSession(sess, 60, 0, "tls", NewLifecyclePolicy("w"))
+	t.Cleanup(func() { active.Close() })
+	np.sessions = append(np.sessions, active)
+	np.minConnections, np.maxConnections = 1, 1
+	np.mu.Lock()
+	busy.quietSeen, busy.quietSince = busy.CumulativeBytes(), time.Now() // it just moved data
+	ok, full := np.evictOldestDrainingLocked(), np.fullLocked()
+	np.mu.Unlock()
+	if ok || busy.IsClosed() || !full {
+		t.Fatalf("a busy drainer was cut for a slot: evicted %v, full %v", ok, full)
+	}
+	// Quiet long enough, it may go.
+	np.mu.Lock()
+	busy.quietSince = time.Now().Add(-evictBusyAfter - time.Second)
+	ok = np.evictOldestDrainingLocked()
+	np.mu.Unlock()
+	if !ok || !busy.IsClosed() {
+		t.Fatal("a quiet drainer was kept")
+	}
 }

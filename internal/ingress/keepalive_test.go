@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 )
 
 func fastPings(t *testing.T) {
@@ -160,5 +161,27 @@ func TestRelayUpstreamPingsOften(t *testing.T) {
 	}
 	if n := pings.Load(); n != 2 {
 		t.Fatalf("closed after %d pings", n)
+	}
+}
+
+// A stream's write on a lossy line may wait out TCP's back-off without the upload being
+// cut, while a ping of the pipe still fails after pool.PingTimeout.
+func TestWriteTimeoutOutlastsPings(t *testing.T) {
+	for _, c := range []*yamux.Config{hubYamuxConfig(), clientYamuxConfig()} {
+		if c.ConnectionWriteTimeout < 30*time.Second || c.ConnectionWriteTimeout <= pool.PingTimeout {
+			t.Fatalf("write timeout %v", c.ConnectionWriteTimeout)
+		}
+	}
+	a, b := net.Pipe()
+	defer b.Close()
+	go func() { _, _ = io.Copy(io.Discard, b) }() // never answers
+	s, err := yamux.Client(a, hubYamuxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	start := time.Now()
+	if _, err := pool.PingWithin(s, 100*time.Millisecond); err == nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("an unanswered ping: %v after %v", err, time.Since(start))
 	}
 }

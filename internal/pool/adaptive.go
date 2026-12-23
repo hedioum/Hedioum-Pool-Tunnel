@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"slices"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 // The adaptive mode is for one user on a home or mobile line (the desktop client). The
@@ -111,9 +113,10 @@ func (np *NodePool) addPipe() {
 func (np *NodePool) probePipe(s *YamuxSession) {
 	defer s.probing.Store(false)
 	started := time.Now()
+	sent := s.CumulativeBytes()
 	s.asked()
 	answer := make(chan error, 1)
-	go func() { _, err := s.session.Ping(); answer <- err }()
+	go func() { _, err := PingWithin(s.session, PingTimeout); answer <- err }()
 	limit := time.After(probeLimit)
 	for {
 		select {
@@ -137,6 +140,9 @@ func (np *NodePool) probePipe(s *YamuxSession) {
 	}
 	if s.IsClosed() || time.Unix(0, s.heardAt()).After(started) {
 		return // data came meanwhile, maybe for a stream that nobody reads: alive
+	}
+	if s.CumulativeBytes() != sent {
+		return // its streams moved data meanwhile (an upload hears little back): alive
 	}
 	slog.Info("closing a pipe that stopped answering", "node", np.Alias, "pool", np.label, "pipe", s.id, "mimic", s.mimicType,
 		"streams", s.ActiveStreams())
@@ -275,3 +281,26 @@ func (ys *YamuxSession) quietFor(now time.Time) time.Duration {
 
 func (ys *YamuxSession) setLoad(mbps float64) { ys.loadKbps.Store(int64(mbps * 1000)) }
 func (ys *YamuxSession) getLoad() float64     { return float64(ys.loadKbps.Load()) / 1000 }
+
+// PingTimeout is how long a ping of a pipe may take before it failed. It is shorter
+// than the pipes' write timeout (see the yamux configs): a stream's write may wait
+// longer on a lossy line than a check of the pipe should.
+const PingTimeout = 10 * time.Second
+
+// PingWithin pings s, giving up after d.
+func PingWithin(s *yamux.Session, d time.Duration) (time.Duration, error) {
+	type res struct {
+		rtt time.Duration
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() { rtt, err := s.Ping(); ch <- res{rtt, err} }()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		return r.rtt, r.err
+	case <-t.C:
+		return 0, yamux.ErrTimeout
+	}
+}

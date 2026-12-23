@@ -1,9 +1,12 @@
 package pool
 
 import (
+	"io"
 	"net"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 // A run of streams that close with nothing back is counted until one hears back.
@@ -45,5 +48,56 @@ func TestStreamsFeedAnswers(t *testing.T) {
 	m.Close()
 	if n, _ := a.Silence(); n != 1 {
 		t.Fatal("silent closes counted", n)
+	}
+}
+
+// A pipe whose check goes unanswered is kept while its streams move data out (an upload
+// hears little back), and closed when nothing moves.
+func TestProbeKeepsAnUploadingPipe(t *testing.T) {
+	mk := func() (*YamuxSession, net.Conn) {
+		a, b := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, b) }() // takes everything, answers nothing
+		cli, err := yamux.Client(a, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cli.Close(); b.Close() })
+		return NewYamuxSession(cli, 1000, 0, "tls", NewLifecyclePolicy("k")), b
+	}
+	np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{}), lost: func() {}}
+	up, _ := mk()
+	st, err := up.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := st.Write(buf); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	idle, _ := mk()
+	done := make(chan struct{}, 2)
+	up.probing.Store(true)
+	idle.probing.Store(true)
+	go func() { np.probePipe(up); done <- struct{}{} }()
+	go func() { np.probePipe(idle); done <- struct{}{} }()
+	<-done
+	<-done
+	close(stop)
+	if up.IsClosed() {
+		t.Error("a pipe carrying an upload was closed by its check")
+	}
+	if !idle.IsClosed() {
+		t.Error("a pipe that answers nothing and moves nothing was kept")
 	}
 }

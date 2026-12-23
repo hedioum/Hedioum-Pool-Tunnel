@@ -576,9 +576,29 @@ func (np *NodePool) activeCountLocked() int {
 
 // evictOldestDrainingLocked force-closes and removes a draining pipe to free a slot for
 // a fresh active pipe at the total-session cap: the one that cuts least, which is one
-// without streams, else the one quiet longest, else the one draining longest. Returns
-// false if there is no draining pipe to evict. Caller holds np.mu.
+// without streams, else the one quiet longest, else the one draining longest. A pipe
+// whose streams still move data (an upload, a download) is not cut for a slot while
+// the pool has its minimum of active pipes: the new one waits. Returns false if there is no
+// draining pipe to evict. Caller holds np.mu.
 func (np *NodePool) evictOldestDrainingLocked() bool {
+	idx, quiet, oldest := np.evictableLocked()
+	if idx == -1 {
+		return false
+	}
+	np.sessions[idx].Close()
+	slog.Info("evicted a draining connection to free a slot", "node", np.Alias, "pool", np.label,
+		"drained_for", oldest.Round(time.Second), "quiet_for", quiet.Round(time.Second))
+	np.sessions = append(np.sessions[:idx], np.sessions[idx+1:]...)
+	return true
+}
+
+// evictBusyAfter is how long a draining pipe's streams must have moved nothing before
+// it may be cut for a slot while the pool has its minimum of active pipes.
+const evictBusyAfter = 10 * time.Second
+
+// evictableLocked is the draining pipe evictOldestDrainingLocked would cut (-1: none),
+// how long it was quiet and how long it drained. Caller holds np.mu.
+func (np *NodePool) evictableLocked() (int, time.Duration, time.Duration) {
 	idx := -1
 	var bestEmpty bool
 	var bestQuiet, oldest time.Duration
@@ -594,14 +614,21 @@ func (np *NodePool) evictOldestDrainingLocked() bool {
 			idx, bestEmpty, bestQuiet, oldest = i, empty, quiet, d
 		}
 	}
-	if idx == -1 {
+	if idx != -1 && !bestEmpty && bestQuiet < evictBusyAfter && np.activeCountLocked() >= np.minConnections {
+		return -1, 0, 0
+	}
+	return idx, bestQuiet, oldest
+}
+
+// fullLocked reports whether a new pipe would find no slot: the pool is at its total
+// cap and no draining pipe may be cut. The dial then waits, instead of dialing a
+// pipe only to close it. Caller holds np.mu.
+func (np *NodePool) fullLocked() bool {
+	if len(np.sessions) < maxTotalFactor*np.maxConnections {
 		return false
 	}
-	np.sessions[idx].Close()
-	slog.Info("evicted a draining connection to free a slot", "node", np.Alias, "pool", np.label,
-		"drained_for", oldest.Round(time.Second), "quiet_for", bestQuiet.Round(time.Second))
-	np.sessions = append(np.sessions[:idx], np.sessions[idx+1:]...)
-	return true
+	idx, _, _ := np.evictableLocked()
+	return idx == -1
 }
 
 // executeScaleUp dials a fresh physical connection under load. Draining is terminal:
@@ -662,6 +689,12 @@ func (np *NodePool) gatedDial() {
 func (np *NodePool) dialOne() bool {
 	if np.stopped() {
 		return true // not a failure: no backoff for the other sub-pool
+	}
+	np.mu.Lock()
+	full := np.fullLocked()
+	np.mu.Unlock()
+	if full {
+		return true // no slot: draining pipes still carry streams (not a failure)
 	}
 	rawYamuxSession, mimicType, err := np.dialer()
 	if err == nil && rawYamuxSession != nil {
@@ -774,7 +807,7 @@ func (hm *HubManager) Ping(nodeAlias string) (time.Duration, error) {
 		}
 		p.mu.RUnlock()
 		if s != nil {
-			return s.session.Ping()
+			return PingWithin(s.session, PingTimeout)
 		}
 	}
 	return 0, errors.New("no active connections available in the pool")
