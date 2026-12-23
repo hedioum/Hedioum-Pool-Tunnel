@@ -119,6 +119,7 @@ type endpointDialer struct {
 	cert    certState
 	failRun atomic.Int32 // whole dials in a row that found no port working
 	born    time.Time    // when the dialer was made (a connect, a route switch)
+	pings   pingPolicy   // how its pipes are kept alive
 }
 
 type epHealth struct {
@@ -157,7 +158,8 @@ func newEndpointDialer(node config.ForeignNode) *endpointDialer {
 	for i := range w {
 		w[i] = 0.3 + mrand.Float64() // per-node random bias
 	}
-	return &endpointDialer{node: node, cfg: hubYamuxConfig(), weights: w, health: map[string]*epHealth{}, born: time.Now()}
+	return &endpointDialer{node: node, cfg: hubYamuxConfig(), weights: w, health: map[string]*epHealth{}, born: time.Now(),
+		pings: pingPolicy{wait: func() time.Duration { return pingWait() }, failures: pingFailuresToClose}}
 }
 
 // attemptOrder returns the endpoints to try for one dial, best-first: a weighted-
@@ -298,7 +300,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
 		target := ep.Target
-		go keepAlive(session, wire, func(rtt time.Duration) { d.recordRTT(target, rtt) })
+		go keepAliveWith(session, wire, func(rtt time.Duration) { d.recordRTT(target, rtt) }, d.pings)
 		return session, ep.Mimic, nil
 	}
 	if lastErr == nil {
@@ -315,6 +317,22 @@ var pingWait = func() time.Duration { return time.Duration(mrand.IntN(26)+20) * 
 // arriving meanwhile, before the hub closes a pipe.
 const pingFailuresToClose = 3
 
+// relayPingWait and relayPingFailures keep a relay's pipes to its foreign: pinged
+// every 10-15 s and closed after two failed pings with nothing received, so a foreign
+// that went away shows as down (no pipes) within about 45 s, and the streams of the
+// apps fail at once instead of going into a dead pipe. A relay's pipes carry every
+// user's traffic, so the pings hide among it.
+var relayPingWait = func() time.Duration { return time.Duration(10000+mrand.IntN(5001)) * time.Millisecond }
+
+const relayPingFailures = 2
+
+// pingPolicy is how often a dialer's pipes are pinged and how many failed pings in a
+// row close one.
+type pingPolicy struct {
+	wait     func() time.Duration
+	failures int
+}
+
 // lastReader tells when a pipe's connection last received data (pool.WireConn).
 type lastReader interface{ LastRead() time.Time }
 
@@ -327,13 +345,18 @@ type lastReader interface{ LastRead() time.Time }
 // from the foreign counts as liveness. A dead pipe is then closed after about
 // 1-2.5 minutes. act may be nil: then only the pings count.
 func keepAlive(s *yamux.Session, act lastReader, measured func(time.Duration)) {
+	keepAliveWith(s, act, measured, pingPolicy{wait: pingWait, failures: pingFailuresToClose})
+}
+
+// keepAliveWith is keepAlive with the pings of p.
+func keepAliveWith(s *yamux.Session, act lastReader, measured func(time.Duration), p pingPolicy) {
 	failures := 0
 	var since time.Time // when the run of failed pings started
 	for {
 		if s.IsClosed() {
 			return
 		}
-		time.Sleep(pingWait())
+		time.Sleep(p.wait())
 		start := time.Now()
 		rtt, err := s.Ping()
 		if err == nil {
@@ -353,7 +376,7 @@ func keepAlive(s *yamux.Session, act lastReader, measured func(time.Duration)) {
 			failures = 1 // data arrived during the run: start counting again
 			since = start
 		}
-		if failures >= pingFailuresToClose {
+		if failures >= p.failures {
 			_ = s.Close()
 			return
 		}

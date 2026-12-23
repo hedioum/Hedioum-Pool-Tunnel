@@ -23,7 +23,9 @@ type UpstreamDialer struct{ d *endpointDialer }
 
 // NewUpstreamDialer returns the dialer of one upstream.
 func NewUpstreamDialer(node config.ForeignNode) *UpstreamDialer {
-	return &UpstreamDialer{d: newEndpointDialer(node)}
+	d := newEndpointDialer(node)
+	d.pings = pingPolicy{wait: func() time.Duration { return relayPingWait() }, failures: relayPingFailures}
+	return &UpstreamDialer{d: d}
 }
 
 // Dial is the pool.DialFunc.

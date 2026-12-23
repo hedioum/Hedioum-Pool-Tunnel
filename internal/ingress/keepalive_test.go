@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/netx"
 )
 
@@ -107,5 +108,45 @@ func TestKeepAliveKeepsSlowPipe(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the pipe was not closed after data stopped")
+	}
+}
+
+// TestRelayUpstreamPingsOften: a relay's pipes to its foreign are pinged every 10-15 s
+// and closed after two failed pings, so a foreign that went away shows as down soon.
+func TestRelayUpstreamPingsOften(t *testing.T) {
+	u := NewUpstreamDialer(config.ForeignNode{Alias: "nl", Endpoints: []config.Endpoint{{Target: "h:1", Mimic: "tls"}}})
+	if u.d.pings.failures != relayPingFailures || relayPingFailures != 2 {
+		t.Fatalf("failures %d", u.d.pings.failures)
+	}
+	for range 200 {
+		if w := u.d.pings.wait(); w < 10*time.Second || w > 15*time.Second {
+			t.Fatalf("a relay upstream ping after %v", w)
+		}
+	}
+	if d := newEndpointDialer(config.ForeignNode{}); d.pings.failures != pingFailuresToClose {
+		t.Fatalf("an app's pipes changed: %d", d.pings.failures)
+	}
+	// Two failed pings with nothing received close the pipe.
+	a, b := net.Pipe()
+	defer b.Close()
+	go func() { _, _ = io.Copy(io.Discard, b) }()
+	act := netx.TrackActivity(a)
+	s, err := yamux.Client(act, testYamuxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pings atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		keepAliveWith(s, act, func(time.Duration) {}, pingPolicy{wait: func() time.Duration { pings.Add(1); return 10 * time.Millisecond }, failures: 2})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not closed")
+	}
+	if n := pings.Load(); n != 2 {
+		t.Fatalf("closed after %d pings", n)
 	}
 }
