@@ -96,6 +96,15 @@ func (f relayUpstreamFlags) node(seed string) config.ForeignNode {
 	return n
 }
 
+// relayName is the relay's name on the foreign, as the relay token carries it ("" from
+// a foreign older than that).
+func (f relayUpstreamFlags) relayName() string {
+	if pt, _, err := pairing.Decode(*f.token); err == nil {
+		return pt.Relay
+	}
+	return ""
+}
+
 // tokenEndpoints lists the foreign's endpoints a pairing token names, in the
 // order of the mimic arsenal.
 func tokenEndpoints(pt *pairing.Token) []config.Endpoint {
@@ -168,15 +177,15 @@ func cmdSetupRelay(args []string) {
 	}
 	color.Green("[✓] Relay config written (mimics: %s; upstream %s, %d endpoints).", strings.Join(types, ","), node.Alias, len(node.Endpoints))
 	reportDomain(*mf.domain)
-	printRelayRegistration(cfg, *publicIP)
+	printRelayRegistration(cfg, *publicIP, node.Alias, uf.relayName())
 	// The relay runs the foreign's sandboxed unit (no TUN).
 	reconcileUnit("relay")
 	restartDaemon()
 }
 
-// printRelayRegistration shows what the foreign must know about this relay, so
-// the apps' tokens name its real ports.
-func printRelayRegistration(cfg *config.AppConfig, publicIP string) {
+// printRelayRegistration shows the line that tells foreign upstream (named name there)
+// this relay's real address and ports, so the apps' tokens name them.
+func printRelayRegistration(cfg *config.AppConfig, publicIP, upstream, name string) {
 	ip := publicIP
 	if ip == "" {
 		if detected, err := sysutil.GetPublicIPv4(); err == nil {
@@ -185,26 +194,40 @@ func printRelayRegistration(cfg *config.AppConfig, publicIP string) {
 	} else if err := validIP(ip); err != nil {
 		fail("--public-ip: %v", err)
 	}
-	var ports []string
-	for _, ml := range cfg.Mimics {
-		ports = append(ports, fmt.Sprintf("%s=%d", ml.Type, ml.Port))
+	color.HiGreen("\n━━━ On the foreign (%s) ━━━", upstream)
+	color.HiGreen("The relay listens on its own ports. Run this on the foreign, so the apps' tokens")
+	color.HiGreen("name them (the relay keeps its key; nothing restarts):")
+	if ip == "" && cfg.Domain == "" {
+		color.Yellow("[!] Public IP not detected; pass --public-ip next time, or fill it in below.")
 	}
-	color.HiGreen("\n━━━ On the foreign ━━━")
-	color.HiGreen("The relay listens on its own ports. Register them with the foreign, so the apps'")
-	color.HiGreen("tokens name them (use the relay's name from 'relays add'):")
+	if name == "" {
+		color.Yellow("[!] This relay token names no relay (a foreign older than this one): put the name from 'relays list' for NAME.")
+	}
+	fmt.Println("  " + relaySetLine(cfg, ip, name))
+}
+
+// relaySetLine is the 'relays set' command for this relay: its domain or public address
+// (behind NAT the public one, --public-ip), its mimic ports and, with a domain, its SNI.
+func relaySetLine(cfg *config.AppConfig, ip, name string) string {
+	if name == "" {
+		name = "NAME"
+	}
 	host := ip
 	if cfg.Domain != "" {
 		host = cfg.Domain
 	}
 	if host == "" {
 		host = "RELAY_PUBLIC_IP"
-		color.Yellow("[!] Public IP not detected; pass --public-ip next time, or fill it in below.")
 	}
-	sni := ""
+	ports := map[string]int{}
+	for _, ml := range cfg.Mimics {
+		ports[ml.Type] = ml.Port
+	}
+	line := fmt.Sprintf("hedioum-tunnel relays set %s --host %s --ports %s", name, host, formatPorts(ports))
 	if cfg.Domain != "" {
-		sni = " --sni " + cfg.Domain
+		line += " --sni " + cfg.Domain
 	}
-	fmt.Printf("  hedioum-tunnel relays add NAME --ip %s --ports %s%s\n", host, strings.Join(ports, ","), sni)
+	return line
 }
 
 // loadRelayConfig reads this machine's config and insists it is a relay.
@@ -250,7 +273,7 @@ func cmdRelayAddUpstream(args []string) {
 		fail("failed to save config: %v", err)
 	}
 	color.Green("[✓] Upstream %q added (%d endpoints).", node.Alias, len(node.Endpoints))
-	printRelayRegistration(cfg, "")
+	printRelayRegistration(cfg, "", node.Alias, uf.relayName())
 	restartDaemon()
 }
 

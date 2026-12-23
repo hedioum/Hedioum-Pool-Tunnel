@@ -64,10 +64,11 @@ token_line() { grep -oE '[A-Za-z0-9_-]{60,}' | grep '^eyJ' | tail -1; }
 echo "== the foreign, a user and the relay's key =="
 on foreign "/root/hedioum-tunnel install >/dev/null && hedioum-tunnel setup-foreign --move-ssh --http-decoy-port 0 --public-ip $FIP" >"$W/f.log" 2>&1
 check "the foreign runs" eventually 20 on foreign 'systemctl is-active -q hedioum'
-# The relay's ports are fixed here (--mimics below), so the foreign learns them first.
-RELAY_MIMICS=ssh,tls,postgres RELAY_PORTS=ssh=22,tls=443,postgres=5432
+# The relay picks its own mimics (--mimics below); the foreign learns its ports after
+# setup, from the 'relays set' line setup-relay prints.
+RELAY_MIMICS=ssh,tls,postgres
 if full; then
-	on foreign "hedioum-tunnel relays add r1 --host $RIP --ports $RELAY_PORTS --public-ip $FIP --no-qr" >"$W/r.log" 2>&1
+	on foreign "hedioum-tunnel relays add r1 --host $RIP --public-ip $FIP --no-qr" >"$W/r.log" 2>&1
 	RTOKEN=$(token_line <"$W/r.log")
 	check "a relay token" [ -n "$RTOKEN" ]
 	[ -n "$RTOKEN" ] || { cat "$W/f.log" "$W/r.log"; logs; exit 1; }
@@ -87,6 +88,13 @@ fi
 echo "== the relay =="
 on relay "/root/hedioum-tunnel install >/dev/null && hedioum-tunnel setup-relay --token $RTOKEN --name nl --mimics $RELAY_MIMICS --move-ssh --http-decoy-port 0 --public-ip $RIP" >"$W/s.log" 2>&1
 sed 's/^/      /' "$W/s.log" | grep -v eyJ | tail -8
+if full; then
+	# The exact line to run on the foreign, with the relay's name from its token.
+	SETLINE=$(grep -oE 'hedioum-tunnel relays set r1 .*' "$W/s.log" | tail -1)
+	check "setup-relay prints the 'relays set' line for r1" [ -n "$SETLINE" ]
+	on foreign "$SETLINE" >"$W/set.log" 2>&1
+	check "the foreign takes the relay's own ports" on foreign 'hedioum-tunnel relays list | grep -E "^r1 .*postgres=5432,ssh=22,tls=443"'
+fi
 check "the relay runs under its sandboxed unit" eventually 20 on relay 'systemctl is-active -q hedioum && grep -q ProtectSystem=strict /etc/systemd/system/hedioum.service && ! grep -q "^CapabilityBoundingSet=.*CAP_NET_ADMIN" /etc/systemd/system/hedioum.service'
 # A censor's resolver: blocked names point to its block page. The relay must never ask.
 on relay 'printf "10.10.34.36 www.example.com example.com api.ipify.org\n" >>/etc/hosts; printf "nameserver 10.10.34.36\n" >/etc/resolv.conf'

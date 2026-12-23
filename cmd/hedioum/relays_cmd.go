@@ -25,6 +25,8 @@ const relaysHelp = `Relays: boxes (in Iran) that carry the apps' streams to this
 
   hedioum-tunnel relays [list]
   hedioum-tunnel relays add NAME [--host H] [--ip A,B] [--ports mimic=port,...] [--sni S] [--public-ip IP] [--no-qr]
+  hedioum-tunnel relays set NAME [--host H] [--ip A,B] [--ports mimic=port,...] [--sni S]
+                                               change what the apps are told (only the flags given)
   hedioum-tunnel relays show NAME [--public-ip IP] [--no-qr]   print the relay token again
   hedioum-tunnel relays remove NAME            the relay's pipes close at once
 
@@ -40,6 +42,12 @@ ports (default: the same as this server's). --sni is the TLS name the apps send 
 the relay. Every user's token and account then name the relay as a route, unless
 the user is direct-only (users set NAME --routes direct). The running server picks
 the changes up within seconds, without a restart.
+
+The relay box chooses its own ports at setup; 'setup-relay' then prints the exact
+'relays set NAME --host ... --ports ...' line to run here. 'relays set' keeps the
+relay's key, so the relay and its pipes stay up; users' tokens and accounts name the
+new address and ports (apps learn them on their next connect). --ip "" clears the
+extra addresses; --ports "" copies this server's ports again.
 `
 
 func cmdRelays(args []string) {
@@ -77,6 +85,19 @@ func cmdRelays(args []string) {
 		saveRelays(cfg, append(list, r), ip)
 		color.Green("[✓] Relay %s added.", r.Name)
 		printRelayToken(cfg, r, ip, !*f.noQR)
+	case "set", "edit":
+		name, f, given := relayFlagsGiven("set", args)
+		i := config.RelayIndex(list, name)
+		if i < 0 {
+			fail("no relay called %q", name)
+		}
+		r, err := setRelay(cfg, list[i], f, given)
+		if err != nil {
+			fail("%v", err)
+		}
+		list[i] = r
+		saveRelays(cfg, list, "")
+		color.Green("[✓] Relay %s: apps reach it at %s (%s). Its key is unchanged; the running server takes it within seconds.", r.Name, relayAddrs(r), formatPorts(r.Eps))
 	case "show":
 		name, f := relayFlags("show", args)
 		i := config.RelayIndex(list, name)
@@ -105,6 +126,12 @@ type relayFlagSet struct {
 }
 
 func relayFlags(op string, args []string) (string, relayFlagSet) {
+	name, f, _ := relayFlagsGiven(op, args)
+	return name, f
+}
+
+// relayFlagsGiven is relayFlags, with the names of the flags given.
+func relayFlagsGiven(op string, args []string) (string, relayFlagSet, map[string]bool) {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		fail("relays %s needs a relay name (see 'hedioum-tunnel relays help')", op)
 	}
@@ -121,7 +148,50 @@ func relayFlags(op string, args []string) (string, relayFlagSet) {
 	if fs.NArg() > 0 {
 		fail("unexpected %q (flags go after the name)", strings.Join(fs.Args(), " "))
 	}
-	return name, f
+	given := map[string]bool{}
+	fs.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
+	return name, f, given
+}
+
+// setRelay is r with the flags given changed; the key and the date it was added stay.
+func setRelay(cfg *config.AppConfig, r config.Relay, f relayFlagSet, given map[string]bool) (config.Relay, error) {
+	if given["public-ip"] || given["no-qr"] {
+		return r, errors.New("--public-ip and --no-qr belong to 'relays add' and 'relays show'")
+	}
+	if !given["host"] && !given["ip"] && !given["ports"] && !given["sni"] {
+		return r, errors.New("nothing to change: give --host, --ip, --ports or --sni")
+	}
+	if given["host"] {
+		r.Host = strings.TrimSpace(*f.host)
+	}
+	if given["ip"] {
+		r.IPs = splitList(*f.ips)
+	}
+	if given["sni"] {
+		r.SNI = strings.TrimSpace(*f.sni)
+	}
+	if given["ports"] {
+		eps, err := parseRelayPorts(*f.ports, cfg)
+		if err != nil {
+			return r, fmt.Errorf("--ports: %w", err)
+		}
+		r.Eps = eps
+	}
+	if r.Host == "" && len(r.IPs) == 0 {
+		return r, errors.New("the relay needs --host or --ip: the address the apps dial to reach it")
+	}
+	return r, nil
+}
+
+// splitList is a comma list without blanks.
+func splitList(s string) []string {
+	var out []string
+	for _, x := range strings.Split(s, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // newRelay makes the relay the flags describe, with a new key.
@@ -131,13 +201,7 @@ func newRelay(cfg *config.AppConfig, list []config.Relay, name string, f relayFl
 	}
 	r := config.Relay{Name: name, Key: users.NewKey(), Host: strings.TrimSpace(*f.host), SNI: strings.TrimSpace(*f.sni),
 		Created: time.Now().UTC().Truncate(time.Second)}
-	if *f.ips != "" {
-		for _, ip := range strings.Split(*f.ips, ",") {
-			if ip = strings.TrimSpace(ip); ip != "" {
-				r.IPs = append(r.IPs, ip)
-			}
-		}
-	}
+	r.IPs = splitList(*f.ips)
 	if r.Host == "" && len(r.IPs) == 0 {
 		return config.Relay{}, errors.New("give --host or --ip: the address the apps dial to reach the relay")
 	}
@@ -255,7 +319,9 @@ func publicIPOr(publicIP string) string {
 // printRelayToken prints the token the relay box is set up with: this foreign's own
 // address (publicIP) and ports, with the relay's key.
 func printRelayToken(cfg *config.AppConfig, r config.Relay, publicIP string, qr bool) {
-	token := foreignPairingTokenFor(cfg, publicIP, r.Key)
+	t := foreignPairingTokenOf(cfg, publicIP, r.Key)
+	t.Relay = r.Name // the relay box prints the 'relays set' line with it
+	token := pairing.Encode(t)
 	fmt.Printf("\nApps reach the relay at %s (%s).\n\nRelay token of %s (on the relay box: hedioum-tunnel setup-relay --token TOKEN):\n\n%s\n",
 		relayAddrs(r), formatPorts(r.Eps), r.Name, token)
 	if qr {

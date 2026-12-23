@@ -28,6 +28,9 @@ type Token struct {
 	// foreign itself and its relays. The primary ExitIP/SNI/Endpoints above are the
 	// first route, so apps older than v0.14 use that one unchanged.
 	Routes []Route `json:"routes,omitempty"`
+	// Relay (v0.14, optional) is set only in a relay token ('relays add' on the foreign):
+	// the relay's name there, so the relay box can print the exact 'relays set' line.
+	Relay string `json:"relay,omitempty"`
 }
 
 // Route is one way to reach a server.

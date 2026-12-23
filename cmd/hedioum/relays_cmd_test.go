@@ -98,3 +98,59 @@ func TestNewRelayAndTokens(t *testing.T) {
 		t.Fatalf("relay-only without relays: %v", err)
 	}
 }
+
+// 'relays set' changes only the flags given and keeps the relay's key and date.
+func TestSetRelay(t *testing.T) {
+	cfg := relayTestCfg()
+	host, ips, ports, sni, pub := "r.example.ir", "203.0.113.5", "", "", ""
+	noQR := false
+	f := relayFlagSet{host: &host, ips: &ips, ports: &ports, sni: &sni, publicIP: &pub, noQR: &noQR}
+	r, err := newRelay(cfg, nil, "tehran", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports = "ssh=2200,postgres=5432"
+	got, err := setRelay(cfg, r, f, map[string]bool{"ports": true})
+	if err != nil || got.Key != r.Key || !got.Created.Equal(r.Created) || got.Host != "r.example.ir" || len(got.IPs) != 1 ||
+		got.Eps["ssh"] != 2200 || got.Eps["postgres"] != 5432 || len(got.Eps) != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if err := config.ValidateRelays(cfg.AuthToken, nil, []config.Relay{got}); err != nil {
+		t.Fatal(err)
+	}
+	ips, host = "", "198.51.100.9"
+	if got, err = setRelay(cfg, got, f, map[string]bool{"ip": true, "host": true}); err != nil || got.Host != "198.51.100.9" || got.IPs != nil || got.Eps["ssh"] != 2200 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	host = ""
+	if _, err := setRelay(cfg, got, f, map[string]bool{"host": true}); err == nil {
+		t.Error("a relay left with no address")
+	}
+	for _, given := range []map[string]bool{{}, {"public-ip": true, "sni": true}, {"no-qr": true, "sni": true}} {
+		if _, err := setRelay(cfg, got, f, given); err == nil {
+			t.Errorf("%v accepted", given)
+		}
+	}
+	ports = "nope=1"
+	if _, err := setRelay(cfg, got, f, map[string]bool{"ports": true}); err == nil {
+		t.Error("an unknown mimic accepted")
+	}
+}
+
+// The relay box prints the exact line, with its name from the relay token.
+func TestRelaySetLine(t *testing.T) {
+	cfg := &config.AppConfig{Role: "relay", Mimics: []config.MimicListener{{Type: "tls", Port: 443}, {Type: "ssh", Port: 22}}}
+	if got := relaySetLine(cfg, "203.0.113.7", "tehran"); got != "hedioum-tunnel relays set tehran --host 203.0.113.7 --ports ssh=22,tls=443" {
+		t.Error(got)
+	}
+	cfg.Domain = "r.example.ir"
+	if got := relaySetLine(cfg, "203.0.113.7", ""); got != "hedioum-tunnel relays set NAME --host r.example.ir --ports ssh=22,tls=443 --sni r.example.ir" {
+		t.Error(got)
+	}
+	tok := pairing.Token{Version: pairing.Version, ExitIP: "198.51.100.1", AuthKey: "00112233445566778899aabbccddeeff", Endpoints: map[string]int{"ssh": 22}, Relay: "tehran"}
+	enc := pairing.Encode(tok)
+	uf := relayUpstreamFlags{token: &enc}
+	if uf.relayName() != "tehran" {
+		t.Error("the relay token lost the name")
+	}
+}
