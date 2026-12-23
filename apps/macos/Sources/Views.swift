@@ -406,7 +406,7 @@ struct MainPage: View {
             if ver.compat == "update_app" {
                 Notice(text: text, kind: .error, action: t("Check for updates", "بررسی به‌روزرسانی"),
                        onAction: { Task { await model.send(["update-check"]) } })
-            } else if let srv = s.activeServer, srv.setup == true {
+            } else if let srv = s.activeServer, srv.setup == true, !srv.relayOnly {
                 Notice(text: text, kind: .error, action: t("Update server", "به‌روزرسانی سرور"),
                        onAction: { model.startUpdate(srv); page = .server })
             } else {

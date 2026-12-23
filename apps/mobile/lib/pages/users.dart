@@ -145,7 +145,7 @@ class _UsersPageState extends State<UsersPage> {
           Notice(
             t.problem(_noUsers, null)!,
             action: _noUsers == 'users_unsupported' ? t('Update server', 'به‌روزرسانی سرور') : null,
-            onAction: () => goTo(context, ServerPage(model, update: widget.server.address)),
+            onAction: () => goTo(context, ServerPage(model, update: widget.server.ownAddress)),
           )
         else if (model.message != null)
           Notice(model.message!, kind: NoticeKind.error)

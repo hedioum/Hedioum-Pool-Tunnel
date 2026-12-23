@@ -355,12 +355,12 @@ class _ConnectionState extends State<_Connection> {
           kind: NoticeKind.error,
           action: ver!.compat == 'update_app'
               ? t('Check for updates', 'بررسی به‌روزرسانی')
-              : s.active?.setup == true
+              : s.active?.setup == true && s.active!.ownAddress.isNotEmpty
               ? t('Update server', 'به‌روزرسانی سرور')
               : null,
           onAction: ver.compat == 'update_app'
               ? model.checkUpdate
-              : () => goTo(context, ServerPage(model, update: s.active?.address, tunnel: ver.owner ? s.active?.id : null)),
+              : () => goTo(context, ServerPage(model, update: s.active?.ownAddress, tunnel: ver.owner ? s.active?.id : null)),
         ),
       if (compat != null && ver!.compat == 'update_server' && s.active?.setup != true)
         Note(t('Ask the server owner to update it.', 'از صاحب سرور بخواهید آن را به‌روز کند.')),

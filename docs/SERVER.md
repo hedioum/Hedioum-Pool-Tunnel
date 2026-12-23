@@ -145,11 +145,14 @@ neither learns the names nor answers them with a block page.
 
 - The relay wears a persona of its own (its own seed, certificate name and decoys), so it
   does not look like the foreign. The camouflage flags are those of `setup-foreign`.
-- At the end it prints the line to run on the foreign, with its name, address and ports:
+- At the end it prints the line to run on the foreign, with its name and ports (and its
+  host when this setup was given one with `--domain` or `--public-ip`):
 
-      hedioum-tunnel relays set tehran --host 203.0.113.5 --ports ssh=22,tls=443,postgres=5432
+      hedioum-tunnel relays set tehran --ports ssh=22,tls=443,postgres=5432
 
-  Run it on the foreign; the apps learn the relay's real ports on their next connect.
+  Run it on the foreign; the apps learn the relay's real ports on their next connect. The
+  host given at `relays add` (a name, a CDN, a NAT address) is kept unless the line says
+  `--host`.
 - **Behind NAT** (a box whose public address is not on its interface): pass `--public-ip`
   with the public address, or set `--host` on the foreign to the name or address the apps
   can reach. Forward the relay's mimic ports from the public address to the box.
@@ -182,7 +185,9 @@ ports the CDN listens on.
   `proxy_protocol: true` in the relay's `/etc/hedioum/config.json` (loopback bind only;
   `edit-foreign` does not edit a relay yet, so set them by hand and restart with
   `systemctl restart hedioum`). SSH has no SNI and is never behind the proxy.
-- Paid CDN L4 is an option for owners who pay for it, not a default.
+- Paid CDN L4 is an option for owners who pay for it, not a default. The PROXY recipe
+  uses the same listeners as a foreign behind a front proxy ([FRONT_PROXY.md](FRONT_PROXY.md)),
+  but has not been tried on a live CDN in front of a relay yet.
 
 <a id="dashboard"></a>
 
