@@ -180,7 +180,7 @@ func handleAsStream(stream net.Conn, via *users.Session) {
 	if acct == nil {
 		return
 	}
-	conn, done, ok := acct.Track(sealed)
+	conn, done, ok := acct.TrackVia(sealed, via)
 	defer done()
 	if !ok {
 		return

@@ -160,6 +160,7 @@ func (m *Manager) Update(list []config.User) {
 	next := make(map[string]*user, len(list))
 	byName := make(map[string]*user, len(list))
 	var drop []*Session
+	var cut []net.Conn // streams through a relay the user lost, of sessions that stay
 	for _, cu := range list {
 		u := m.users[cu.Key]
 		if u == nil {
@@ -170,6 +171,12 @@ func (m *Manager) Update(list []config.User) {
 			if (cu.Routes == config.RoutesRelay && !s.relayed) || (s.relayed && !relayedMay(cu, s)) {
 				drop = append(drop, s)
 				m.forgetLocked(s)
+				continue
+			}
+			for c, r := range s.streams {
+				if r != nil && !cu.MayUseRelay(r.cfg.ID) {
+					cut = append(cut, c)
+				}
 			}
 		}
 		c := m.usage[cu.Name]
@@ -214,6 +221,9 @@ func (m *Manager) Update(list []config.User) {
 	m.mu.Unlock()
 	for _, s := range drop {
 		s.closeSession()
+	}
+	for _, c := range cut {
+		c.Close()
 	}
 	m.Enforce()
 }
@@ -406,7 +416,7 @@ type Session struct {
 	relayed bool                  // a user's device behind a relay: shared by its streams
 	via     *relay                // relayed: the relay it came through first (counted there)
 	cur     *relay                // relayed: the relay of its last stream, under m.mu
-	streams map[net.Conn]struct{} // relayed: the open streams, under m.mu
+	streams map[net.Conn]*relay   // relayed: the open streams and the relay each came through, under m.mu
 	open    atomic.Int32          // relayed: how many streams are open
 }
 
@@ -563,7 +573,7 @@ func (m *Manager) Relayed(via *Session, name, device, src, keyID string) *Sessio
 		return nil
 	}
 	s := &Session{m: m, u: u, name: u.cfg.Name, usage: u.usage, ip: ip, device: dev, named: named,
-		relayed: true, via: via.relay, cur: via.relay, streams: map[net.Conn]struct{}{}}
+		relayed: true, via: via.relay, cur: via.relay, streams: map[net.Conn]*relay{}}
 	s.active.Store(time.Now().UnixNano())
 	u.sessions[s] = struct{}{}
 	u.relayed[dev] = s
@@ -579,6 +589,13 @@ func (m *Manager) Relayed(via *Session, name, device, src, keyID string) *Sessio
 // when the session was dropped since Relayed returned it (the user removed, or no
 // longer allowed on relays): the stream must not be served.
 func (s *Session) Track(c net.Conn) (conn net.Conn, done func(), ok bool) {
+	return s.TrackVia(c, nil)
+}
+
+// TrackVia is Track for a stream that came through the relay whose pipe is via (nil:
+// the relay of the session's last stream). The stream is closed when its user may no
+// longer use that relay, also when the device's other streams use relays still allowed.
+func (s *Session) TrackVia(c net.Conn, via *Session) (conn net.Conn, done func(), ok bool) {
 	if s == nil || !s.relayed {
 		return s.Conn(c), func() {}, true
 	}
@@ -587,7 +604,15 @@ func (s *Session) Track(c net.Conn) (conn net.Conn, done func(), ok bool) {
 		s.m.mu.Unlock()
 		return nil, func() {}, false
 	}
-	s.streams[c] = struct{}{}
+	r := s.cur
+	if via != nil && via.relay != nil {
+		r = via.relay
+	}
+	if r != nil && !s.u.cfg.MayUseRelay(r.cfg.ID) {
+		s.m.mu.Unlock()
+		return nil, func() {}, false
+	}
+	s.streams[c] = r
 	s.open.Add(1)
 	s.m.mu.Unlock()
 	s.active.Store(time.Now().UnixNano())

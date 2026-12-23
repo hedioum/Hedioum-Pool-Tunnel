@@ -718,3 +718,48 @@ func TestBookRelays(t *testing.T) {
 		t.Fatalf("names %v %v", names, all)
 	}
 }
+
+// A device whose streams span two relays: taking one relay from the user closes the
+// streams through it, also when the device's session came in through the other one,
+// and the streams through the relay still allowed stay open.
+func TestUnassignedRelayClosesItsStreams(t *testing.T) {
+	tabriz := config.Relay{Name: "tabriz", Key: "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8", ID: "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8", Host: "t.example.ir", Eps: map[string]int{"tls": 443}}
+	ali := newUser("ali", aliKey)
+	m := New(master, []config.User{ali}, "")
+	m.SetRelays([]config.Relay{testRelay, tabriz})
+	viaTehran := m.Open(relayKey, "198.51.100.2", nil)
+	viaTabriz := m.Open(tabriz.Key, "198.51.100.3", nil)
+	tabrizID := tunproto.KeyID(tunproto.RelayAuthKey(aliKey, tabriz.ID))
+
+	s := m.Relayed(viaTehran, "ali", devA, "", rid(aliKey)) // the session comes in through tehran
+	if s == nil {
+		t.Fatal("refused")
+	}
+	if m.Relayed(viaTabriz, "ali", devA, "", tabrizID) != s {
+		t.Fatal("one device, two sessions")
+	}
+	throughTabriz := &trackConn{}
+	_, done1, ok := s.TrackVia(throughTabriz, viaTabriz)
+	if !ok {
+		t.Fatal("not tracked")
+	}
+	defer done1()
+	if m.Relayed(viaTehran, "ali", devA, "", rid(aliKey)) != s { // its last stream: tehran again
+		t.Fatal("one device, two sessions")
+	}
+	throughTehran := &trackConn{}
+	_, done2, _ := s.TrackVia(throughTehran, viaTehran)
+	defer done2()
+
+	ali.Relays = []string{testRelay.ID} // tabriz taken away
+	m.Update([]config.User{ali})
+	if throughTabriz.closed.Load() != 1 {
+		t.Fatal("the stream through the relay taken from the user stayed open")
+	}
+	if throughTehran.closed.Load() != 0 {
+		t.Fatal("a stream through a relay still allowed was closed")
+	}
+	if _, _, ok := s.TrackVia(&trackConn{}, viaTabriz); ok {
+		t.Fatal("a new stream through the relay taken away was tracked")
+	}
+}
