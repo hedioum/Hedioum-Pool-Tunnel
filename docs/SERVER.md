@@ -136,11 +136,13 @@ unchanged.
   relay and its pipes stay up. `--ip ""` clears the extra addresses, `--ports ""` copies the
   foreign's ports again.
 - Every user's token (`users show`) and account answer list the relay as a route; apps of
-  v0.14 learn a relay added or changed later on their next connect, from the foreign's own
-  answer over the direct route only (a relay could answer in its stead). That answer never
-  changes the direct route: it comes from the token. Through a relay the account answer
-  names only that relay. A relay-only user's app learns nothing and keeps the relays of
-  its token: give such a user a new token when the relays change. Apps older than v0.14
+  v0.14 learn a relay added, changed or removed later on their next connect, from the
+  foreign's own answer: over the direct route, or through a relay inside the sealed inner
+  layer (the relay can neither read nor forge it; an answer that is not sealed is
+  ignored). Through a relay the answer names the user's relays only, and no answer ever
+  changes the direct route: it comes from the token. So a relay-only user's app follows
+  the changes too, as long as one of its relays still works; it needs a new token only
+  when none does. Apps older than v0.14
   cannot log in to a relay: they use the token's first route, which must be the foreign.
 - **The foreign's own address for the apps:** the domain when there is one, else the address
   in the last relay token (`relays add`, auto-detected or `--public-ip`). It is kept in
@@ -154,8 +156,9 @@ unchanged.
   and account answer; another relay refuses the user like a stranger. `users` and
   `users show` list them, and the apps' Users page picks them. Taking a relay from a user
   ends the user's streams through it; `relays remove` takes the relay out of every user's
-  list (a user left with none keeps none). A relay-only user's token needs renewing after
-  a change. The owner's own device users (`owner-…`) are on every relay.
+  list (a user left with none keeps none). The apps learn the change on their next
+  connect. `relays add` names the users on every relay that the new relay serves at once.
+  The owner's own device users (`owner-…`) are on every relay.
 - **Your own token and the relays:** the relay never receives the owner's key. An app
   connected with your own token learns the relays and makes a user of its own for them,
   over the direct route: `owner-` and 4 hex letters of the device (one per device, no
@@ -181,7 +184,7 @@ unchanged.
 ### A relay was seized or is no longer trusted
 
     sudo hedioum-tunnel relays remove tehran
-    sudo hedioum-tunnel users show NAME           # a new token for each relay-only user
+    sudo hedioum-tunnel users show NAME           # a new token for a relay-only user with no other relay
     sudo hedioum-tunnel users reset-key NAME      # optional: stops the box serving NAME's app at once
 
 - Its pipes to the foreign close at once and its relay token stops working.
@@ -190,14 +193,15 @@ unchanged.
   on another relay.
 - **What it can still do:** apps that still list it keep dialing it, and it can still let
   them in (it has their keys for it), though it can no longer carry anything to the
-  foreign. Apps with a direct route drop it at their next direct connect (the foreign no
-  longer names it); a relay-only user's app keeps its token's routes, so give such a user a
-  new token (`users show NAME`). Resetting a user's key is only needed to stop the seized
+  foreign. Apps drop it at their next connect to the foreign (direct, or through another
+  relay of theirs: the foreign no longer names it); a relay-only user with no other relay
+  needs a new token (`users show NAME`). Resetting a user's key is only needed to stop the seized
   box serving that user's app before then, not to protect the user's direct sessions: the
   key it held is derived and does not reveal the user's own.
 - **Adding a relay again** under the same name (`relays remove`, then `relays add`) is
-  safe: it gets a new id, so none of the old box's keys work on it. Relay-only users need a
-  new token for it (their token names the old id).
+  safe: it gets a new id, so none of the old box's keys work on it. The apps learn it on
+  their next connect; a relay-only user with no other relay needs a new token for it (the
+  token names the old id).
 - **What it could see:** for each stream, one clear byte (whether it is TCP, UDP, a speed
   test, the account question...), the user's name, the sizes and timing of the sealed
   records, and the app's address. Not where the stream went, not its bytes (plain HTTP
