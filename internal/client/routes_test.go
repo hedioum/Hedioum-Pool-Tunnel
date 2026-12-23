@@ -373,8 +373,16 @@ func TestHelperMovesTheLock(t *testing.T) {
 	if !cfg.PinAck || len(cfg.Routes) != 2 || cfg.Route != RouteAuto {
 		t.Errorf("engine config %+v", cfg)
 	}
+	// Done once the fake engine took its last step: the lock moves to the relay before
+	// the event that asked for it is published, so for a moment the lock says relay:a
+	// while the status still says connected from the step before.
+	done := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(log) == 3
+	}
 	for range 300 {
-		if l, _ := h.lock.State(); l.Route == "relay:a" && h.status().State == StateConnected {
+		if l, _ := h.lock.State(); done() && l.Route == "relay:a" && h.status().State == StateConnected {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
