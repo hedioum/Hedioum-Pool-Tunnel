@@ -82,6 +82,7 @@ func dialWire(ep config.Endpoint, token string, cfg *yamux.Config, seen func([]*
 	// The coalescer joins each yamux header with its body on the way out; the WireConn
 	// notes when the server last sent anything. One watches writes, the other reads.
 	wire := pool.NewWireConn(netx.CoalesceYamux(secureConn))
+	wire.Raw = conn // the health check reads its TCP counters
 	session, err := yamux.Client(wire, cfg)
 	if err != nil {
 		secureConn.Close()
@@ -240,6 +241,22 @@ func (d *endpointDialer) recordSuccess(target string) {
 	d.mu.Unlock()
 }
 
+// badRest is how long a port whose pipe the pool retired for a bad path rests: the
+// replacement comes up on another port, so on another mimic.
+const badRest = 2 * time.Minute
+
+// rest keeps target out of the next dials for badRest, its reason "lossy" (the pool
+// found the path of its pipe bad, see pool/health.go). When every port rests, they
+// are all tried anyway.
+func (d *endpointDialer) rest(target string) {
+	d.mu.Lock()
+	h := d.healthLocked(target)
+	h.fails = max(h.fails, 1)
+	h.worked, h.reason = false, "lossy"
+	h.cooldownUntil = time.Now().Add(badRest)
+	d.mu.Unlock()
+}
+
 // outageOver lifts the cooldown of every port that worked before, once a dial works
 // again after whole dials failed: their failures were the server's outage, not a block.
 // Without this every redial lands on the one port that answered first, and all the
@@ -318,6 +335,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
 		target := ep.Target
+		wire.OnBad = func() { d.rest(target) }
 		go keepAliveWith(session, wire, func(rtt time.Duration) { d.recordRTT(target, rtt) }, d.pings)
 		return session, ep.Mimic, nil
 	}

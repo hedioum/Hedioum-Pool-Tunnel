@@ -61,8 +61,9 @@ type YamuxSession struct {
 	// watches its streams.
 	id      uint32
 	watched *stallLog
-	answers *Answers  // the pool's, on a client: whether streams hear back
-	wire    *WireConn // the connection below, when its dialer tracks it (wire.go)
+	answers *Answers   // the pool's, on a client: whether streams hear back
+	wire    *WireConn  // the connection below, when its dialer tracks it (wire.go)
+	health  pipeHealth // health.go; the pool's mu guards it
 
 	// Adaptive per-pipe cap (capstep.go); only the pool's watchCaps touches these.
 	capSeen  uint64

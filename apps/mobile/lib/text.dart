@@ -183,6 +183,7 @@ class T {
       'refused' => this('closed on the server', 'روی سرور بسته است'),
       'silent' => this('no answer, perhaps filtered', 'جواب نمی‌دهد، شاید فیلتر است'),
       'handshake' => this('cut off, perhaps filtered', 'وصل و قطع می‌شود، شاید فیلتر است'),
+      'lossy' => this('loses packets, perhaps throttled', 'بسته‌ها گم می‌شوند، شاید محدود شده است'),
       _ => this('not reachable', 'در دسترس نیست'),
     };
     return switch (p.state) {

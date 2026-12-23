@@ -169,6 +169,7 @@ struct T {
         case "refused": why = self("closed on the server", "روی سرور بسته است")
         case "silent": why = self("no answer, perhaps filtered", "جواب نمی‌دهد، شاید فیلتر است")
         case "handshake": why = self("cut off, perhaps filtered", "وصل و قطع می‌شود، شاید فیلتر است")
+        case "lossy": why = self("loses packets, perhaps throttled", "بسته‌ها گم می‌شوند، شاید محدود شده است")
         default: why = self("not reachable", "در دسترس نیست")
         }
         switch p.state {

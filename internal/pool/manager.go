@@ -424,7 +424,8 @@ func (np *NodePool) evaluateHealthAndScale() {
 	activeCount := 0
 	totalPoolMbps := 0.0
 
-	// 1. Analyze all sessions
+	// 1. Analyze all sessions. A pipe whose path went bad drains first (health.go).
+	np.retireBad(now)
 	for _, s := range np.sessions {
 		if s.IsClosed() {
 			slog.Info("purged dead physical connection", "node", np.Alias, "pool", np.label)

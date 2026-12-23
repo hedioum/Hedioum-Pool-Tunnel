@@ -16,6 +16,12 @@ import (
 type WireConn struct {
 	net.Conn
 	last atomic.Int64 // unix nanoseconds of the last byte from the server
+	// Raw is the TCP connection at the bottom, for the health check (health.go); nil
+	// when the dialer does not say.
+	Raw net.Conn
+	// OnBad, when set, is called once the health check retired the pipe: the dialer
+	// rests the pipe's port so the replacement comes up on another mimic.
+	OnBad func()
 }
 
 func NewWireConn(c net.Conn) *WireConn {
