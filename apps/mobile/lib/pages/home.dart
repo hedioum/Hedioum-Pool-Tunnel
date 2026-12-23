@@ -355,7 +355,7 @@ class _ConnectionState extends State<_Connection> {
           kind: NoticeKind.error,
           action: ver!.compat == 'update_app'
               ? t('Check for updates', 'بررسی به‌روزرسانی')
-              : s.active?.setup == true && s.active!.ownAddress.isNotEmpty
+              : s.active?.setup == true && !s.active!.relayOnly
               ? t('Update server', 'به‌روزرسانی سرور')
               : null,
           onAction: ver.compat == 'update_app'

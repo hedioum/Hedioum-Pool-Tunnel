@@ -41,6 +41,9 @@ class Server {
     }
     return '';
   }
+
+  /// Whether every route is a relay: no change of the server from this token.
+  bool get relayOnly => routes.isNotEmpty && ownAddress.isEmpty;
 }
 
 /// One way to reach a server: the server itself, or a relay inside Iran; see
