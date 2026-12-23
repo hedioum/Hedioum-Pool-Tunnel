@@ -699,7 +699,7 @@ class _ConnectionState extends State<_Connection> {
           if (problem != null) Notice(problem),
           Note(t.speedHelp),
           if (!running && model.speedResting)
-            Note(t('You can test again in a few minutes.', 'چند دقیقه‌ی دیگر می‌توانید دوباره تست کنید.')),
+            Note(t.speedAgain(model.speedWait)),
         ],
       ),
     );
