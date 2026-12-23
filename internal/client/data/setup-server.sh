@@ -25,8 +25,9 @@ configure() {
 	cat >"$UNDO/undo.sh" <<'UNDO_END'
 cd /run/hedioum-undo || exit 1
 systemctl disable --now hedioum.service
+systemctl disable --now hedioum-admin.path 2>/dev/null
 [ -e had-dir ] || rm -rf /etc/hedioum
-rm -rf /etc/hedioum/hedioum.json /etc/systemd/system/hedioum.service /usr/local/bin/hedioum-tunnel /etc/sysctl.d/99-hedioum-bbr.conf
+rm -rf /etc/hedioum/hedioum.json /etc/systemd/system/hedioum.service /etc/systemd/system/hedioum-admin.path /etc/systemd/system/hedioum-admin.service /usr/local/bin/hedioum-tunnel /etc/sysctl.d/99-hedioum-bbr.conf
 cp -p sshd_config /etc/ssh/sshd_config
 systemctl daemon-reload
 if [ -e socket ]; then

@@ -46,6 +46,9 @@ func runSubcommand(name string, args []string) {
 			fail("%v", err)
 		}
 		reconcileUnit(cfg.Role)
+		reconcileAdminUnits(cfg.Role)
+	case "admin-helper":
+		cmdAdminHelper()
 	case "uninstall":
 		cmdUninstall(args)
 	case "update":
