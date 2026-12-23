@@ -43,8 +43,17 @@ const (
 	badLooks = 2
 	// stallRetire: without TCP_INFO, a pipe that owed an answer this long is bad.
 	stallRetire = 6 * time.Second
-	// retiresPerHour is how many bad pipes one pool replaces an hour at most.
+	// retiresPerHour is how many bad pipes one pool replaces an hour at most (a probe
+	// for a pipe of a lossy line counts as one).
 	retiresPerHour = 3
+	// lossAbsShare: a loaded pipe that loses this share is bad whatever the others do:
+	// when every loaded pipe of the pool loses ~20%, the relative rule never fires. Such
+	// a pipe takes no new streams, but it is replaced only when a fresh pipe dialed to
+	// another port does better (lossProbeGood): the loss may be the line's, and then a
+	// new pipe would gain nothing.
+	lossAbsShare = 0.15
+	// lossProbeGood is the most a probe may lose to count as better.
+	lossProbeGood = 0.5 * lossAbsShare
 )
 
 // retireDelay is how long a bad pipe waits before it is replaced: 1-5 min.
@@ -59,6 +68,12 @@ type pipeHealth struct {
 	retireAt      time.Time   // when it is replaced, if still bad
 	share         float64
 	rtt           time.Duration
+	// lineLoss: only the absolute rule found it bad (lossAbsShare), so the line may be
+	// at fault; it is replaced only after a probe did better (probeFor).
+	lineLoss bool
+	judged   int           // looks judged so far
+	probe    *YamuxSession // the fresh pipe dialed to see whether another port does better
+	probed   time.Time     // when that dial was asked for
 }
 
 // look reads the pipe's TCP counters: whether the kernel told, and its round trip.
@@ -83,6 +98,7 @@ func (ys *YamuxSession) look() (told bool, judged bool) {
 	}
 	h.segs, h.retrans = segs, retrans
 	h.share = float64(dr) / float64(ds)
+	h.judged++
 	return true, true
 }
 
@@ -126,15 +142,19 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 			if !l.judged && !slow {
 				continue // too little sent to judge: the run stands
 			}
-			lossy := false
+			lossy, line := false, false
 			if l.judged {
 				if other := bestOther(l.s); other < 0 {
 					lossy = h.share >= lossAloneShare
 				} else {
 					lossy = h.share >= lossBadShare && h.share >= lossBadFactor*other
 				}
+				line = !lossy && h.share >= lossAbsShare
 			}
-			bad = slow || lossy
+			bad = slow || lossy || line
+			if bad {
+				h.lineLoss = line && !slow
+			}
 		case stall:
 			bad = l.s.silentFor(now) >= stallRetire
 		default:
@@ -153,6 +173,8 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 	if len(out) >= len(looks) {
 		return nil
 	}
+	// Those already marked stay marked (retireBad); the one a look is among the others.
+	out = slices.DeleteFunc(out, func(s *YamuxSession) bool { return s.health.avoid.Load() })
 	if len(out) > 1 {
 		worst := out[0]
 		for _, s := range out[1:] {
@@ -195,6 +217,9 @@ func (np *NodePool) retireBad(now time.Time) int {
 		if now.Before(h.retireAt) || len(np.retired) >= retiresPerHour {
 			continue
 		}
+		if h.lineLoss && !np.probeBetter(s, now) {
+			continue
+		}
 		s.SetDraining()
 		np.retired = append(np.retired, now)
 		n++
@@ -206,6 +231,57 @@ func (np *NodePool) retireBad(now time.Time) int {
 		}
 	}
 	return n
+}
+
+// probeBetter is for a pipe only the absolute rule found bad, at its moment to be
+// replaced: whether a fresh pipe dialed to another port did better. The first call
+// asks for that pipe (counted in retiresPerHour); then the newest active pipe dialed
+// since is judged: a loss under lossProbeGood says the old pipe's path was bad, more
+// says the line loses alike everywhere, and the old pipe stays (avoided) and is
+// looked at again a retireDelay later. With np.mu held.
+func (np *NodePool) probeBetter(s *YamuxSession, now time.Time) bool {
+	h := &s.health
+	if h.probed.IsZero() {
+		h.probed = now
+		np.retired = append(np.retired, now)
+		if s.wire != nil && s.wire.OnProbe != nil {
+			go s.wire.OnProbe()
+		}
+		slog.Info("the pipe's path looks bad: trying another port before replacing it", "node", np.Alias, "pool", np.label,
+			"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5))
+		go np.addProbe()
+		return false
+	}
+	if h.probe == nil {
+		for _, p := range np.sessions {
+			if p != s && p.IsActive() && p.bornAt.After(h.probed) && (h.probe == nil || p.bornAt.After(h.probe.bornAt)) {
+				h.probe = p
+			}
+		}
+	}
+	p := h.probe
+	switch {
+	case p == nil || p.IsClosed():
+		if now.Sub(h.probed) > 2*time.Minute { // the probe never came: try again later
+			h.probed, h.probe, h.retireAt = time.Time{}, nil, now.Add(retireDelay())
+		}
+		return false
+	case p.health.judged == 0:
+		return false // it has not carried enough to judge yet
+	case p.health.avoid.Load() || p.health.bad > 0 || p.health.share >= lossProbeGood:
+		slog.Info("another port loses as much: the line, not the pipe; it stays", "node", np.Alias, "pool", np.label,
+			"pipe", s.id, "probe", p.id, "retransmits", int(p.health.share*100+0.5))
+		h.probed, h.probe, h.retireAt = time.Time{}, nil, now.Add(retireDelay())
+		return false
+	}
+	return true // judged, and it loses much less
+}
+
+// addProbe dials one more pipe for probeBetter, beside the pool's own dials.
+func (np *NodePool) addProbe() {
+	np.dialing.Add(1)
+	defer np.dialing.Add(-1)
+	np.gatedDial()
 }
 
 // readTCPStats is tcpStats, replaced in tests.

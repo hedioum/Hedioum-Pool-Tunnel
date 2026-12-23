@@ -254,8 +254,10 @@ unchanged.
   speed at once. A pipe whose path goes bad (many segments sent again, or a round trip
   far above the others', read from the kernel on Linux) takes no new streams at once;
   it is replaced only 1-5 min later if it is still bad, on the same port first, at most
-  three times an hour per pool, so slowing one flow down teaches a prober nothing. The
-  same holds for the apps' pipes.
+  three times an hour per pool, so slowing one flow down teaches a prober nothing. A loaded
+  pipe that loses 15% or more is bad even when every pipe loses alike; it is replaced only
+  when a fresh pipe to another port does better (else the line is at fault and it stays).
+  The same holds for the apps' pipes.
 - The relay runs the foreign's sandboxed unit, with no egress rules: it never reaches the
   internet itself.
 

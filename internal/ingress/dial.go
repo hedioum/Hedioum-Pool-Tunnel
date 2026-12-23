@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -127,6 +128,7 @@ type endpointDialer struct {
 	born    time.Time    // when the dialer was made (a connect, a route switch)
 	pings   pingPolicy   // how its pipes are kept alive
 	prefer  string       // the port the next dial tries first (redialHere); under mu
+	avoid   string       // the port the next dial tries last (avoidNext); under mu
 	// unreachable: the last whole dial reached no port at all (no handshake began).
 	unreachable atomic.Bool
 	// refusedSince is when the run of whole dials refused at the handshake by a relay
@@ -207,9 +209,13 @@ func (d *endpointDialer) attemptOrder() []config.Endpoint {
 			reachable = append(reachable, i)
 		}
 	}
-	prefer := d.prefer
-	d.prefer = ""
+	prefer, avoid := d.prefer, d.avoid
+	d.prefer, d.avoid = "", ""
 	d.mu.Unlock()
+	if i := slices.IndexFunc(reachable, func(i int) bool { return eps[i].Target == avoid }); i >= 0 && len(reachable) > 1 {
+		cooling = append([]int{reachable[i]}, cooling...) // still tried, after the others
+		reachable = slices.Delete(reachable, i, i+1)
+	}
 
 	pool := reachable
 	if len(pool) == 0 { // everything cooled down — try anyway, the block may have lifted
@@ -269,6 +275,14 @@ func (d *endpointDialer) recordSuccess(target string) {
 	h := d.healthLocked(target)
 	h.fails, h.cooldownUntil = 0, time.Time{}
 	h.worked, h.everWorked, h.reason = true, true, ""
+	d.mu.Unlock()
+}
+
+// avoidNext makes the next dial try another port than target first (a probe of
+// whether another port does better, see pool.probeBetter).
+func (d *endpointDialer) avoidNext(target string) {
+	d.mu.Lock()
+	d.prefer, d.avoid = "", target
 	d.mu.Unlock()
 }
 
@@ -375,6 +389,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
 		target := ep.Target
 		wire.OnBad = func() { d.redialHere(target) }
+		wire.OnProbe = func() { d.avoidNext(target) }
 		go keepAliveWith(session, wire, func(rtt time.Duration) { d.recordRTT(target, rtt) }, d.pings)
 		return session, ep.Mimic, nil
 	}
