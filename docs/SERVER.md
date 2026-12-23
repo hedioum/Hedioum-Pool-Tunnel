@@ -239,14 +239,16 @@ unchanged.
   app whose streams went unanswered for about 20 s asks the server through the relay and,
   when it does not answer, moves to another route or, with none, says that the server does
   not answer through the relay. After an outage the pipes come back spread over the foreign's
-  mimics.
+  mimics. Nothing an app or a prober does on the relay's ports makes it talk to the
+  foreign: a key it does not know meets the decoy at once. It keeps the last list on disk
+  (`0600`), so it can restart while the foreign is down.
 - **Speed and pipe health:** a pipe whose cap climbed stays warm (one step down per 90 s
   idle), and new streams go where the cap has the most room, so a new download gets full
   speed at once. A pipe whose path goes bad (many segments sent again, or a round trip
-  far above the others', read from the kernel on Linux) takes no new streams and is
-  replaced on another mimic; the same holds for the apps' pipes. Nothing an app or a prober does on the relay's ports makes it
-  talk to the foreign: a key it does not know meets the decoy at once. It keeps the last
-  list on disk (`0600`), so it can restart while the foreign is down.
+  far above the others', read from the kernel on Linux) takes no new streams at once;
+  it is replaced only 1-5 min later if it is still bad, on the same port first, at most
+  three times an hour per pool, so slowing one flow down teaches a prober nothing. The
+  same holds for the apps' pipes.
 - The relay runs the foreign's sandboxed unit, with no egress rules: it never reaches the
   internet itself.
 

@@ -85,6 +85,7 @@ type NodePool struct {
 	evaluated      time.Time    // the last health check; only that check touches it
 	capAdaptive    bool         // relay upstream: per-pipe caps follow the load (capstep.go)
 	healthWatch    bool         // bad pipes are retired (health.go): a relay's and an app's pools
+	retired        []time.Time  // when health.go replaced a pipe, the last hour; under mu
 }
 
 // sizes returns the pool's minimum and maximum active pipes (SetUDPSize changes

@@ -173,3 +173,19 @@ func TestOutageOverSpreadsRedials(t *testing.T) {
 		t.Errorf("redials start on %v only", seen)
 	}
 }
+
+// A pipe replaced for a bad path is redialled on the same port first, once.
+func TestRedialHere(t *testing.T) {
+	d := threeEndpointDialer()
+	d.redialHere("1.2.3.4:5432")
+	if got := d.attemptOrder()[0].Target; got != "1.2.3.4:5432" {
+		t.Fatalf("first %s", got)
+	}
+	seen := map[string]bool{}
+	for range 200 {
+		seen[d.attemptOrder()[0].Target] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("the preference outlived one dial")
+	}
+}

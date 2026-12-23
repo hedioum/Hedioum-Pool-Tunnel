@@ -121,6 +121,7 @@ type endpointDialer struct {
 	failRun atomic.Int32 // whole dials in a row that found no port working
 	born    time.Time    // when the dialer was made (a connect, a route switch)
 	pings   pingPolicy   // how its pipes are kept alive
+	prefer  string       // the port the next dial tries first (redialHere); under mu
 }
 
 type epHealth struct {
@@ -183,6 +184,8 @@ func (d *endpointDialer) attemptOrder() []config.Endpoint {
 			reachable = append(reachable, i)
 		}
 	}
+	prefer := d.prefer
+	d.prefer = ""
 	d.mu.Unlock()
 
 	pool := reachable
@@ -191,6 +194,11 @@ func (d *endpointDialer) attemptOrder() []config.Endpoint {
 	}
 
 	primary := d.weightedPick(pool)
+	for _, i := range pool {
+		if prefer != "" && eps[i].Target == prefer {
+			primary = i // a pipe replaced for a bad path comes back where it was
+		}
+	}
 	seen := map[int]bool{primary: true}
 	order := []int{primary}
 
@@ -241,19 +249,12 @@ func (d *endpointDialer) recordSuccess(target string) {
 	d.mu.Unlock()
 }
 
-// badRest is how long a port whose pipe the pool retired for a bad path rests: the
-// replacement comes up on another port, so on another mimic.
-const badRest = 2 * time.Minute
-
-// rest keeps target out of the next dials for badRest, its reason "lossy" (the pool
-// found the path of its pipe bad, see pool/health.go). When every port rests, they
-// are all tried anyway.
-func (d *endpointDialer) rest(target string) {
+// redialHere makes target the first port of the next dial: a pipe the pool replaced
+// for a bad path comes back on the same port and mimic, so the replacement tells an
+// observer nothing new (see pool/health.go).
+func (d *endpointDialer) redialHere(target string) {
 	d.mu.Lock()
-	h := d.healthLocked(target)
-	h.fails = max(h.fails, 1)
-	h.worked, h.reason = false, "lossy"
-	h.cooldownUntil = time.Now().Add(badRest)
+	d.prefer = target
 	d.mu.Unlock()
 }
 
@@ -335,7 +336,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
 		target := ep.Target
-		wire.OnBad = func() { d.rest(target) }
+		wire.OnBad = func() { d.redialHere(target) }
 		go keepAliveWith(session, wire, func(rtt time.Duration) { d.recordRTT(target, rtt) }, d.pings)
 		return session, ep.Mimic, nil
 	}

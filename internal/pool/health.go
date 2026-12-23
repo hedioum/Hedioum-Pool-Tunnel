@@ -2,6 +2,9 @@ package pool
 
 import (
 	"log/slog"
+	"math/rand"
+	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,9 +17,12 @@ import (
 // answer (an app's pool has its own stall probe for that, see probePipe). The share
 // sees the losses of what the pipe sends; the losses of what it receives show only in
 // the round trip.
-// A bad pipe takes no new streams; it drains, the pool dials a replacement, and its
-// port rests for a while so that the replacement comes up on another mimic. It costs
-// one getsockopt per pipe every health check and sends nothing.
+// A bad pipe takes no new streams from then on (nothing of that shows on the wire). It
+// is replaced only later, at a random moment 1-5 min on and while it is still bad, at
+// most retiresPerHour times an hour per pool, and its replacement dials the same port
+// (the same mimic) first: a prober that slows one flow down must not learn from a quick
+// new connection, or a walk over the mimics, that it found a tunnel. It costs one
+// getsockopt per pipe every health check.
 const (
 	// lossMinSegs is the fewest segments a pipe must send between two looks for its
 	// share of retransmits to count; a quiet pipe is not judged.
@@ -37,13 +43,20 @@ const (
 	badLooks = 2
 	// stallRetire: without TCP_INFO, a pipe that owed an answer this long is bad.
 	stallRetire = 6 * time.Second
+	// retiresPerHour is how many bad pipes one pool replaces an hour at most.
+	retiresPerHour = 3
 )
+
+// retireDelay is how long a bad pipe waits before it is replaced: 1-5 min.
+var retireDelay = func() time.Duration { return time.Minute + time.Duration(rand.Int63n(int64(4*time.Minute))) }
 
 // pipeHealth is what the health check remembers of a pipe; the pool's mu guards it.
 type pipeHealth struct {
 	segs, retrans uint32 // the counters at the last judged look
 	started       bool
-	bad           int // bad looks in a row
+	bad           int         // bad looks in a row
+	avoid         atomic.Bool // judged bad: pickFor places no new stream on it
+	retireAt      time.Time   // when it is replaced, if still bad
 	share         float64
 	rtt           time.Duration
 }
@@ -152,23 +165,47 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 	return out
 }
 
-// retireBad drains the pipes judgePipes found bad and rests their ports. With np.mu held.
+// retireBad marks the pipes judgePipes found bad (no new streams from now on), lets a
+// pipe that recovered take streams again, and replaces a bad pipe once its moment came,
+// within retiresPerHour. It returns how many it replaced. With np.mu held.
 func (np *NodePool) retireBad(now time.Time) int {
 	if !np.healthWatch {
 		return 0
 	}
-	bad := judgePipes(np.sessions, now, !np.adaptive)
-	for _, s := range bad {
+	for _, s := range judgePipes(np.sessions, now, !np.adaptive) {
+		if !s.health.avoid.Load() {
+			s.health.avoid.Store(true)
+			s.health.retireAt = now.Add(retireDelay())
+			h := &s.health
+			slog.Info("the pipe's path looks bad: no new streams on it", "node", np.Alias, "pool", np.label,
+				"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5), "rtt", h.rtt.Round(time.Millisecond))
+		}
+	}
+	np.retired = slices.DeleteFunc(np.retired, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+	n := 0
+	for _, s := range np.sessions {
+		h := &s.health
+		if !h.avoid.Load() || !s.IsActive() {
+			continue
+		}
+		if h.bad == 0 { // it looked fine again
+			h.avoid.Store(false)
+			continue
+		}
+		if now.Before(h.retireAt) || len(np.retired) >= retiresPerHour {
+			continue
+		}
 		s.SetDraining()
-		h := s.health
-		slog.Warn("retired: the pipe's path is bad, moving its new streams to the others", "node", np.Alias, "pool", np.label,
+		np.retired = append(np.retired, now)
+		n++
+		slog.Warn("retired: the pipe's path stayed bad", "node", np.Alias, "pool", np.label,
 			"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5), "rtt", h.rtt.Round(time.Millisecond),
 			"age", s.Age().Round(time.Second))
 		if s.wire != nil && s.wire.OnBad != nil {
 			go s.wire.OnBad()
 		}
 	}
-	return len(bad)
+	return n
 }
 
 // readTCPStats is tcpStats, replaced in tests.

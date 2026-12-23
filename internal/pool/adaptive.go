@@ -175,8 +175,8 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 		if np.capAdaptive {
 			score = -capShare(s, tag)
 		}
-		if s.silentFor(now) > stallSuspect {
-			score += 1e6
+		if s.silentFor(now) > stallSuspect || s.health.avoid.Load() {
+			score += 1e6 // a bad pipe takes a stream only when every pipe is bad
 		}
 		if best == nil || score < bestScore {
 			best, bestScore = s, score

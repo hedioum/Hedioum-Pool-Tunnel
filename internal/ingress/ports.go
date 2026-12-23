@@ -28,7 +28,7 @@ type PortStatus struct {
 	State  string `json:"state"`
 	Pipes  int    `json:"pipes"`
 	Ping   int64  `json:"ping,omitempty"`   // milliseconds
-	Reason string `json:"reason,omitempty"` // refused, silent, handshake, lossy or network
+	Reason string `json:"reason,omitempty"` // refused, silent, handshake or network
 }
 
 func failureReason(err error) string {

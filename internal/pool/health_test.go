@@ -43,8 +43,9 @@ func healthPool(t *testing.T, n int) (*NodePool, []*YamuxSession, map[net.Conn]*
 	return np, pipes, stats
 }
 
-// A pipe that sends a tenth of its segments again for two looks is retired, its port
-// told; one bad look, or a quiet pipe, is not; and the last good pipe never is.
+// A pipe that sends a tenth of its segments again for two looks takes no new streams at
+// once and is replaced only later, its dialer told; one bad look, or a quiet pipe, does
+// nothing; and the last good pipe is never judged.
 func TestLossyPipeIsRetired(t *testing.T) {
 	np, pipes, stats := healthPool(t, 3)
 	bad := pipes[1]
@@ -61,7 +62,7 @@ func TestLossyPipeIsRetired(t *testing.T) {
 		send(p, 1000, 5)
 	}
 	send(bad, 0, 120)
-	if np.retireBad(now) != 0 || !bad.IsActive() {
+	if np.retireBad(now) != 0 || bad.health.avoid.Load() {
 		t.Fatal("retired after one bad look")
 	}
 	send(bad, 100, 50) // too few segments to judge: the run stands
@@ -70,8 +71,25 @@ func TestLossyPipeIsRetired(t *testing.T) {
 		send(p, 1000, 5)
 	}
 	send(bad, 0, 120)
-	if np.retireBad(now) != 1 || bad.IsActive() || !pipes[0].IsActive() || !pipes[2].IsActive() {
-		t.Fatal("the lossy pipe was not the one retired")
+	if np.retireBad(now) != 0 || !bad.health.avoid.Load() || pipes[0].health.avoid.Load() || pipes[2].health.avoid.Load() || !bad.IsActive() {
+		t.Fatal("the lossy pipe was not the one judged, or was replaced at once")
+	}
+	if got := np.pickFor(nil, ""); got == bad {
+		t.Fatal("a new stream went to the bad pipe")
+	}
+	stillBad := func() { // the next look finds it as bad
+		for _, p := range pipes {
+			send(p, 1000, 5)
+		}
+		send(bad, 0, 120)
+	}
+	stillBad()
+	if np.retireBad(bad.health.retireAt.Add(-time.Second)) != 0 {
+		t.Fatal("replaced before its moment")
+	}
+	stillBad()
+	if np.retireBad(bad.health.retireAt) != 1 || bad.IsActive() {
+		t.Fatal("not replaced at its moment")
 	}
 	select {
 	case <-told:
@@ -89,7 +107,7 @@ func TestLossyPipeIsRetired(t *testing.T) {
 		}
 		np2.retireBad(now)
 	}
-	if !pipes2[0].IsActive() || !pipes2[1].IsActive() {
+	if pipes2[0].health.avoid.Load() || pipes2[1].health.avoid.Load() {
 		t.Fatal("every pipe was retired")
 	}
 }
@@ -102,7 +120,7 @@ func TestSlowPipeIsRetired(t *testing.T) {
 	for range badLooks + 1 {
 		np.retireBad(now)
 	}
-	if pipes[0].IsActive() || !pipes[1].IsActive() {
+	if !pipes[0].health.avoid.Load() || pipes[1].health.avoid.Load() {
 		t.Fatal("the slow pipe was not retired")
 	}
 }
@@ -118,7 +136,7 @@ func TestStalledPipeIsRetiredWithoutTCPInfo(t *testing.T) {
 	for range badLooks {
 		np.retireBad(now)
 	}
-	if pipes[0].IsActive() || !pipes[1].IsActive() {
+	if !pipes[0].health.avoid.Load() || pipes[1].health.avoid.Load() {
 		t.Fatal("the stalled pipe was not retired")
 	}
 }
@@ -171,7 +189,7 @@ func TestOneRetiredALook(t *testing.T) {
 		}
 		np.retireBad(now)
 	}
-	if !pipes[0].IsActive() || !pipes[1].IsActive() || pipes[2].IsActive() {
+	if pipes[0].health.avoid.Load() || pipes[1].health.avoid.Load() || !pipes[2].health.avoid.Load() {
 		t.Fatal("not the worst pipe alone was retired")
 	}
 }
@@ -192,7 +210,7 @@ func TestLonePipeNeedsAHighShare(t *testing.T) {
 			st.retrans += c.retrans
 			np.retireBad(now)
 		}
-		if retired := !pipes[0].IsActive(); retired != c.retired {
+		if retired := pipes[0].health.avoid.Load(); retired != c.retired {
 			t.Errorf("%d of 1000 sent again alone: retired %v", c.retrans, retired)
 		}
 	}
@@ -208,7 +226,7 @@ func TestHealthWatchScope(t *testing.T) {
 		stats[pipes[0].wire.Raw].retrans += 500
 		np.retireBad(now)
 	}
-	if !pipes[0].IsActive() {
+	if pipes[0].health.avoid.Load() {
 		t.Fatal("a hub's pipe was retired")
 	}
 	np2, pipes2, stats2 := healthPool(t, 2)
@@ -220,7 +238,7 @@ func TestHealthWatchScope(t *testing.T) {
 	for range badLooks + 1 {
 		np2.retireBad(now)
 	}
-	if !pipes2[0].IsActive() {
+	if pipes2[0].health.avoid.Load() {
 		t.Fatal("an app's pool retired a stalled pipe itself")
 	}
 }
@@ -243,5 +261,60 @@ func TestWatchedPools(t *testing.T) {
 				t.Errorf("%s %s: watched %v", alias, p.label, got)
 			}
 		}
+	}
+}
+
+// The moment of a replacement is 1-5 min after the pipe was judged bad.
+func TestRetireDelay(t *testing.T) {
+	for range 500 {
+		if d := retireDelay(); d < time.Minute || d > 5*time.Minute {
+			t.Fatalf("delay %v", d)
+		}
+	}
+}
+
+// A pipe that looks fine again takes streams again and is not replaced; a pool replaces
+// at most retiresPerHour pipes an hour.
+func TestRetireRecoveryAndCap(t *testing.T) {
+	np, pipes, stats := healthPool(t, 6)
+	now := time.Now()
+	np.retireBad(now)
+	look := func(at time.Time, lossy ...*YamuxSession) int {
+		for _, p := range pipes {
+			stats[p.wire.Raw].segs += 1000
+			stats[p.wire.Raw].retrans += 5
+		}
+		for _, p := range lossy {
+			stats[p.wire.Raw].retrans += 200
+		}
+		return np.retireBad(at)
+	}
+	look(now, pipes[0])
+	look(now, pipes[0])
+	if !pipes[0].health.avoid.Load() {
+		t.Fatal("not judged")
+	}
+	look(now) // fine again
+	if pipes[0].health.avoid.Load() {
+		t.Fatal("a pipe that recovered still takes no streams")
+	}
+	if look(now.Add(10*time.Minute)) != 0 || !pipes[0].IsActive() {
+		t.Fatal("a recovered pipe was replaced")
+	}
+	// Five pipes bad one after the other: three are replaced within the hour.
+	at := now.Add(time.Hour)
+	replaced := 0
+	for i := range 5 {
+		p := pipes[i]
+		look(at, p)
+		look(at, p)
+		at = at.Add(6 * time.Minute)
+		replaced += look(at, p)
+	}
+	if replaced != retiresPerHour {
+		t.Fatalf("%d replaced within the hour, want %d", replaced, retiresPerHour)
+	}
+	if look(at.Add(time.Hour), pipes[3], pipes[4]) == 0 {
+		t.Fatal("the cap did not lift after an hour")
 	}
 }

@@ -19,8 +19,8 @@ type WireConn struct {
 	// Raw is the TCP connection at the bottom, for the health check (health.go); nil
 	// when the dialer does not say.
 	Raw net.Conn
-	// OnBad, when set, is called once the health check retired the pipe: the dialer
-	// rests the pipe's port so the replacement comes up on another mimic.
+	// OnBad, when set, is called once the health check replaced the pipe: the dialer
+	// dials the same port first (health.go).
 	OnBad func()
 }
 
