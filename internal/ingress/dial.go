@@ -281,7 +281,9 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 		if d.node.DeviceKey != "" {
 			key = d.node.DeviceKey
 		}
-		nameDevice(session, key)
+		if d.node.E2EKey == "" {
+			nameDevice(session, key) // through a relay the device id rides inside each stream
+		}
 		pool.TrackWire(session, wire)
 		slog.Info("pipe established", "node", d.node.Alias, "mimic", ep.Mimic, "target", ep.Target)
 		target := ep.Target

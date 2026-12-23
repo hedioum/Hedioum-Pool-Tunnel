@@ -296,8 +296,9 @@ func (e *engine) node(r pairing.Route, addr netip.Addr) (config.ForeignNode, err
 		}
 		n.AuthToken = tunproto.RelayAuthKey(key, r.ID)
 		// The device id comes from the key itself, so one phone is one device on every
-		// route of the user.
-		n.DeviceKey = key
+		// route of the user. Every stream gets the inner layer with that key: the relay
+		// carries what it cannot read, and cannot make a stream of the user's.
+		n.DeviceKey, n.E2EKey, n.E2ERelayID = key, key, r.ID
 	}
 	return n, nil
 }

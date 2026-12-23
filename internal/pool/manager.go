@@ -116,6 +116,29 @@ type nodePools struct {
 type HubManager struct {
 	pools map[string]*nodePools
 	mu    sync.RWMutex
+	// wrap, if set, is put on every stream the manager hands out (the inner layer of
+	// an app on a relay route).
+	wrap func(net.Conn) net.Conn
+}
+
+// SetStreamWrap puts wrap on every stream handed out from now on (nil: none).
+func (hm *HubManager) SetStreamWrap(wrap func(net.Conn) net.Conn) {
+	hm.mu.Lock()
+	hm.wrap = wrap
+	hm.mu.Unlock()
+}
+
+func (hm *HubManager) wrapped(s net.Conn, err error) (net.Conn, error) {
+	if err != nil {
+		return nil, err
+	}
+	hm.mu.RLock()
+	w := hm.wrap
+	hm.mu.RUnlock()
+	if w != nil {
+		return w(s), nil
+	}
+	return s, nil
 }
 
 // NewHubManager initializes the global pool manager for the Iran relay node.
@@ -297,7 +320,7 @@ func (hm *HubManager) GetStreamTCPFor(nodeAlias, tag string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return np.tcp.getStreamFor(tag)
+	return hm.wrapped(np.tcp.getStreamFor(tag))
 }
 
 // GetStreamUDPFor is GetStreamUDP for a stream of tag. While the UDP sub-pool has no
@@ -311,10 +334,10 @@ func (hm *HubManager) GetStreamUDPFor(nodeAlias, tag string) (net.Conn, error) {
 	}
 	s, err := np.udp.getStreamFor(tag)
 	if err == nil || np.tcp == nil {
-		return s, err
+		return hm.wrapped(s, err)
 	}
 	np.udp.kick()
-	return np.tcp.getStreamFor(tag)
+	return hm.wrapped(np.tcp.getStreamFor(tag))
 }
 
 func (hm *HubManager) lookup(nodeAlias string) (*nodePools, error) {

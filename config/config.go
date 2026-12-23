@@ -188,6 +188,10 @@ type ForeignNode struct {
 	// AuthToken: an app on a relay logs in with a key derived for that relay, and its
 	// device id stays the one of its own key on every route. Never saved.
 	DeviceKey string `json:"-"`
+	// E2EKey and E2ERelayID, if set, put the inner layer (internal/e2e) on every stream:
+	// the user's own key and the id of the relay the pipes go to. Never saved.
+	E2EKey     string `json:"-"`
+	E2ERelayID string `json:"-"`
 	// AdaptiveMbps (relay upstreams) lets the per-pipe cap follow the load between the
 	// hub profile and the app profile instead of the fixed BandwidthLimitMbps.
 	AdaptiveMbps bool `json:"adaptive_mbps,omitempty"`

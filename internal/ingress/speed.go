@@ -18,6 +18,7 @@ import (
 // for a speed test and closed right after, like the hub's speedtest command.
 type LinePipe struct {
 	sess *yamux.Session
+	wrap func(net.Conn) net.Conn // the inner layer on a relay route, or nil
 }
 
 // DialLine opens a LinePipe to the port with the quickest answers among those that work.
@@ -55,7 +56,7 @@ func (h *LocalHub) DialLine(ctx context.Context) (*LinePipe, error) {
 		if r.err != nil {
 			return nil, r.err
 		}
-		return &LinePipe{r.s}, nil
+		return &LinePipe{r.s, e2eWrap(d.node)}, nil
 	case <-ctx.Done():
 		go func() {
 			if r := <-done; r.s != nil {
@@ -69,9 +70,13 @@ func (h *LocalHub) DialLine(ctx context.Context) (*LinePipe, error) {
 // Speedtest opens a stream on which the server sends (tunproto.SpeedDown) or takes
 // (tunproto.SpeedUp) data for about seconds.
 func (p *LinePipe) Speedtest(dir byte, seconds uint16) (net.Conn, error) {
-	s, err := p.sess.OpenStream()
+	raw, err := p.sess.OpenStream()
 	if err != nil {
 		return nil, err
+	}
+	var s net.Conn = raw
+	if p.wrap != nil {
+		s = p.wrap(raw)
 	}
 	if err := tunproto.WriteSpeedtestHeader(s, dir, seconds); err != nil {
 		s.Close()

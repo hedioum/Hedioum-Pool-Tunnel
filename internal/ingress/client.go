@@ -83,6 +83,9 @@ func StartLocalHub(node config.ForeignNode, udpMin, udpMax int, ln net.Listener)
 
 func (h *LocalHub) newCore(node config.ForeignNode) *hubCore {
 	m := pool.NewHubManager()
+	if w := e2eWrap(node); w != nil {
+		m.SetStreamWrap(w)
+	}
 	d := newEndpointDialer(node)
 	d.cfg = clientYamuxConfig()
 	m.RegisterNodeSized(node, d.dial, h.udpMin, h.udpMax)
