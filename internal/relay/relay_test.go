@@ -559,7 +559,12 @@ func TestLongPollLearnsNewUsers(t *testing.T) {
 			t.Fatal("the first sync never came")
 		}
 	}
-	time.Sleep(100 * time.Millisecond) // the long poll is open now
+	// The long poll is open once the foreign got its second request.
+	for end := time.Now().Add(5 * time.Second); ff.syncs1() < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no long poll")
+		}
+	}
 	before := ff.syncs1()
 	began := time.Now()
 	ff.setUsers(tunproto.RelayUser{Name: "alice", Key: aliceKey}, tunproto.RelayUser{Name: "bob", Key: bobKey})
@@ -569,8 +574,8 @@ func TestLongPollLearnsNewUsers(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	// One answer to the poll that was open, and a new poll: no rush of syncs.
-	time.Sleep(100 * time.Millisecond)
+	// The poll that was open got the answer, and one new poll follows: no rush of syncs.
+	time.Sleep(200 * time.Millisecond)
 	if n := ff.syncs1() - before; n > 1 {
 		t.Fatalf("%d syncs for one change", n)
 	}

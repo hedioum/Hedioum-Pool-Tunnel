@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
@@ -156,5 +158,27 @@ func TestRelaySetLine(t *testing.T) {
 	uf := relayUpstreamFlags{token: &enc}
 	if uf.relayName() != "tehran" {
 		t.Error("the relay token lost the name")
+	}
+}
+
+// 'relays remove' works when the users file cannot be read.
+func TestRemoveRelayWithBrokenUsers(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(config.OverridePath(filepath.Join(dir, "hedioum.json")))
+	cfg := relayTestCfg()
+	r := config.Relay{Name: "tehran", Key: "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4", Host: "r.example.ir", Eps: map[string]int{"tls": 443}}
+	if err := config.SaveRelayFile(cfg.AuthToken, nil, config.RelayFile{Relays: []config.Relay{r}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.UsersPath(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := config.LoadRelays()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("relays: %v %v", list, err)
+	}
+	removeRelay(cfg, nil)
+	if list, err := config.LoadRelays(); err != nil || len(list) != 0 {
+		t.Fatalf("not removed: %v %v", list, err)
 	}
 }

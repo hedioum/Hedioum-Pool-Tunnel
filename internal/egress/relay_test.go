@@ -467,3 +467,29 @@ func TestSyncLongPoll(t *testing.T) {
 		t.Fatal("the long poll was not answered on a change")
 	}
 }
+
+// A relay holds only a few long polls at once; more are answered at once.
+func TestLongPollsPerRelayBounded(t *testing.T) {
+	for range maxWaitingPolls {
+		if !polls.take("x") {
+			t.Fatal("refused within the bound")
+		}
+	}
+	if polls.take("x") {
+		t.Fatal("one more long poll held")
+	}
+	if !polls.take("y") {
+		t.Fatal("another relay was refused")
+	}
+	polls.give("y")
+	polls.give("x")
+	if !polls.take("x") {
+		t.Fatal("a freed place was not given again")
+	}
+	for range maxWaitingPolls {
+		polls.give("x")
+	}
+	if len(polls.n) != 0 {
+		t.Fatalf("left %v", polls.n)
+	}
+}

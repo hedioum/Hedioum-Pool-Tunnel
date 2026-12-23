@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
@@ -171,7 +172,8 @@ func handleSyncStream(stream net.Conn, name string) {
 	if err := tunproto.ReadJSON(stream, &req); err != nil {
 		return
 	}
-	if wait := min(req.Wait, tunproto.MaxSyncWait); wait > 0 && req.Since != 0 {
+	if wait := min(req.Wait, tunproto.MaxSyncWait); wait > 0 && req.Since != 0 && polls.take(name) {
+		defer polls.give(name)
 		changed := accounts.Changed() // before the generation is read: no change is missed
 		if accounts.SyncGen() == req.Since {
 			_ = stream.SetDeadline(time.Now().Add(time.Duration(wait)*time.Second + syncTimeout))
@@ -184,6 +186,36 @@ func handleSyncStream(stream net.Conn, name string) {
 		}
 	}
 	_ = tunproto.WriteSyncReply(stream, syncReply(req.Since, name))
+}
+
+// maxWaitingPolls is how many long polls one relay may hold open at once; more are
+// answered at once (a relay needs one per foreign).
+const maxWaitingPolls = 4
+
+// waitingPolls counts the long polls each relay holds open.
+type waitingPolls struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+var polls = &waitingPolls{n: map[string]int{}}
+
+func (p *waitingPolls) take(name string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.n[name] >= maxWaitingPolls {
+		return false
+	}
+	p.n[name]++
+	return true
+}
+
+func (p *waitingPolls) give(name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.n[name]--; p.n[name] <= 0 {
+		delete(p.n, name)
+	}
 }
 
 func syncReply(since int64, name string) tunproto.SyncReply {
