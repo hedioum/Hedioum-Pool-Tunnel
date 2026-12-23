@@ -179,7 +179,9 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 			score += tagWeight * float64(s.tagged(tag))
 		}
 		if np.capAdaptive {
-			score = -capShare(s, tag)
+			score = -capShare(s, tag) * shareFactor(s, now)
+		} else {
+			score += unprovenPenalty(s, now)
 		}
 		if s.silentFor(now) > stallSuspect || s.health.avoid.Load() {
 			score += 1e6 // a bad pipe takes a stream only when every pipe is bad
@@ -191,6 +193,47 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 		}
 	}
 	return best
+}
+
+// How pickFor ranks pipes the dropper may have marked (health.go): one known clean (it
+// sent CleanBytes losing almost nothing) first, then a young one that can still carry
+// its first megabytes (and so stay clean), then an older one that carried little (it
+// may be marked; nothing tells until it carries). On an adaptive-cap pipe its share is
+// scaled by the factor; elsewhere the penalty is added, in Mbit/s of load.
+var (
+	YoungShareFactor    = 0.95
+	UnprovenShareFactor = 0.7
+	YoungPenaltyMbps    = 1.0
+	UnprovenPenaltyMbps = 5.0
+)
+
+// unproven tells a pipe that is not known clean: young (within EarlyWindow and under
+// EarlyBytes) or not.
+func unproven(s *YamuxSession, now time.Time) (u, young bool) {
+	if s.health.clean.Load() {
+		return false, false
+	}
+	return true, now.Sub(s.bornAt) < EarlyWindow && s.CumulativeBytes() < EarlyBytes
+}
+
+func shareFactor(s *YamuxSession, now time.Time) float64 {
+	switch u, young := unproven(s, now); {
+	case !u:
+		return 1
+	case young:
+		return YoungShareFactor
+	}
+	return UnprovenShareFactor
+}
+
+func unprovenPenalty(s *YamuxSession, now time.Time) float64 {
+	switch u, young := unproven(s, now); {
+	case !u:
+		return 0
+	case young:
+		return YoungPenaltyMbps
+	}
+	return UnprovenPenaltyMbps
 }
 
 // What pickFor weighs on an adaptive-cap pipe (a relay's pool to its foreign): the

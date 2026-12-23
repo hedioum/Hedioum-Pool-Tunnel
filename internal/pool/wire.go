@@ -22,9 +22,6 @@ type WireConn struct {
 	// OnBad, when set, is called once the health check replaced the pipe: the dialer
 	// dials the same port first (health.go).
 	OnBad func()
-	// OnProbe, when set, is called before the pool dials a pipe to see whether another
-	// port does better than this one (health.go): the dialer tries another port first.
-	OnProbe func()
 }
 
 func NewWireConn(c net.Conn) *WireConn {

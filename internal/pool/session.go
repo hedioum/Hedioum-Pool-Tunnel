@@ -70,6 +70,8 @@ type YamuxSession struct {
 	capState    CapState
 	recentOpens atomic.Int32 // streams opened since watchCaps last looked (pickFor)
 	// A heavy stream that just ended here (pickFor): its rate in kbit/s and when.
+	// lifeCut, when set, is a shorter lifetime than retireAfter (recycleLate).
+	lifeCut   atomic.Int64
 	freedKbps atomic.Int64
 	freedAt   atomic.Int64
 
@@ -109,6 +111,9 @@ func NewYamuxSession(ys *yamux.Session, baseLimit, jitter int, mimicType string,
 // (byteBudget == 0) retires on its long lifetime only.
 func (ys *YamuxSession) ShouldRetire() bool {
 	if ys.retireAfter > 0 && time.Since(ys.bornAt) >= ys.retireAfter {
+		return true
+	}
+	if cut := time.Duration(ys.lifeCut.Load()); cut > 0 && time.Since(ys.bornAt) >= cut {
 		return true
 	}
 	if ys.byteBudget > 0 && ys.cumulativeBytes.Load() >= ys.byteBudget {
@@ -386,4 +391,11 @@ func (ys *YamuxSession) IdleTime() time.Duration {
 	ys.mu.RLock()
 	defer ys.mu.RUnlock()
 	return time.Since(ys.lastActivity)
+}
+
+// cutLife makes the pipe retire at life old at the latest.
+func (ys *YamuxSession) cutLife(life time.Duration) {
+	if life > 0 && (ys.retireAfter <= 0 || life < ys.retireAfter) {
+		ys.lifeCut.Store(int64(life))
+	}
 }

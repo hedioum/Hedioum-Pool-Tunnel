@@ -229,8 +229,9 @@ unchanged.
 - **Behind NAT** (a box whose public address is not on its interface): pass `--public-ip`
   with the public address, or set `--host` on the foreign to the name or address the apps
   can reach. Forward the relay's mimic ports from the public address to the box.
-- **The pool to the foreign:** 12 to 24 pipes (`--min`, `--max`), one more for every two
-  users online; the per-pipe cap adapts to the load (32±8, 60±15, then 90±20 Mbit/s, a step
+- **The pool to the foreign:** 4 pipes when idle (`--min`, at most 4 with the adaptive cap),
+  growing under load to 12, one more for every two users online, at most 24 (`--max`
+  raises it); the per-pipe cap adapts to the load (32±8, 60±15, then 90±20 Mbit/s, a step
   after 2 s at the cap; one step down per 90 s idle, never below 32), or set a fixed one
   with `--cap MBPS`. A relay's pipes run between two datacenters, a path watched far less
   than a home line, so they favour speed; the apps' own pools and hubs keep their rules.
@@ -254,10 +255,14 @@ unchanged.
   speed at once. A pipe whose path goes bad (many segments sent again, or a round trip
   far above the others', read from the kernel on Linux) takes no new streams at once;
   it is replaced only 1-5 min later if it is still bad, on the same port first, at most
-  three times an hour per pool, so slowing one flow down teaches a prober nothing. A loaded
-  pipe that loses 15% or more is bad even when every pipe loses alike; it is replaced only
-  when a fresh pipe to another port does better (else the line is at fault and it stays).
-  The same holds for the apps' pipes.
+  three times an hour per pool, so slowing one flow down teaches a prober nothing.
+  Some paths drop ~20% of a TCP flow's packets for its whole life when it carried little
+  in its first seconds. A pipe that loses 11% or more over 2 MB is flagged for good: no new
+  streams at once; a few seconds on (random) a fresh pipe is dialed, and only then does
+  the flagged one drain, closing once its streams end. New streams prefer pipes known
+  clean, then young ones; an idle pipe that carried under 3 MB by 20 s old retires on the
+  short (random, minutes) lifetime of the other mimics. The flag holds for every pool;
+  the rest for the apps' pipes too.
 - The relay runs the foreign's sandboxed unit, with no egress rules: it never reaches the
   internet itself.
 

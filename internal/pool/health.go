@@ -9,21 +9,32 @@ import (
 	"time"
 )
 
-// Pipe health (the relay's pools to its foreign and the apps' pools; a hub's pools
-// keep their own rules). A pipe whose path went bad (a censor that drops a share of its packets,
+// Pipe health. A pipe whose path went bad (a censor that drops a share of its packets,
 // a congested route) still answers, so nothing else in the pool notices it: every
 // stream on it just crawls. The health check looks at each pipe's TCP connection where
 // the kernel tells (TCP_INFO on Linux and Android: the share of data segments sent
 // again, and the smoothed round trip), and elsewhere at how long the pipe has owed an
 // answer (an app's pool has its own stall probe for that, see probePipe). The share
 // sees the losses of what the pipe sends; the losses of what it receives show only in
-// the round trip.
-// A bad pipe takes no new streams from then on (nothing of that shows on the wire). It
-// is replaced only later, at a random moment 1-5 min on and while it is still bad, at
-// most retiresPerHour times an hour per pool, and its replacement dials the same port
-// (the same mimic) first: a prober that slows one flow down must not learn from a quick
-// new connection, or a walk over the mimics, that it found a tunnel. It costs one
-// getsockopt per pipe every health check.
+// the round trip. It costs one getsockopt per pipe every health check.
+//
+// Two rules:
+//   - The relative one (the relay's pools to its foreign and the apps' pools): a pipe
+//     that loses far more than the best of its pool, or whose round trip is far
+//     above, takes no new streams from then on (nothing of that shows on the wire).
+//     It is replaced only later, at a random moment 1-5 min on and while it is still
+//     bad, at most retiresPerHour times an hour per pool, and its replacement dials
+//     the same port (the same mimic) first: a prober that slows one flow down must not
+//     learn from a quick new connection, or a walk over the mimics, that it found a
+//     tunnel.
+//   - The flag (every pool, hubs too): a per-flow dropper on some paths drops ~20% of
+//     the packets of a TCP flow, both ways and for its whole life, when the flow
+//     carried little in its first seconds. Such a pipe never recovers. A pipe that
+//     loses LossFlagShare or more over LossFlagMinBytes, in LossFlagLooks checks in a
+//     row, is flagged for good: no new streams at once; a few seconds on (random) a
+//     fresh pipe is dialed to its port, and only once it is in does the flagged pipe
+//     drain (it closes once its streams end, never cutting one). These replacements
+//     have their own hourly cap.
 const (
 	// lossMinSegs is the fewest segments a pipe must send between two looks for its
 	// share of retransmits to count; a quiet pipe is not judged.
@@ -44,21 +55,49 @@ const (
 	badLooks = 2
 	// stallRetire: without TCP_INFO, a pipe that owed an answer this long is bad.
 	stallRetire = 6 * time.Second
-	// retiresPerHour is how many bad pipes one pool replaces an hour at most (a probe
-	// for a pipe of a lossy line counts as one).
+	// retiresPerHour is how many bad pipes one pool replaces an hour at most.
 	retiresPerHour = 3
-	// lossAbsShare: a loaded pipe that loses this share is bad whatever the others do:
-	// when every loaded pipe of the pool loses ~20%, the relative rule never fires. Such
-	// a pipe takes no new streams, but it is replaced only when a fresh pipe dialed to
-	// another port does better (lossProbeGood): the loss may be the line's, and then a
-	// new pipe would gain nothing.
-	lossAbsShare = 0.15
-	// lossProbeGood is the most a probe may lose to count as better.
-	lossProbeGood = 0.5 * lossAbsShare
+	// segBytes is about what one data segment carries, to turn bytes into segments.
+	segBytes = 1400
+)
+
+// The flag and the early window, tunable: the dropper's numbers may change.
+var (
+	// LossFlagShare is the share of segments sent again that flags a pipe.
+	LossFlagShare = 0.11
+	// LossFlagMinBytes is how much a pipe must send, over the LossFlagLooks checks
+	// together, for its share to count.
+	LossFlagMinBytes = 2 << 20
+	// LossFlagLooks is how many checks in a row flag a pipe.
+	LossFlagLooks = 2
+	// FlagReplacesPerHour is how many flagged pipes one pool replaces an hour at most.
+	FlagReplacesPerHour = 20
+	// FlagReplaceMin and FlagReplaceMax bound the random wait before a flagged pipe's
+	// replacement is dialed: no reaction an observer could time.
+	FlagReplaceMin = 2 * time.Second
+	FlagReplaceMax = 15 * time.Second
+	// CleanBytes is how much a pipe must have sent, losing under CleanShare, to be
+	// known clean (pickFor prefers it for new streams).
+	CleanBytes = 3 << 20
+	CleanShare = 0.01
+	// EarlyWindow and EarlyBytes: a pipe that moved under EarlyBytes by EarlyWindow
+	// old is likely marked by the dropper; it is not kept for hours (an SSH pipe's
+	// lifetime) but recycled on the other mimics' lifetime schedule (minutes, random).
+	EarlyWindow = 20 * time.Second
+	EarlyBytes  = uint64(3 << 20)
+	// PrimeEarlyBytes would have a fresh pipe carry this much early so the dropper
+	// leaves it alone. Off (0): the owner has not decided; nothing reads it yet but
+	// primePipe.
+	PrimeEarlyBytes = 0
 )
 
 // retireDelay is how long a bad pipe waits before it is replaced: 1-5 min.
 var retireDelay = func() time.Duration { return time.Minute + time.Duration(rand.Int63n(int64(4*time.Minute))) }
+
+// flagDelay is how long a flagged pipe waits before its replacement is dialed.
+var flagDelay = func() time.Duration {
+	return FlagReplaceMin + time.Duration(rand.Int63n(int64(max(FlagReplaceMax-FlagReplaceMin, 1))))
+}
 
 // pipeHealth is what the health check remembers of a pipe; the pool's mu guards it.
 type pipeHealth struct {
@@ -69,17 +108,24 @@ type pipeHealth struct {
 	retireAt      time.Time   // when it is replaced, if still bad
 	share         float64
 	rtt           time.Duration
-	// lineLoss: only the absolute rule found it bad (lossAbsShare), so the line may be
-	// at fault; it is replaced only after a probe did better (probeFor).
-	lineLoss bool
-	judged   int           // looks judged so far
-	probe    *YamuxSession // the fresh pipe dialed to see whether another port does better
-	probed   time.Time     // when that dial was asked for
+
+	// The flag: winSegs/winRetrans what was sent since the window began, winLooks the
+	// checks in it.
+	winSegs, winRetrans uint64
+	winLooks            int
+	flagged             atomic.Bool // for good (see LossFlagShare)
+	replaceAt           time.Time   // when its replacement is dialed
+	replacing           bool        // that dial is under way
+	// sentSegs/sentRetrans: the whole life's, for clean.
+	sentSegs, sentRetrans uint64
+	clean                 atomic.Bool // sent CleanBytes losing under CleanShare
+	early                 bool        // the early window was looked at
 }
 
 // look reads the pipe's TCP counters: whether the kernel told, and its round trip.
-// A look is judged only once lossMinSegs went out since the last judged one.
-func (ys *YamuxSession) look() (told bool, judged bool) {
+// A look is judged only once lossMinSegs went out since the last judged one; flag: it
+// also counts for the flag.
+func (ys *YamuxSession) look(flag bool) (told bool, judged bool) {
 	if ys.wire == nil || ys.wire.Raw == nil {
 		return false, false
 	}
@@ -99,14 +145,44 @@ func (ys *YamuxSession) look() (told bool, judged bool) {
 	}
 	h.segs, h.retrans = segs, retrans
 	h.share = float64(dr) / float64(ds)
-	h.judged++
+	if flag {
+		h.flagLook(uint64(ds), uint64(dr))
+	}
 	return true, true
 }
 
+// flagLook counts a judged look into the flag's window and the pipe's life.
+func (h *pipeHealth) flagLook(ds, dr uint64) {
+	h.sentSegs += ds
+	h.sentRetrans += dr
+	if h.sentSegs*segBytes >= uint64(CleanBytes) {
+		h.clean.Store(float64(h.sentRetrans) < CleanShare*float64(h.sentSegs) && !h.flagged.Load())
+	}
+	if h.flagged.Load() {
+		return
+	}
+	h.winSegs += ds
+	h.winRetrans += dr
+	h.winLooks++
+	if h.winLooks < LossFlagLooks {
+		return
+	}
+	if h.winSegs*segBytes < uint64(LossFlagMinBytes) {
+		// Too little for the share to count yet: keep the window, its last look slides.
+		return
+	}
+	if float64(h.winRetrans) >= LossFlagShare*float64(h.winSegs) {
+		h.flagged.Store(true)
+		h.clean.Store(false)
+	}
+	h.winSegs, h.winRetrans, h.winLooks = 0, 0, 0
+}
+
 // judgePipes updates the bad-look run of every active pipe and returns those to
-// retire. With the pool's mu held.
+// retire by the relative rule. With the pool's mu held.
 // stall: whether a pipe without TCP counters is judged by the stall timer.
-func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSession {
+// relative: whether the relative rule applies; flag: whether the flag does.
+func judgePipes(sessions []*YamuxSession, now time.Time, stall, relative, flag bool) []*YamuxSession {
 	type seen struct {
 		s            *YamuxSession
 		told, judged bool
@@ -117,11 +193,14 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 		if !s.IsActive() || s.IsClosed() {
 			continue
 		}
-		told, judged := s.look()
+		told, judged := s.look(flag)
 		looks = append(looks, seen{s, told, judged})
 		if told && s.health.rtt > 0 && (best == 0 || s.health.rtt < best) {
 			best = s.health.rtt
 		}
+	}
+	if !relative {
+		return nil
 	}
 	// bestOther is the lowest share of the other pipes judged this look; -1 for none.
 	bestOther := func(self *YamuxSession) float64 {
@@ -136,6 +215,9 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 	var out []*YamuxSession
 	for _, l := range looks {
 		h := &l.s.health
+		if h.flagged.Load() {
+			continue // replaced by the flag's rule
+		}
 		var bad bool
 		switch {
 		case l.told:
@@ -143,19 +225,15 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 			if !l.judged && !slow {
 				continue // too little sent to judge: the run stands
 			}
-			lossy, line := false, false
+			lossy := false
 			if l.judged {
 				if other := bestOther(l.s); other < 0 {
 					lossy = h.share >= lossAloneShare
 				} else {
 					lossy = h.share >= lossBadShare && h.share >= lossBadFactor*other
 				}
-				line = !lossy && h.share >= lossAbsShare
 			}
-			bad = slow || lossy || line
-			if bad {
-				h.lineLoss = line && !slow
-			}
+			bad = slow || lossy
 		case stall:
 			bad = l.s.silentFor(now) >= stallRetire
 		default:
@@ -172,9 +250,7 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 	// Never the last good pipe: with nothing to move to, a bad pipe beats none. One a
 	// look at most, the worst first: no burst of new connections.
 	if len(out) >= len(looks) {
-		// Every pipe is bad alike: only those of the absolute rule are marked, as each
-		// is replaced only once a probe to another port did better.
-		out = slices.DeleteFunc(out, func(s *YamuxSession) bool { return !s.health.lineLoss })
+		return nil
 	}
 	// Those already marked stay marked (retireBad); the one a look is among the others.
 	out = slices.DeleteFunc(out, func(s *YamuxSession) bool { return s.health.avoid.Load() })
@@ -191,13 +267,14 @@ func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSes
 }
 
 // retireBad marks the pipes judgePipes found bad (no new streams from now on), lets a
-// pipe that recovered take streams again, and replaces a bad pipe once its moment came,
-// within retiresPerHour. It returns how many it replaced. With np.mu held.
+// pipe that recovered take streams again, replaces a bad pipe once its moment came,
+// within retiresPerHour, and has flagged pipes replaced (replaceFlagged). It returns
+// how many it retired. With np.mu held.
 func (np *NodePool) retireBad(now time.Time) int {
-	if !np.healthWatch {
+	if !np.healthWatch && !np.lossWatch {
 		return 0
 	}
-	for _, s := range judgePipes(np.sessions, now, !np.adaptive) {
+	for _, s := range judgePipes(np.sessions, now, !np.adaptive && np.healthWatch, np.healthWatch, np.lossWatch) {
 		if !s.health.avoid.Load() {
 			s.health.avoid.Store(true)
 			s.health.retireAt = now.Add(retireDelay())
@@ -206,109 +283,88 @@ func (np *NodePool) retireBad(now time.Time) int {
 				"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5), "rtt", h.rtt.Round(time.Millisecond))
 		}
 	}
+	np.replaceFlagged(now)
+	np.recycleLate(now)
 	np.retired = slices.DeleteFunc(np.retired, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
 	n := 0
 	for _, s := range np.sessions {
 		h := &s.health
-		if !h.avoid.Load() || !s.IsActive() {
+		if !h.avoid.Load() || !s.IsActive() || h.flagged.Load() {
 			continue
 		}
 		if h.bad == 0 { // it looked fine again
 			h.avoid.Store(false)
-			h.lineLoss, h.probed, h.probe = false, time.Time{}, nil
 			continue
 		}
-		// A probe for it already used the hour's slot (and once it is in, the relative
-		// rule may judge the old pipe against it).
-		probing := !h.probed.IsZero()
-		if now.Before(h.retireAt) || !probing && len(np.retired) >= retiresPerHour {
-			continue
-		}
-		if (h.lineLoss || probing) && !np.probeBetter(s, now) {
+		if now.Before(h.retireAt) || len(np.retired) >= retiresPerHour {
 			continue
 		}
 		s.SetDraining()
-		if !probing {
-			np.retired = append(np.retired, now)
-		}
+		np.retired = append(np.retired, now)
 		n++
 		slog.Warn("retired: the pipe's path stayed bad", "node", np.Alias, "pool", np.label,
 			"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5), "rtt", h.rtt.Round(time.Millisecond),
 			"age", s.Age().Round(time.Second))
-		if s.wire != nil && s.wire.OnBad != nil && !probing { // else its probe replaces it
+		if s.wire != nil && s.wire.OnBad != nil {
 			go s.wire.OnBad()
 		}
 	}
 	return n
 }
 
-// probeBetter is for a pipe only the absolute rule found bad, at its moment to be
-// replaced: whether a fresh pipe dialed to another port did better. The first call
-// dials that pipe (counted in retiresPerHour); once the probe was judged, a loss under
-// lossProbeGood says the old pipe's path was bad; more says the line loses alike
-// everywhere, and the old pipe stays (avoided) and is looked at again a retireDelay
-// later. With np.mu held.
-func (np *NodePool) probeBetter(s *YamuxSession, now time.Time) bool {
-	h := &s.health
-	if h.probed.IsZero() {
-		h.probed, h.probe = now, nil
-		np.retired = append(np.retired, now)
-		slog.Info("the pipe's path looks bad: trying another port before replacing it", "node", np.Alias, "pool", np.label,
-			"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5))
-		go np.dialProbe(s)
-		return false
-	}
-	p := h.probe
-	later := func() { h.probed, h.probe, h.retireAt = time.Time{}, nil, now.Add(retireDelay()) }
-	switch {
-	case p == nil || p.IsClosed():
-		if now.Sub(h.probed) > 2*time.Minute { // the probe never came: try again later
-			later()
+// replaceFlagged marks newly flagged pipes (no new streams) and, at each one's random
+// moment and within FlagReplacesPerHour, dials its replacement. With np.mu held.
+func (np *NodePool) replaceFlagged(now time.Time) {
+	np.flagReplaced = slices.DeleteFunc(np.flagReplaced, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+	for _, s := range np.sessions {
+		h := &s.health
+		if !h.flagged.Load() || !s.IsActive() || s.IsClosed() {
+			continue
 		}
-		return false
-	case p.health.judged == 0:
-		return false // it has not carried enough to judge yet
-	case p.health.avoid.Load() || p.health.bad > 0 || p.health.share >= lossProbeGood:
-		slog.Info("another port loses as much: the line, not the pipe; it stays", "node", np.Alias, "pool", np.label,
-			"pipe", s.id, "probe", p.id, "retransmits", int(p.health.share*100+0.5))
-		later()
-		if np.activeCountLocked() > np.maxConnections {
-			p.SetDraining() // no better: the pool goes back to its size
+		if !h.avoid.Load() {
+			h.avoid.Store(true)
+			h.replaceAt = now.Add(flagDelay())
+			slog.Info("the pipe loses packets for good: no new streams on it", "node", np.Alias, "pool", np.label,
+				"mimic", s.mimicType, "pipe", s.id, "retransmits", int(h.share*100+0.5), "age", s.Age().Round(time.Second))
+			continue
 		}
-		return false
+		if h.replacing || now.Before(h.replaceAt) || len(np.flagReplaced) >= FlagReplacesPerHour {
+			continue
+		}
+		h.replacing = true
+		np.flagReplaced = append(np.flagReplaced, now)
+		go np.dialReplacement(s)
 	}
-	return true // judged, and it loses much less
 }
 
-// remote is the address the pipe's connection reaches (its port); "" when unknown.
-func (ys *YamuxSession) remote() string {
-	if ys.wire == nil || ys.wire.Raw == nil || ys.wire.Raw.RemoteAddr() == nil {
-		return ""
-	}
-	return ys.wire.Raw.RemoteAddr().String()
-}
-
-// dialProbe dials the pipe probeBetter judges, to another port than old's (the dialer
-// tries old's port last, see WireConn.OnProbe). It joins the pool beyond its size if
-// need be: old still carries its streams. A probe that reached old's port after all
-// (no other port answered) is dropped, and old waits for its next moment.
-func (np *NodePool) dialProbe(old *YamuxSession) {
+// dialReplacement dials a fresh pipe for a flagged one, to its port first (OnBad), and
+// once that pipe is in, drains the flagged one: it closes once its streams end. The
+// fresh pipe joins beyond the pool's size if need be (the flagged one still carries its
+// streams). A dial that failed is tried again a random moment later.
+func (np *NodePool) dialReplacement(old *YamuxSession) {
 	np.dialing.Add(1)
 	defer np.dialing.Add(-1)
+	retry := func() {
+		np.mu.Lock()
+		old.health.replacing, old.health.replaceAt = false, time.Now().Add(flagDelay())
+		np.mu.Unlock()
+	}
 	if !np.gate.acquire(np.shutdown) {
+		retry()
 		return
 	}
 	reached := false
 	defer func() { np.gate.release(reached) }()
-	if old.wire != nil && old.wire.OnProbe != nil {
-		old.wire.OnProbe()
+	if old.wire != nil && old.wire.OnBad != nil {
+		old.wire.OnBad()
 	}
 	raw, mimicType, err := np.dialer()
 	if err != nil || raw == nil {
 		if errors.Is(err, ErrRetrySoon) {
 			np.gate.retrySoon()
 		}
-		slog.Warn("the probe of another port failed", "node", np.Alias, "pool", np.label, "err", err)
+		slog.Warn("the replacement of a flagged pipe failed", "node", np.Alias, "pool", np.label, "err", err)
+		retry()
 		return
 	}
 	reached = true
@@ -318,20 +374,42 @@ func (np *NodePool) dialProbe(old *YamuxSession) {
 	np.mu.Lock()
 	defer np.mu.Unlock()
 	switch {
-	case np.stopped() || old.IsClosed() || !old.health.avoid.Load():
+	case np.stopped() || old.IsClosed():
 		p.Close()
-	case p.remote() != "" && p.remote() == old.remote():
-		p.Close()
-		slog.Info("the probe reached the same port: no other port to try now", "node", np.Alias, "pool", np.label, "pipe", old.id)
-		old.health.probed, old.health.retireAt = time.Time{}, time.Now().Add(retireDelay())
+		return
 	case len(np.sessions) >= maxTotalFactor*np.maxConnections && !np.evictOldestDrainingLocked():
 		p.Close()
-	default:
-		np.sessions = append(np.sessions, p)
-		old.health.probe = p
-		slog.Info("probe dialed", "node", np.Alias, "pool", np.label, "pipe", p.id, "mimic", mimicType, "for", old.id)
+		old.health.replacing, old.health.replaceAt = false, time.Now().Add(flagDelay())
+		return
+	}
+	np.sessions = append(np.sessions, p)
+	old.SetDraining()
+	slog.Info("replaced a flagged pipe: it drains", "node", np.Alias, "pool", np.label,
+		"pipe", old.id, "by", p.id, "mimic", mimicType, "streams", old.ActiveStreams())
+	primePipe(p)
+}
+
+// recycleLate shortens the life of a pipe that moved under EarlyBytes by EarlyWindow
+// old: it likely carries the dropper's mark, so it is not kept for hours but retires
+// on the other mimics' lifetime schedule (random minutes; never a fixed period). With
+// np.mu held.
+func (np *NodePool) recycleLate(now time.Time) {
+	for _, s := range np.sessions {
+		h := &s.health
+		if h.early || now.Sub(s.bornAt) < EarlyWindow {
+			continue
+		}
+		h.early = true
+		if s.CumulativeBytes() >= EarlyBytes {
+			continue
+		}
+		life, _ := np.lifecycle.roll("")
+		s.cutLife(life)
 	}
 }
+
+// primePipe is the hook for PrimeEarlyBytes: it does nothing while that is off (0).
+func primePipe(*YamuxSession) {}
 
 // readTCPStats is tcpStats, replaced in tests.
 var readTCPStats = tcpStats

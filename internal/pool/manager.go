@@ -80,12 +80,14 @@ type NodePool struct {
 	adaptive       bool         // see adaptive.go
 	dialing        atomic.Int32 // dials in flight
 	lost           func()       // adaptive mode: a pipe stopped answering
-	baseMin        int          // a relay's TCP sub-pool: its minimum when registered (SetRelayTCPMin)
+	baseMax        int          // a relay's TCP sub-pool: its maximum when registered (SetRelayTCPUsers)
 	watch          *stallLog    // adaptive TCP pool: logs streams that stand still (stall.go)
 	answers        *Answers     // a client's pools: whether streams hear back (answers.go)
 	evaluated      time.Time    // the last health check; only that check touches it
 	capAdaptive    bool         // relay upstream: per-pipe caps follow the load (capstep.go)
 	healthWatch    bool         // bad pipes are retired (health.go): a relay's and an app's pools
+	lossWatch      bool         // flagged pipes are replaced (health.go): every pool
+	flagReplaced   []time.Time  // flagged pipes replaced in the last hour
 	retired        []time.Time  // when health.go replaced a pipe, the last hour; under mu
 }
 
@@ -163,6 +165,7 @@ func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, d
 		jitterMbps:     cfg.BandwidthJitterMbps,
 		dialer:         dialer,
 		lifecycle:      lifecycle,
+		lossWatch:      true,
 		sessions:       make([]*YamuxSession, 0, maxConns),
 		shutdown:       make(chan struct{}),
 		gate:           gate,
@@ -237,16 +240,21 @@ const (
 	relayUsersPerUDPPipe = 4
 )
 
-// A relay's TCP sub-pool to its foreign (adaptive cap): a datacenter-to-datacenter path,
-// so more pipes than a hub keeps: RelayTCPBase, one more for every relayUsersPerTCPPipe
-// users online, at most RelayTCPMax. A node that asks for more keeps its own sizes.
+// A relay's TCP sub-pool to its foreign (adaptive cap). It keeps RelayTCPIdle pipes when
+// idle (or the node's minimum if smaller): a pipe that carries little in its first
+// seconds may be marked by a dropper on the path (health.go), so a large idle pool
+// would age into marked pipes. It grows under load up to RelayTCPPipes(users online):
+// RelayTCPBase, one more for every relayUsersPerTCPPipe users, at most RelayTCPMax
+// (a node that asks for a larger maximum keeps it).
+var RelayTCPIdle = 4
+
 const (
 	RelayTCPBase         = 12
 	RelayTCPMax          = 24
 	relayUsersPerTCPPipe = 2
 )
 
-// RelayTCPPipes is the minimum of a relay's TCP sub-pool for so many users online.
+// RelayTCPPipes is the most pipes of a relay's TCP sub-pool for so many users online.
 func RelayTCPPipes(users int) int {
 	return min(RelayTCPBase+max(users, 0)/relayUsersPerTCPPipe, RelayTCPMax)
 }
@@ -270,7 +278,7 @@ func (hm *HubManager) RegisterRelayNode(cfg config.ForeignNode, dialer DialFunc)
 		maxConns = minConns + 5
 	}
 	if cfg.AdaptiveMbps {
-		minConns, maxConns = max(minConns, RelayTCPPipes(0)), max(maxConns, RelayTCPMax)
+		minConns, maxConns = min(minConns, RelayTCPIdle), max(maxConns, RelayTCPPipes(0))
 	}
 	lifecycle := NewLifecyclePolicy(cfg.AuthToken)
 	gate := newDialGate(hubDialSlots, hubDialMaxWait)
@@ -294,19 +302,19 @@ func (p *nodePools) watchHealth() {
 	}
 }
 
-// SetRelayTCPMin raises a relay's adaptive TCP sub-pool's minimum to RelayTCPPipes(users)
-// (never below what it was registered with); the watchdog dials up to it and lets idle
-// pipes above it drain.
-func (hm *HubManager) SetRelayTCPMin(nodeAlias string, users int) {
+// SetRelayTCPUsers sets a relay's adaptive TCP sub-pool's maximum to RelayTCPPipes(users)
+// (never below what it was registered with); the pool grows to it under load, and idle
+// pipes above its minimum drain.
+func (hm *HubManager) SetRelayTCPUsers(nodeAlias string, users int) {
 	np, err := hm.lookup(nodeAlias)
 	if err != nil || !np.tcp.capAdaptive {
 		return
 	}
 	np.tcp.mu.Lock()
-	if np.tcp.baseMin == 0 {
-		np.tcp.baseMin = np.tcp.minConnections
+	if np.tcp.baseMax == 0 {
+		np.tcp.baseMax = np.tcp.maxConnections
 	}
-	np.tcp.minConnections = min(max(np.tcp.baseMin, RelayTCPPipes(users)), np.tcp.maxConnections)
+	np.tcp.maxConnections = max(np.tcp.baseMax, RelayTCPPipes(users))
 	np.tcp.mu.Unlock()
 }
 

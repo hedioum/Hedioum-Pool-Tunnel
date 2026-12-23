@@ -22,10 +22,10 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 )
 
-// Relay upstream pool defaults: the hub's pool sizes; the per-pipe cap starts at
-// the hub profile and adapts (pool.CapLadder) unless --cap fixes it.
-const (
-	relayMinPipes = pool.RelayTCPBase
+// Relay upstream pool defaults: a few idle pipes, growing under load; the per-pipe cap
+// starts at the hub profile and adapts (pool.CapLadder) unless --cap fixes it.
+var (
+	relayMinPipes = pool.RelayTCPIdle
 	relayMaxPipes = pool.RelayTCPMax
 )
 

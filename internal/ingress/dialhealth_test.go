@@ -287,18 +287,3 @@ func TestUnreachableAndRefusedRelay(t *testing.T) {
 		t.Fatal("a direct route was marked blocked")
 	}
 }
-
-// A probe of whether another port does better tries the bad pipe's port last.
-func TestAvoidNext(t *testing.T) {
-	for range 50 {
-		d := threeEndpointDialer()
-		d.avoidNext("1.2.3.4:443")
-		order := d.attemptOrder()
-		if len(order) != 3 || order[0].Target == "1.2.3.4:443" || order[2].Target != "1.2.3.4:443" {
-			t.Fatalf("%+v", order)
-		}
-		if again := d.attemptOrder(); len(again) != 3 {
-			t.Fatal("the avoid outlived one dial")
-		}
-	}
-}

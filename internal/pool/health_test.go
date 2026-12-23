@@ -219,7 +219,7 @@ func TestLonePipeNeedsAHighShare(t *testing.T) {
 	}
 }
 
-// A hub's pools are not watched, and an app's pool leaves stalls to its own probe.
+// A hub's pools keep no relative rule (only the flag), and an app's pool leaves stalls to its own probe.
 func TestHealthWatchScope(t *testing.T) {
 	np, pipes, stats := healthPool(t, 2)
 	np.healthWatch = false
@@ -332,124 +332,168 @@ func (c addrConn) RemoteAddr() net.Addr { return c.to }
 
 func portAddr(port int) net.Addr { return &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: port} }
 
-// When every loaded pipe loses ~20% the relative rule cannot tell, and the absolute one
-// does: each such pipe takes no new streams after two looks, even when all of them
-// lose alike. It is replaced only when a fresh pipe dialed to another port does
-// better; one that loses as much says the line is at fault, and the old pipe stays;
-// one that reached the same port (no other answered) is dropped.
-func TestLineLossNeedsABetterProbe(t *testing.T) {
-	for _, c := range []struct {
-		name       string
-		otherPort  bool   // the dialer honours OnProbe
-		probeLoss  uint32 // per 1000 segments
-		wantRetire bool
-	}{
-		{"the probe loses as much", true, 200, false},
-		{"the probe does better", true, 10, true},
-		{"the probe reached the same port", false, 10, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			np, pipes, stats := healthPool(t, 2)
-			for i, p := range pipes {
-				p.wire.Raw = addrConn{p.wire.Raw, portAddr(443 + i)}
-				stats[p.wire.Raw] = &fakeStats{rtt: 50 * time.Millisecond}
+// testDialer dials pipes over net.Pipe whose TCP counters the test sets in stats.
+func testDialer(t *testing.T, np *NodePool, stats map[net.Conn]*fakeStats, dialed chan<- net.Conn) DialFunc {
+	return func() (*yamux.Session, string, error) {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		go func() {
+			if srv, err := yamux.Server(b, nil); err == nil {
+				_, _ = srv.AcceptStream()
 			}
-			avoided := false
-			var probeRaw net.Conn
-			np.dialer = func() (*yamux.Session, string, error) {
-				a, b := net.Pipe()
-				t.Cleanup(func() { a.Close(); b.Close() })
-				go func() {
-					srv, err := yamux.Server(b, nil)
-					if err == nil {
-						_, _ = srv.AcceptStream()
-					}
-				}()
-				ys, err := yamux.Client(a, nil)
-				if err != nil {
-					return nil, "", err
-				}
-				port := 443 // pipes[0]'s
-				if avoided && c.otherPort {
-					port = 2200
-				}
-				raw := addrConn{a, portAddr(port)}
-				np.mu.Lock()
-				stats[raw] = &fakeStats{rtt: 50 * time.Millisecond}
-				probeRaw = raw
-				np.mu.Unlock()
-				TrackWire(ys, &WireConn{Raw: raw})
-				return ys, "ssh", nil
-			}
-			np.gate = newDialGate(1, userDialMaxWait)
-			np.minConnections, np.maxConnections = 1, 2
-			pipes[0].wire.OnProbe = func() { avoided = true }
-			send := func(raw net.Conn, segs, retrans uint32) {
-				np.mu.Lock()
-				defer np.mu.Unlock()
-				st := stats[raw]
-				st.segs += segs
-				st.retrans += retrans
-			}
-			look := func() int {
-				send(pipes[0].wire.Raw, 1000, 200) // both loaded pipes lose ~20%
-				send(pipes[1].wire.Raw, 1000, 210)
-				np.mu.Lock()
-				defer np.mu.Unlock()
-				return np.retireBad(time.Now())
-			}
-			np.mu.Lock()
-			np.retireBad(time.Now())
-			np.mu.Unlock()
-			for range 3 { // two looks for the worse, one more for the other
-				look()
-			}
-			if !pipes[0].health.avoid.Load() || !pipes[1].health.avoid.Load() || !pipes[0].health.lineLoss {
-				t.Fatal("pipes that all lose 20% were not marked")
-			}
-			np.mu.Lock()
-			pipes[1].health.retireAt = time.Now().Add(time.Hour) // one at a time here
-			pipes[0].health.retireAt = time.Now().Add(-time.Second)
-			np.mu.Unlock()
-			if look() != 0 || !pipes[0].IsActive() {
-				t.Fatal("retired before a probe")
-			}
-			var probe *YamuxSession
-			for range 500 {
-				np.mu.Lock()
-				probe = pipes[0].health.probe
-				probed := !pipes[0].health.probed.IsZero()
-				np.mu.Unlock()
-				if probe != nil || !c.otherPort && !probed {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if !c.otherPort {
-				if probe != nil || len(np.sessions) != 2 || !pipes[0].IsActive() {
-					t.Fatal("a probe to the same port was kept")
-				}
-				return
-			}
-			if probe == nil || len(np.sessions) != 3 || probe.remote() == pipes[0].remote() {
-				t.Fatalf("no probe to another port: %v", probe)
-			}
-			np.mu.Lock()
-			raw := probeRaw
-			np.mu.Unlock()
-			for range 3 {
-				send(raw, 1000, c.probeLoss)
-				look()
-			}
-			if retired := !pipes[0].IsActive(); retired != c.wantRetire {
-				t.Fatalf("retired %v", retired)
-			}
-			if !c.wantRetire && (!pipes[0].health.retireAt.After(time.Now()) || probe.IsActive()) {
-				t.Fatal("the pipe kept no later moment, or the pool kept its extra pipe")
-			}
-			if c.wantRetire && len(np.retired) != 1 {
-				t.Fatalf("the replacement took %d of the hour's slots", len(np.retired))
-			}
-		})
+		}()
+		ys, err := yamux.Client(a, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		raw := addrConn{a, portAddr(443)}
+		np.mu.Lock()
+		stats[raw] = &fakeStats{rtt: 50 * time.Millisecond}
+		np.mu.Unlock()
+		TrackWire(ys, &WireConn{Raw: raw})
+		dialed <- raw
+		return ys, "tls", nil
+	}
+}
+
+// The dropper's mark: every loaded pipe loses ~20%, so the relative rule cannot tell,
+// and the flag does. Two checks over 2 MB flag a pipe for good: no new streams at once;
+// a few seconds on a fresh pipe is dialed to its port, and only once that pipe is in
+// does the flagged one drain (it closes once its streams end). The hour's cap of the
+// relative rule does not hold these back, and a flagged pipe never recovers.
+func TestFlaggedPipeIsReplacedFreshFirst(t *testing.T) {
+	np, pipes, stats := healthPool(t, 3)
+	np.healthWatch, np.lossWatch = false, true // a hub's pool: the flag only
+	np.minConnections, np.maxConnections = 3, 3
+	np.gate = newDialGate(1, userDialMaxWait)
+	np.retired = []time.Time{time.Now(), time.Now(), time.Now()} // the relative rule's cap is used up
+	dialed := make(chan net.Conn, 1)
+	np.dialer = testDialer(t, np, stats, dialed)
+	redialed := make(chan struct{}, 1)
+	pipes[0].wire.OnBad = func() { redialed <- struct{}{} }
+	send := func(raw net.Conn, segs, retrans uint32) {
+		np.mu.Lock()
+		defer np.mu.Unlock()
+		stats[raw].segs += segs
+		stats[raw].retrans += retrans
+	}
+	look := func(at time.Time) {
+		np.mu.Lock()
+		defer np.mu.Unlock()
+		np.retireBad(at)
+	}
+	now := time.Now()
+	look(now)
+	send(pipes[0].wire.Raw, 1000, 200)
+	send(pipes[1].wire.Raw, 300, 60) // too little sent to flag
+	send(pipes[2].wire.Raw, 1000, 50)
+	look(now)
+	if pipes[0].health.flagged.Load() {
+		t.Fatal("flagged after one check")
+	}
+	send(pipes[0].wire.Raw, 1000, 220)
+	send(pipes[1].wire.Raw, 300, 60)
+	send(pipes[2].wire.Raw, 1000, 50) // 5%: under the flag
+	look(now)
+	if !pipes[0].health.flagged.Load() || pipes[1].health.flagged.Load() || pipes[2].health.flagged.Load() {
+		t.Fatalf("flags %v %v %v", pipes[0].health.flagged.Load(), pipes[1].health.flagged.Load(), pipes[2].health.flagged.Load())
+	}
+	if !pipes[0].health.avoid.Load() || np.pickFor(nil, "") == pipes[0] {
+		t.Fatal("a flagged pipe still takes new streams")
+	}
+	select {
+	case <-dialed:
+		t.Fatal("replaced at once, not at a random moment")
+	default:
+	}
+	// A stream runs on it: the replacement must not cut it.
+	st, err := pipes[0].session.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	look(now.Add(FlagReplaceMax))
+	select {
+	case <-redialed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dialer was not told to redial its port")
+	}
+	select {
+	case <-dialed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no replacement dialed")
+	}
+	for range 500 {
+		np.mu.Lock()
+		n := len(np.sessions)
+		np.mu.Unlock()
+		if n == 4 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	np.mu.Lock()
+	n := len(np.sessions)
+	np.mu.Unlock()
+	if n != 4 || !pipes[0].IsDraining() || pipes[0].IsClosed() {
+		t.Fatalf("%d pipes; the flagged one draining %v, closed %v", n, pipes[0].IsDraining(), pipes[0].IsClosed())
+	}
+	// Losing nothing for a while does not bring it back.
+	send(pipes[0].wire.Raw, 1000, 0)
+	look(now.Add(time.Hour))
+	if !pipes[0].health.flagged.Load() || !pipes[0].health.avoid.Load() {
+		t.Fatal("a flagged pipe recovered")
+	}
+}
+
+// A pipe that sent 3 MB losing almost nothing is known clean, and pickFor takes it
+// before an older pipe that carried little; a young pipe comes before that one too.
+func TestPickPrefersCleanThenYoung(t *testing.T) {
+	np, pipes, stats := healthPool(t, 3)
+	np.lossWatch = true
+	now := time.Now()
+	np.retireBad(now)
+	for range 3 {
+		stats[pipes[1].wire.Raw].segs += 1000 // 1.4 MB a look, no loss
+		np.retireBad(now)
+	}
+	if !pipes[1].health.clean.Load() || pipes[0].health.clean.Load() {
+		t.Fatal("clean not told")
+	}
+	pipes[0].bornAt = now.Add(-time.Minute) // old, carried little
+	pipes[2].bornAt = now.Add(-time.Minute)
+	pipes[1].bornAt = now.Add(-time.Minute)
+	pipes[1].setLoad(3) // a little busy, still first
+	if got := np.pickFor(nil, ""); got != pipes[1] {
+		t.Fatal("the clean pipe was not first")
+	}
+	pipes[1].setLoad(50)
+	pipes[2].bornAt = now // young
+	if got := np.pickFor(nil, ""); got != pipes[2] {
+		t.Fatal("the young pipe did not come before an old unproven one")
+	}
+}
+
+// A pipe that moved under EarlyBytes by EarlyWindow old does not keep its long (SSH)
+// life: it retires on the other mimics' schedule; one that carried early keeps it.
+func TestLateIdlePipeIsRecycled(t *testing.T) {
+	np, pipes, _ := healthPool(t, 2)
+	np.lossWatch = true
+	np.lifecycle = NewLifecyclePolicy("k")
+	for _, p := range pipes {
+		p.retireAfter = 10 * time.Hour
+		p.bornAt = time.Now().Add(-EarlyWindow)
+	}
+	pipes[1].cumulativeBytes.Store(EarlyBytes)
+	np.retireBad(time.Now())
+	if cut := time.Duration(pipes[0].lifeCut.Load()); cut < auxMinLifetime || cut > auxMaxLifetime {
+		t.Fatalf("an idle pipe's life %v", cut)
+	}
+	if pipes[1].lifeCut.Load() != 0 {
+		t.Fatal("a pipe that carried early was cut")
+	}
+	pipes[0].lifeCut.Store(int64(time.Second))
+	if !pipes[0].ShouldRetire() {
+		t.Fatal("the cut life was not heeded")
 	}
 }

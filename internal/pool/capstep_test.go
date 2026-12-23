@@ -306,8 +306,8 @@ func TestBurstsSpreadOverThePipes(t *testing.T) {
 	}
 }
 
-// A relay's TCP sub-pool to its foreign: 12 pipes, one more for every two users online,
-// at most 24; a node that asks for more keeps its own sizes; a fixed cap keeps them.
+// A relay's TCP sub-pool to its foreign: 4 idle pipes, growing under load to 12, one
+// more for every two users online, at most 24; a fixed cap keeps the node's sizes.
 func TestRelayTCPPipes(t *testing.T) {
 	for users, want := range map[int]int{0: 12, 1: 12, 2: 13, 10: 17, 24: 24, 100: 24, -1: 12} {
 		if got := RelayTCPPipes(users); got != want {
@@ -319,22 +319,22 @@ func TestRelayTCPPipes(t *testing.T) {
 	defer hm.Close()
 	hm.RegisterRelayNode(config.ForeignNode{Alias: "a", AuthToken: "k", MinConnections: 6, MaxConnections: 20, AdaptiveMbps: true}, dial)
 	hm.RegisterRelayNode(config.ForeignNode{Alias: "f", AuthToken: "k", MinConnections: 6, MaxConnections: 20, BandwidthLimitMbps: 50}, dial)
-	if lo, hi := hm.TCPSizes("a"); lo != 12 || hi != 24 {
-		t.Fatalf("adaptive relay pool %d/%d, want 12/24", lo, hi)
+	if lo, hi := hm.TCPSizes("a"); lo != 4 || hi != 20 {
+		t.Fatalf("adaptive relay pool %d/%d, want 4/20", lo, hi)
 	}
 	if lo, hi := hm.pools["f"].tcp.sizes(); lo != 6 || hi != 20 {
 		t.Fatalf("a fixed cap's pool %d/%d, want its own 6/20", lo, hi)
 	}
-	hm.SetRelayTCPMin("a", 10)
-	if lo, _ := hm.pools["a"].tcp.sizes(); lo != 17 {
-		t.Fatalf("10 users online: min %d, want 17", lo)
+	hm.SetRelayTCPUsers("a", 20)
+	if lo, hi := hm.pools["a"].tcp.sizes(); lo != 4 || hi != 22 {
+		t.Fatalf("20 users online: %d/%d, want 4/22", lo, hi)
 	}
-	hm.SetRelayTCPMin("a", 0)
-	if lo, _ := hm.pools["a"].tcp.sizes(); lo != 12 {
-		t.Fatalf("no users: min %d, want 12", lo)
+	hm.SetRelayTCPUsers("a", 0)
+	if _, hi := hm.pools["a"].tcp.sizes(); hi != 20 {
+		t.Fatalf("no users: max %d, want the node's 20", hi)
 	}
-	hm.SetRelayTCPMin("f", 10) // not adaptive: unchanged
-	if lo, _ := hm.pools["f"].tcp.sizes(); lo != 6 {
-		t.Fatalf("a fixed cap's pool changed: %d", lo)
+	hm.SetRelayTCPUsers("f", 10) // not adaptive: unchanged
+	if lo, hi := hm.pools["f"].tcp.sizes(); lo != 6 || hi != 20 {
+		t.Fatalf("a fixed cap's pool changed: %d/%d", lo, hi)
 	}
 }
