@@ -84,6 +84,7 @@ type NodePool struct {
 	answers        *Answers     // a client's pools: whether streams hear back (answers.go)
 	evaluated      time.Time    // the last health check; only that check touches it
 	capAdaptive    bool         // relay upstream: per-pipe caps follow the load (capstep.go)
+	healthWatch    bool         // bad pipes are retired (health.go): a relay's and an app's pools
 }
 
 // sizes returns the pool's minimum and maximum active pipes (SetUDPSize changes
@@ -223,6 +224,7 @@ func (hm *HubManager) RegisterNodeSized(cfg config.ForeignNode, dialer DialFunc,
 		udp:     newNodePool(cfg, "udp", udpMin, udpMax, dialer, lifecycle, gate, lost, answers),
 		answers: answers,
 	}
+	hm.pools[cfg.Alias].watchHealth()
 }
 
 // Relay upstream pool sizes (RegisterRelayNode).
@@ -260,6 +262,16 @@ func (hm *HubManager) RegisterRelayNode(cfg config.ForeignNode, dialer DialFunc)
 	hm.pools[cfg.Alias] = &nodePools{
 		tcp: newNodePool(cfg, "tcp", minConns, maxConns, dialer, lifecycle, gate, nil),
 		udp: newNodePool(udpCfg, "udp", RelayUDPPipes(0), RelayUDPMax, dialer, lifecycle, gate, nil),
+	}
+	hm.pools[cfg.Alias].watchHealth()
+}
+
+// watchHealth lets both sub-pools retire bad pipes (health.go).
+func (p *nodePools) watchHealth() {
+	for _, np := range []*NodePool{p.tcp, p.udp} {
+		np.mu.Lock()
+		np.healthWatch = true
+		np.mu.Unlock()
 	}
 }
 
@@ -375,6 +387,9 @@ func (np *NodePool) getStreamFor(tag string) (net.Conn, error) {
 		s, err := best.openStreamTagged(tag)
 		np.streamOpened(best, began)
 		if err == nil {
+			if np.capAdaptive {
+				best.recentOpens.Add(1)
+			}
 			return s, nil
 		}
 		if tried = append(tried, best); len(tried) >= openTries {

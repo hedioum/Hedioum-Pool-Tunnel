@@ -5,11 +5,15 @@ import (
 	"time"
 )
 
-// Pipe health. A pipe whose path went bad (a censor that drops a share of its packets,
+// Pipe health (the relay's pools to its foreign and the apps' pools; a hub's pools
+// keep their own rules). A pipe whose path went bad (a censor that drops a share of its packets,
 // a congested route) still answers, so nothing else in the pool notices it: every
 // stream on it just crawls. The health check looks at each pipe's TCP connection where
-// the kernel tells (TCP_INFO on Linux and Android: the share of segments sent again,
-// and the smoothed round trip), and elsewhere at how long the pipe has owed an answer.
+// the kernel tells (TCP_INFO on Linux and Android: the share of data segments sent
+// again, and the smoothed round trip), and elsewhere at how long the pipe has owed an
+// answer (an app's pool has its own stall probe for that, see probePipe). The share
+// sees the losses of what the pipe sends; the losses of what it receives show only in
+// the round trip.
 // A bad pipe takes no new streams; it drains, the pool dials a replacement, and its
 // port rests for a while so that the replacement comes up on another mimic. It costs
 // one getsockopt per pipe every health check and sends nothing.
@@ -22,6 +26,9 @@ const (
 	// every pipe alike is the line, and a new pipe would do no better.
 	lossBadShare  = 0.08
 	lossBadFactor = 3
+	// lossAloneShare: with no other pipe sending enough to compare, the share alone
+	// must be this high (a line that loses that much on one pipe is worth a new one).
+	lossAloneShare = 0.2
 	// rttBadFactor and rttBadFloor: a look is bad when the pipe's round trip is this
 	// many times the best pipe's of the pool, and at least the floor.
 	rttBadFactor = 4
@@ -68,14 +75,14 @@ func (ys *YamuxSession) look() (told bool, judged bool) {
 
 // judgePipes updates the bad-look run of every active pipe and returns those to
 // retire. With the pool's mu held.
-func judgePipes(sessions []*YamuxSession, now time.Time) []*YamuxSession {
+// stall: whether a pipe without TCP counters is judged by the stall timer.
+func judgePipes(sessions []*YamuxSession, now time.Time, stall bool) []*YamuxSession {
 	type seen struct {
 		s            *YamuxSession
 		told, judged bool
 	}
 	var looks []seen
 	var best time.Duration
-	bestShare := -1.0
 	for _, s := range sessions {
 		if !s.IsActive() || s.IsClosed() {
 			continue
@@ -85,9 +92,16 @@ func judgePipes(sessions []*YamuxSession, now time.Time) []*YamuxSession {
 		if told && s.health.rtt > 0 && (best == 0 || s.health.rtt < best) {
 			best = s.health.rtt
 		}
-		if judged && (bestShare < 0 || s.health.share < bestShare) {
-			bestShare = s.health.share
+	}
+	// bestOther is the lowest share of the other pipes judged this look; -1 for none.
+	bestOther := func(self *YamuxSession) float64 {
+		b := -1.0
+		for _, l := range looks {
+			if l.judged && l.s != self && (b < 0 || l.s.health.share < b) {
+				b = l.s.health.share
+			}
 		}
+		return b
 	}
 	var out []*YamuxSession
 	for _, l := range looks {
@@ -99,10 +113,19 @@ func judgePipes(sessions []*YamuxSession, now time.Time) []*YamuxSession {
 			if !l.judged && !slow {
 				continue // too little sent to judge: the run stands
 			}
-			lossy := l.judged && h.share >= lossBadShare && h.share >= lossBadFactor*bestShare
+			lossy := false
+			if l.judged {
+				if other := bestOther(l.s); other < 0 {
+					lossy = h.share >= lossAloneShare
+				} else {
+					lossy = h.share >= lossBadShare && h.share >= lossBadFactor*other
+				}
+			}
 			bad = slow || lossy
-		default:
+		case stall:
 			bad = l.s.silentFor(now) >= stallRetire
+		default:
+			continue
 		}
 		if !bad {
 			h.bad = 0
@@ -131,7 +154,10 @@ func judgePipes(sessions []*YamuxSession, now time.Time) []*YamuxSession {
 
 // retireBad drains the pipes judgePipes found bad and rests their ports. With np.mu held.
 func (np *NodePool) retireBad(now time.Time) int {
-	bad := judgePipes(np.sessions, now)
+	if !np.healthWatch {
+		return 0
+	}
+	bad := judgePipes(np.sessions, now, !np.adaptive)
 	for _, s := range bad {
 		s.SetDraining()
 		h := s.health

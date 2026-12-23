@@ -110,6 +110,7 @@ func (ys *YamuxSession) stepCap(dt time.Duration) {
 	}
 	mbps := float64(moved) / dt.Seconds() / bytesPerCapMbps
 	ys.setLoad(mbps * bytesPerCapMbps * 8 / 1e6) // fresher than the 10 s health check, for pickFor
+	ys.recentOpens.Store(0)                      // the load now counts them
 	next := NextCap(ys.capState, mbps, ys.CurrentCap(), dt)
 	if next.Level != ys.capState.Level {
 		step := CapLadder[next.Level]

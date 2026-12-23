@@ -66,8 +66,9 @@ type YamuxSession struct {
 	health  pipeHealth // health.go; the pool's mu guards it
 
 	// Adaptive per-pipe cap (capstep.go); only the pool's watchCaps touches these.
-	capSeen  uint64
-	capState CapState
+	capSeen     uint64
+	capState    CapState
+	recentOpens atomic.Int32 // streams opened since watchCaps last looked (pickFor)
 
 	// Open streams per tag (a relay's user, see pickFor).
 	tagMu sync.Mutex

@@ -1,10 +1,14 @@
 package pool
 
 import (
+	"errors"
 	"net"
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/yamux"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 )
 
 type fakeStats struct {
@@ -25,7 +29,7 @@ func healthPool(t *testing.T, n int) (*NodePool, []*YamuxSession, map[net.Conn]*
 		return st.segs, st.retrans, st.rtt, true
 	}
 	t.Cleanup(func() { readTCPStats = old })
-	np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{})}
+	np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{}), healthWatch: true}
 	var pipes []*YamuxSession
 	for range n {
 		s := pipePair(t)
@@ -169,5 +173,75 @@ func TestOneRetiredALook(t *testing.T) {
 	}
 	if !pipes[0].IsActive() || !pipes[1].IsActive() || pipes[2].IsActive() {
 		t.Fatal("not the worst pipe alone was retired")
+	}
+}
+
+// One heavy pipe among idle ones has nothing to compare with: it is retired only when
+// its share alone is high.
+func TestLonePipeNeedsAHighShare(t *testing.T) {
+	for _, c := range []struct {
+		retrans uint32
+		retired bool
+	}{{100, false}, {250, true}} {
+		np, pipes, stats := healthPool(t, 3)
+		now := time.Now()
+		np.retireBad(now)
+		for range badLooks {
+			st := stats[pipes[0].wire.Raw]
+			st.segs += 1000
+			st.retrans += c.retrans
+			np.retireBad(now)
+		}
+		if retired := !pipes[0].IsActive(); retired != c.retired {
+			t.Errorf("%d of 1000 sent again alone: retired %v", c.retrans, retired)
+		}
+	}
+}
+
+// A hub's pools are not watched, and an app's pool leaves stalls to its own probe.
+func TestHealthWatchScope(t *testing.T) {
+	np, pipes, stats := healthPool(t, 2)
+	np.healthWatch = false
+	now := time.Now()
+	for range badLooks + 1 {
+		stats[pipes[0].wire.Raw].segs += 1000
+		stats[pipes[0].wire.Raw].retrans += 500
+		np.retireBad(now)
+	}
+	if !pipes[0].IsActive() {
+		t.Fatal("a hub's pipe was retired")
+	}
+	np2, pipes2, stats2 := healthPool(t, 2)
+	np2.adaptive = true
+	clear(stats2)
+	pipes2[0].askedAt.Store(time.Now().Add(-time.Minute).UnixNano())
+	pipes2[0].lastHeard.Store(time.Now().Add(-2 * time.Minute).UnixNano())
+	pipes2[0].wire.last.Store(time.Now().Add(-2 * time.Minute).UnixNano())
+	for range badLooks + 1 {
+		np2.retireBad(now)
+	}
+	if !pipes2[0].IsActive() {
+		t.Fatal("an app's pool retired a stalled pipe itself")
+	}
+}
+
+// Both kinds of pools that should be watched are.
+func TestWatchedPools(t *testing.T) {
+	hm := NewHubManager()
+	defer hm.Close()
+	never := func() (*yamux.Session, string, error) { return nil, "", errors.New("no") }
+	hm.RegisterRelayNode(config.ForeignNode{Alias: "r", MinConnections: 1, MaxConnections: 1}, never)
+	hm.RegisterNodeSized(config.ForeignNode{Alias: "a", MinConnections: 1, MaxConnections: 1}, never, 1, 1)
+	hm.RegisterNode(config.ForeignNode{Alias: "h", MinConnections: 1, MaxConnections: 1}, never)
+	for alias, want := range map[string]bool{"r": true, "a": true, "h": false} {
+		np, _ := hm.lookup(alias)
+		for _, p := range []*NodePool{np.tcp, np.udp} {
+			p.mu.RLock()
+			got := p.healthWatch
+			p.mu.RUnlock()
+			if got != want {
+				t.Errorf("%s %s: watched %v", alias, p.label, got)
+			}
+		}
 	}
 }

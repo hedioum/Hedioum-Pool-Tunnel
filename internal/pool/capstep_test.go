@@ -219,3 +219,58 @@ func TestStepCapRaisesTheBucket(t *testing.T) {
 		t.Fatalf("level %d cap %d after 5 s at 8 Mbit/s", s.capState.Level, s.CurrentCap())
 	}
 }
+
+// burst opens one stream per tag at once on a pool of a warm pipe (at the top cap)
+// and three cold ones, and returns what they move together in their first 20 s, each
+// pipe with a stream filling its cap.
+func burst(t *testing.T, capAdaptive bool, tags []string) float64 {
+	t.Helper()
+	np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{}), capAdaptive: capAdaptive}
+	top := len(CapLadder) - 1
+	levels := map[*YamuxSession]int{}
+	for i := range 4 {
+		s := pipePair(t)
+		level := 0
+		if i == 3 { // the warm pipe last: a pick that ignores the caps takes the first
+			level = top
+		}
+		s.setProfile(CapLadder[level].Base, 0)
+		levels[s] = level
+		np.sessions = append(np.sessions, s)
+	}
+	used := map[*YamuxSession]bool{}
+	for _, tag := range tags {
+		c, err := np.getStreamFor(tag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		used[c.(*monitoredStream).parent] = true
+	}
+	const secs = 20
+	var mbit float64
+	for s := range used {
+		mbit += delivered(CapState{Level: levels[s]}, secs)
+	}
+	return mbit / secs
+}
+
+// New streams on a relay's pool: one download takes the warm pipe; a burst, of one
+// user (a speed test) or of several users at once, still spreads over the pipes as
+// before, so no case moves less than a pick that ignores the caps.
+func TestBurstsSpreadOverThePipes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		tags []string
+	}{
+		{"one download", []string{"ali"}},
+		{"one user, 4 streams", []string{"ali", "ali", "ali", "ali"}},
+		{"4 users, 1 stream each", []string{"ali", "sara", "reza", "mina"}},
+	} {
+		now, before := burst(t, true, c.tags), burst(t, false, c.tags)
+		t.Logf("%s: %.0f Mbit/s, %.0f with a pick that ignores the caps", c.name, now, before)
+		if now < before {
+			t.Errorf("%s: %.0f < %.0f", c.name, now, before)
+		}
+	}
+}

@@ -9,8 +9,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// tcpStats returns the segments a TCP connection sent, those it sent again, and its
-// smoothed round trip, as the kernel counts them.
+// tcpStats returns the data segments a TCP connection sent, those it sent again, and
+// its smoothed round trip, as the kernel counts them.
 func tcpStats(c net.Conn) (segs, retrans uint32, rtt time.Duration, ok bool) {
 	tc, isTCP := c.(*net.TCPConn)
 	if !isTCP {
@@ -27,5 +27,5 @@ func tcpStats(c net.Conn) (segs, retrans uint32, rtt time.Duration, ok bool) {
 	}); err != nil || serr != nil || info == nil {
 		return 0, 0, 0, false
 	}
-	return info.Segs_out, info.Total_retrans, time.Duration(info.Rtt) * time.Microsecond, true
+	return info.Data_segs_out, info.Total_retrans, time.Duration(info.Rtt) * time.Microsecond, true
 }

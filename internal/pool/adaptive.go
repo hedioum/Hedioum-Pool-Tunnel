@@ -169,15 +169,11 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 		// An open stream may be an idle one of a browser, so traffic weighs more; the
 		// count still spreads a burst of new streams.
 		score := s.getLoad() + 0.2*float64(s.ActiveStreams())
-		if np.capAdaptive {
-			// Where the cap has the most room: a warm pipe carries a new download at
-			// its speed at once, a cold one climbs from the first step. Each open
-			// stream counts as capStreamMbps taken, so a burst of new streams (the load
-			// is measured once a second) does not all pile onto one pipe.
-			score = capStreamMbps*float64(s.ActiveStreams()) - capRoom(s)
-		}
 		if tag != "" {
 			score += tagWeight * float64(s.tagged(tag))
+		}
+		if np.capAdaptive {
+			score = -capShare(s, tag)
 		}
 		if s.silentFor(now) > stallSuspect {
 			score += 1e6
@@ -189,13 +185,31 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 	return best
 }
 
-// capStreamMbps is what pickFor counts each open stream of an adaptive-cap pipe as.
-const capStreamMbps = 2
+// What pickFor weighs on an adaptive-cap pipe (a relay's pool to its foreign): the
+// share of the room under the pipe's cap a new stream would get. A warm pipe carries a
+// new download at its speed at once, a cold one climbs from the first step for 15 s.
+// An open stream (maybe an idle one of a browser) takes a quarter share; a stream of
+// the same user, or one opened since the load was last measured (once a second),
+// takes capSpread shares, so a burst of new streams, a speed test's or several users'
+// at once, spreads over the pipes instead of sharing one.
+const (
+	capOpenShare = 0.25
+	capSpread    = 8
+)
 
 // capRoom is how much more a pipe may carry under its cap now, in Mbit/s (the cap's
 // units, near enough).
 func capRoom(s *YamuxSession) float64 {
 	return max(float64(s.CurrentCap())-s.getLoad(), 0)
+}
+
+// capShare is what a new stream of tag would get on s.
+func capShare(s *YamuxSession, tag string) float64 {
+	spread := float64(s.recentOpens.Load())
+	if tag != "" {
+		spread += float64(s.tagged(tag))
+	}
+	return capRoom(s) / (1 + capOpenShare*float64(s.ActiveStreams()) + capSpread*spread)
 }
 
 // asked and heard track whether a pipe answers. They see only real traffic, so watching
