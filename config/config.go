@@ -14,7 +14,7 @@ import (
 
 // AppConfig represents the root structure of the application configuration
 type AppConfig struct {
-	Role string `json:"role"` // "iran" or "foreign"
+	Role string `json:"role"` // "iran", "foreign" or "relay" (v0.14)
 
 	// Foreign Node specific properties
 	ForeignListenPort int    `json:"foreign_listen_port,omitempty"`
@@ -89,8 +89,12 @@ type AppConfig struct {
 	// hellos without SNI always stay with Hedioum. Empty = off.
 	SNIPassthrough map[string]map[string]string `json:"sni_passthrough,omitempty"`
 
-	// Iran Node specific properties
+	// Iran Node specific properties. A relay (role "relay") also keeps its upstream
+	// foreigns here: one node per foreign, its AuthToken is the relay key the foreign
+	// gave in its relay token, and LocalSocksPort is unused (0).
 	ForeignNodes []ForeignNode `json:"foreign_nodes,omitempty"`
+	// Relay (role "relay") also uses the foreign-side inbound fields above (Mimics,
+	// ports, persona, decoys, Domain, FrontProxy, ProxyProtocol) for the apps' pipes.
 }
 
 // FrontProxyLocal returns the local port of a front-proxied listener type. SSH has no
@@ -180,6 +184,9 @@ type ForeignNode struct {
 	BandwidthLimitMbps  int        `json:"bandwidth_limit_mbps"`  // Target speed (Mbps) per physical connection before scale-up
 	BandwidthJitterMbps int        `json:"bandwidth_jitter_mbps"` // Variance to evade DPI patterns (Chaos Mesh)
 	AuthToken           string     `json:"auth_token"`
+	// AdaptiveMbps (relay upstreams) lets the per-pipe cap follow the load between the
+	// hub profile and the app profile instead of the fixed BandwidthLimitMbps.
+	AdaptiveMbps bool `json:"adaptive_mbps,omitempty"`
 }
 
 // getConfigPath determines the storage destination for the configuration.

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 )
 
 // Status says whether a session may open streams, and why not.
@@ -468,6 +469,9 @@ type Account struct {
 	QuotaBytes int64     `json:"quota_bytes,omitempty"`
 	Expires    time.Time `json:"expires,omitzero"`
 	MaxDevices int       `json:"max_devices,omitempty"`
+	// Routes (v0.14) are the user's current ways to reach the server, so an app learns
+	// a relay added after its token was made. Older apps ignore it.
+	Routes []pairing.Route `json:"routes,omitempty"`
 }
 
 // Account describes the session's user; State is what Allow would answer now.

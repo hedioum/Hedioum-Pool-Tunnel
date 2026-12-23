@@ -32,7 +32,38 @@ type User struct {
 	// UsageReset, when later than the server's last reset, sets the user's traffic
 	// back to zero (the running server owns the counters; this asks it to).
 	UsageReset time.Time `json:"usage_reset,omitzero"`
+	// Routes limits how the user may reach the server: "" = every route, "relay" =
+	// only through relays (their token and Account never name the foreign, and the
+	// foreign refuses their key on a direct pipe), "direct" = never through a relay.
+	Routes string `json:"routes,omitempty"`
 }
+
+// User.Routes values.
+const (
+	RoutesAll    = ""
+	RoutesRelay  = "relay"
+	RoutesDirect = "direct"
+)
+
+// Relay is a relay box the owner registered on this foreign (v0.14). The relay ends
+// the apps' pipes, authenticates them with the users' own keys (synced from here with
+// tunproto.StreamRelaySync) and carries their streams over its own pool to this
+// foreign, authenticated with Key, each stream behind a tunproto.StreamAs header that
+// names the user. Relays live in RelaysPath, next to the users, so adding one needs
+// no restart and never changes the server's persona.
+type Relay struct {
+	Name string `json:"name"`
+	Key  string `json:"key"` // 32 hex: the relay principal's auth key, never a user's or the owner's
+	// What app tokens and the Account stream advertise for this relay.
+	Host    string         `json:"host,omitempty"` // a name or address the apps dial
+	IPs     []string       `json:"ips,omitempty"`  // addresses tried after Host (NAT: the public ones)
+	SNI     string         `json:"sni,omitempty"`
+	Eps     map[string]int `json:"eps,omitempty"` // public mimic ports on the relay
+	Created time.Time      `json:"created"`
+}
+
+// RelaysPath is where the foreign keeps its relays.
+func RelaysPath() string { return filepath.Join(UsersDir(), "relays.json") }
 
 type userFile struct {
 	Users []User `json:"users"`

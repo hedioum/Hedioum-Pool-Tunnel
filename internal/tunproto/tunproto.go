@@ -41,12 +41,75 @@ const (
 	// first stream of a pipe and gets no answer: [0x09][16-byte id]. Older servers
 	// drop it.
 	StreamDevice byte = 0x09
+	// StreamAs carries one app stream through a relay (v0.14). Only a pipe that
+	// authenticated with a relay's key may send it: [0x0A][u16 len][JSON AsHeader],
+	// then the app's stream exactly as the app sent it, its own type byte first. The
+	// relay never parses or resolves the inner target. Older servers drop it.
+	StreamAs byte = 0x0A
+	// StreamRelaySync gives a relay the keys of the users it may let in (v0.14):
+	// [0x0B][u16 len][JSON SyncRequest] -> [u16 len][JSON SyncReply]. Relay keys only.
+	StreamRelaySync byte = 0x0B
 )
+
+// AsHeader names the user and device an app stream relayed with StreamAs belongs to.
+type AsHeader struct {
+	User   string `json:"u"`           // the user the app authenticated as on the relay
+	Device string `json:"d,omitempty"` // hex of the app's StreamDevice id; "" = the app named none
+	Src    string `json:"s,omitempty"` // the app's address as the relay saw it (PROXY protocol included)
+}
+
+// SyncRequest asks the foreign for its relay users.
+type SyncRequest struct {
+	Since int64 `json:"since,omitempty"` // the generation the relay holds; 0 = send the full list
+}
+
+// SyncReply lists the users a relay may let in. It never carries the owner's key.
+type SyncReply struct {
+	Gen   int64       `json:"gen"`
+	Full  bool        `json:"full"` // Users is the whole list, not changes since Since
+	Users []RelayUser `json:"users"`
+}
+
+// RelayUser is a user as a relay knows it: enough to authenticate the app.
+type RelayUser struct {
+	Name string `json:"n"`
+	Key  string `json:"k"`             // 32 hex
+	Off  bool   `json:"off,omitempty"` // removed (in a change list): drop the key
+}
+
+// WriteAsHeader writes the StreamAs type byte and header; the inner stream follows.
+func WriteAsHeader(w io.Writer, h AsHeader) error {
+	if _, err := w.Write([]byte{StreamAs}); err != nil {
+		return err
+	}
+	return WriteJSON(w, h)
+}
+
+// ReadAsHeader reads the header of a StreamAs stream (its type byte already consumed).
+func ReadAsHeader(r io.Reader) (AsHeader, error) {
+	var h AsHeader
+	if err := ReadJSON(r, &h); err != nil {
+		return h, err
+	}
+	if h.User == "" {
+		return h, errors.New("tunproto: relayed stream names no user")
+	}
+	return h, nil
+}
+
+// WriteSyncRequest writes the StreamRelaySync type byte and request.
+func WriteSyncRequest(w io.Writer, q SyncRequest) error {
+	if _, err := w.Write([]byte{StreamRelaySync}); err != nil {
+		return err
+	}
+	return WriteJSON(w, q)
+}
 
 // DeviceIDLen is the length of the id a StreamDevice carries.
 const DeviceIDLen = 16
 
-// maxJSONFrame bounds one JSON frame of the account and admin streams.
+// maxJSONFrame bounds one JSON frame of the account, admin and relay streams. A sync
+// reply of a few thousand users fits (about 60 bytes each).
 const maxJSONFrame = 64 << 10
 
 // WriteJSON writes v as one length-prefixed JSON frame.

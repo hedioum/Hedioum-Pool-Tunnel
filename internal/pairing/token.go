@@ -24,7 +24,27 @@ type Token struct {
 	Persona   string         `json:"persona,omitempty"` // informational: the persona the foreign wears
 	SNI       string         `json:"sni,omitempty"`     // TLS SNI/CN the hub should present ("" = self-signed)
 	Endpoints map[string]int `json:"eps"`               // mimic type -> public port the foreign listens on
+	// Routes (v0.14, optional) lists every way to reach the server with this key: the
+	// foreign itself and its relays. The primary ExitIP/SNI/Endpoints above are the
+	// first route, so apps older than v0.14 use that one unchanged.
+	Routes []Route `json:"routes,omitempty"`
 }
+
+// Route is one way to reach a server.
+type Route struct {
+	Kind      string         `json:"kind"`           // RouteDirect or RouteRelay
+	Name      string         `json:"name,omitempty"` // the relay's name, for the apps
+	Host      string         `json:"host,omitempty"` // a name or address
+	IPs       []string       `json:"ips,omitempty"`  // tried in order after Host
+	SNI       string         `json:"sni,omitempty"`
+	Endpoints map[string]int `json:"eps"`
+}
+
+// Route kinds.
+const (
+	RouteDirect = "direct"
+	RouteRelay  = "relay"
+)
 
 var legacyHex = regexp.MustCompile(`^[A-Fa-f0-9]{32}$`)
 
