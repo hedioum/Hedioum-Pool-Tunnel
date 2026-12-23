@@ -66,6 +66,7 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 			for _, u := range list.Users {
 				if u.Name == pending.Name && u.Key == pending.Key && u.LastSeen.IsZero() {
 					t.AuthKey = u.Key
+					withRoutes(t, u.TokenRoutes)
 					out, made = pairing.Encode(*t), pending
 					return nil
 				}
@@ -83,6 +84,7 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 		}
 		slog.Info("made a new user to share the server with", "user", r.User.Name)
 		t.AuthKey = r.User.Key
+		withRoutes(t, r.User.TokenRoutes)
 		out, made = pairing.Encode(*t), &SharedUser{Name: r.User.Name, Key: r.User.Key}
 		return nil
 	})
@@ -208,6 +210,7 @@ func UserToken(ctx context.Context, token, name string) (string, error) {
 		for _, u := range r.Users {
 			if u.Name == name {
 				t.AuthKey = u.Key
+				withRoutes(t, u.TokenRoutes)
 				return nil
 			}
 		}
@@ -217,6 +220,22 @@ func UserToken(ctx context.Context, token, name string) (string, error) {
 		return "", err
 	}
 	return pairing.Encode(*t), nil
+}
+
+// withRoutes gives t the routes the server lists for its user (v0.14): a relay-only user
+// gets the relays alone, and the primary that older apps use is the first of them, since
+// the server itself refuses that key. Without a list t stays the owner's token.
+func withRoutes(t *pairing.Token, rs []pairing.Route) {
+	rs = cleanRoutes(rs)
+	if len(rs) == 0 {
+		return
+	}
+	t.Routes = rs
+	p := rs[0]
+	t.ExitIP, t.SNI, t.Endpoints = p.Host, p.SNI, p.Endpoints
+	if t.ExitIP == "" {
+		t.ExitIP = p.IPs[0]
+	}
 }
 
 // shareUserName names a user made by Share: the day and a few random letters, so the

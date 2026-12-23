@@ -252,11 +252,7 @@ func (e *engine) learn(a *Account) {
 		return
 	}
 	e.learned = a
-	keep := []string{e.cfg.Route}
-	if e.using != nil {
-		keep = append(keep, routeKey(*e.using))
-	}
-	if rs, changed := mergeRoutes(e.routes, a.Routes, keep...); changed {
+	if rs, changed := mergeRoutes(e.routes, a.Routes); changed {
 		e.routes = rs
 		e.picker.update(rs)
 	}

@@ -224,16 +224,34 @@ func TestRouteAddrs(t *testing.T) {
 
 func TestMergeRoutes(t *testing.T) {
 	have := []pairing.Route{directRoute("203.0.113.9"), relayRoute("a", "198.51.100.1"), relayRoute("old", "198.51.100.5")}
-	if got, changed := mergeRoutes(have, nil, "direct"); changed || len(got) != 3 {
+	if got, changed := mergeRoutes(have, nil); changed || len(got) != 3 {
 		t.Error("an Account without routes changed them")
 	}
+	// Known routes get new addresses, new ones come last, and none is dropped: an
+	// Account may leave out the direct route.
 	learned := []pairing.Route{relayRoute("a", "relay-a.example"), relayRoute("new", "198.51.100.6")}
-	got, changed := mergeRoutes(have, learned, "relay:old", "")
-	if !changed || !slices.Equal(keys(got), []string{"relay:a", "relay:new", "relay:old"}) || got[0].Host != "relay-a.example" {
+	got, changed := mergeRoutes(have, learned)
+	if !changed || !slices.Equal(keys(got), []string{"direct", "relay:a", "relay:old", "relay:new"}) || got[1].Host != "relay-a.example" {
 		t.Errorf("%v %+v", keys(got), got)
 	}
-	if _, changed := mergeRoutes(learned, learned); changed {
+	if _, changed := mergeRoutes(got, learned); changed {
 		t.Error("the same routes counted as a change")
+	}
+}
+
+// A user's token gets the routes the server lists for that user.
+func TestWithRoutes(t *testing.T) {
+	tok, _, _ := pairing.Decode(testToken("203.0.113.9"))
+	withRoutes(tok, nil)
+	if tok.ExitIP != "203.0.113.9" || tok.Routes != nil {
+		t.Fatalf("%+v", tok)
+	}
+	withRoutes(tok, []pairing.Route{{Kind: pairing.RouteRelay, Name: "a", IPs: []string{"198.51.100.1"}, SNI: "relay.example", Endpoints: map[string]int{"tls": 8443}}})
+	if tok.ExitIP != "198.51.100.1" || tok.SNI != "relay.example" || tok.Endpoints["tls"] != 8443 || len(tok.Routes) != 1 {
+		t.Fatalf("%+v", tok)
+	}
+	if rs, _ := TokenRoutes(pairing.Encode(*tok)); !slices.Equal(keys(rs), []string{"relay:a"}) {
+		t.Errorf("%v", keys(rs))
 	}
 }
 
@@ -261,17 +279,17 @@ func TestAccountRoutesSaved(t *testing.T) {
 	waitState(t, h, StateConnected)
 	in <- Event{State: StateConnected} // the one before has been handled once this is taken
 	srv := h.status().Servers[0]
-	if !slices.Equal(keys(srv.Routes), []string{"relay:b", "relay:a"}) {
+	if !slices.Equal(keys(srv.Routes), []string{"direct", "relay:a", "relay:b"}) {
 		t.Fatalf("%v", keys(srv.Routes))
 	}
 	s, err := OpenStore(h.dir)
-	if err != nil || !slices.Equal(keys(s.Servers[0].Routes), []string{"relay:b", "relay:a"}) {
+	if err != nil || !slices.Equal(keys(s.Servers[0].Routes), []string{"direct", "relay:a", "relay:b"}) {
 		t.Fatalf("not saved: %+v %v", s.Servers, err)
 	}
 	// An Account of a server before v0.14 changes nothing.
 	in <- Event{State: StateConnected, Account: &Account{User: "sara"}}
 	in <- Event{State: StateConnected}
-	if got := keys(h.status().Servers[0].Routes); len(got) != 2 {
+	if got := keys(h.status().Servers[0].Routes); len(got) != 3 {
 		t.Errorf("%v", got)
 	}
 	h.handle(Request{Cmd: "down"})

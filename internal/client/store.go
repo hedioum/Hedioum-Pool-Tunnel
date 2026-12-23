@@ -224,15 +224,15 @@ func (s *Store) SetRoute(id, route string) error {
 	return errors.New("unknown server")
 }
 
-// learnRoutes takes the routes the server's Account named into server id, keeping the
-// route in use and the one the user chose; it reports a change.
-func (s *Store) learnRoutes(id string, learned []pairing.Route, using string) bool {
+// learnRoutes takes the routes the server's Account named into server id; it reports
+// a change.
+func (s *Store) learnRoutes(id string, learned []pairing.Route) bool {
 	for i := range s.Servers {
 		srv := &s.Servers[i]
 		if srv.ID != id {
 			continue
 		}
-		rs, changed := mergeRoutes(srv.routes(), learned, using, srv.Route)
+		rs, changed := mergeRoutes(srv.routes(), learned)
 		if changed {
 			srv.Routes = rs
 		}
