@@ -615,7 +615,15 @@ func (e *engine) supervise(ctx context.Context) error {
 		} else if noPipe.IsZero() {
 			noPipe = time.Now()
 		}
-		if e.autoSwitches() && (switchDue(e.failedDials(), noPipe, time.Now()) || e.relayLost(ctx, time.Now())) {
+		due := e.autoSwitches() && switchDue(e.failedDials(), noPipe, time.Now())
+		if !due {
+			asked := e.relay.checked
+			due = e.relayLost(ctx, time.Now())
+			if e.relay.checked != asked {
+				clock.slept(time.Now()) // the question took a while; that was no sleep
+			}
+		}
+		if due {
 			e.leaveRoute()
 			if err := e.reconnect(ctx); err != nil {
 				return err

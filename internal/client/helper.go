@@ -156,12 +156,14 @@ func (h *Helper) Run(ctx context.Context, ln net.Listener) error {
 	if s := h.store.Settings; locked || s.AutoConnect {
 		if srv, _, ok := h.store.active(); ok && s.locks() {
 			if l, ok := lockFor(srv, held); ok {
-				h.close(l, s)
+				_ = h.close(l, s) // logged; start tries again and fails closed
 			}
 		}
 		if err := h.up(); err != nil {
 			slog.Warn("auto-connect", "err", err)
-			h.down()
+			if ErrorCode(err) != CodeKillSwitch {
+				h.down()
+			} // else: a lock that holds stays (the internet stays blocked) and the app shows why
 		}
 	}
 	go h.refreshIranList(ctx)
