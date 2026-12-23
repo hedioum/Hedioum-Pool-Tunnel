@@ -111,7 +111,8 @@ func cmdRelays(args []string) {
 		if i < 0 {
 			fail("no relay called %q", name)
 		}
-		removeRelay(cfg, slices.Delete(list, i, i+1))
+		gone := list[i]
+		removeRelay(cfg, slices.Delete(list, i, i+1), gone)
 		color.Green("[✓] Relay %s removed; its pipes close and its token no longer works.", name)
 	default:
 		color.Red("[x] Unknown relays command %q", op)
@@ -269,11 +270,12 @@ func saveRelays(cfg *config.AppConfig, list []config.Relay, directHost string) {
 
 // removeRelay saves the relays without one. A removal goes through even when the users
 // file cannot be read (it can bring no key clash); that is said, not hidden.
-func removeRelay(cfg *config.AppConfig, list []config.Relay) {
-	ul, err := config.LoadUsers()
-	if err != nil {
-		color.Yellow("[!] The users file cannot be read (%v); removing the relay all the same.", err)
-		ul = nil
+// The users who were given the relay by name lose it (an id of a removed relay counts
+// for nothing anyway, so a users file that cannot be written only leaves it there).
+func removeRelay(cfg *config.AppConfig, list []config.Relay, gone config.Relay) {
+	ul, uerr := config.LoadUsers()
+	if uerr != nil {
+		color.Yellow("[!] The users file cannot be read (%v); removing the relay all the same.", uerr)
 	}
 	f, err := config.LoadRelayFile()
 	if err == nil {
@@ -282,6 +284,11 @@ func removeRelay(cfg *config.AppConfig, list []config.Relay) {
 	}
 	if err != nil {
 		fail("the relay could not be removed: %v", err)
+	}
+	if uerr == nil && config.DropRelayFromUsers(ul, gone.ID) {
+		if err := config.SaveUsers(cfg.AuthToken, ul); err != nil {
+			color.Yellow("[!] The users given %s could not be updated (%v); it is gone for them all the same.", gone.Name, err)
+		}
 	}
 }
 

@@ -88,10 +88,14 @@ func adminDo(req users.AdminRequest) users.AdminReply {
 	if err != nil {
 		return users.AdminReply{Error: "cannot read the users file"}
 	}
+	book.Relays = accounts.Relays()
 	var u config.User
 	switch req.Op {
 	case "list":
 		out := users.AdminReply{Users: []users.UserInfo{}}
+		for _, r := range book.Relays {
+			out.Relays = append(out.Relays, r.Name)
+		}
 		for _, cu := range book.Users {
 			out.Users = append(out.Users, accounts.Info(cu))
 		}

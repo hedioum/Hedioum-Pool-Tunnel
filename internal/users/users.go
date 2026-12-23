@@ -156,7 +156,7 @@ func (m *Manager) Update(list []config.User) {
 		}
 		u.cfg = cu
 		for s := range u.sessions {
-			if (cu.Routes == config.RoutesRelay && !s.relayed) || (cu.Routes == config.RoutesDirect && s.relayed) {
+			if (cu.Routes == config.RoutesRelay && !s.relayed) || (s.relayed && !relayedMay(cu, s)) {
 				drop = append(drop, s)
 				m.forgetLocked(s)
 			}
@@ -345,7 +345,7 @@ func (m *Manager) RelayUsers(name string) (int64, []tunproto.RelayUser) {
 		return m.gen.Load(), out
 	}
 	for _, u := range m.users {
-		if u.cfg.Routes == config.RoutesDirect || u.cfg.Key == m.master {
+		if !u.cfg.MayUseRelay(id) || u.cfg.Key == m.master {
 			continue
 		}
 		out = append(out, tunproto.RelayUser{Name: u.cfg.Name, Key: tunproto.RelayAuthKey(u.cfg.Key, id)})
@@ -434,6 +434,17 @@ func (s *Session) Relay() string {
 	return s.relay.cfg.Name
 }
 
+// relayedMay reports whether user cu may still use the relays relayed session s came
+// through (a user who became direct-only, or lost one of those relays, may not).
+func relayedMay(cu config.User, s *Session) bool {
+	for _, r := range []*relay{s.via, s.cur} {
+		if r != nil && !cu.MayUseRelay(r.cfg.ID) {
+			return false
+		}
+	}
+	return cu.Routes != config.RoutesDirect
+}
+
 // relayedUserLocked is user name when the relay of via may carry them with the key
 // keyID names, else nil. Caller holds m.mu.
 func (m *Manager) relayedUserLocked(via *Session, name, keyID string) *user {
@@ -441,7 +452,7 @@ func (m *Manager) relayedUserLocked(via *Session, name, keyID string) *user {
 		return nil // the relay was removed
 	}
 	u := m.byName[name]
-	if u == nil || u.cfg.Routes == config.RoutesDirect {
+	if u == nil || !u.cfg.MayUseRelay(via.relay.cfg.ID) {
 		return nil
 	}
 	if keyID == "" || keyID != tunproto.KeyID(tunproto.RelayAuthKey(u.cfg.Key, via.relay.cfg.ID)) {

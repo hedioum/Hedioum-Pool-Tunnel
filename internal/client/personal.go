@@ -64,9 +64,10 @@ func ensurePersonal(ctx context.Context, token, name string) (*SharedUser, error
 		if u.Name != name {
 			continue
 		}
-		if u.Routes != config.RoutesRelay {
-			// Made before it was relay-only: its key must not open direct pipes.
-			if _, err := adminAsk(ctx, token, users.AdminRequest{Op: "set", Name: name, Limits: users.Limits{Routes: &relayOnly}}); err != nil {
+		if u.Routes != config.RoutesRelay || u.Relays != nil {
+			// Made before it was relay-only (its key must not open direct pipes), or
+			// given only some relays: the owner's device goes through every relay.
+			if _, err := adminAsk(ctx, token, users.AdminRequest{Op: "set", Name: name, Limits: users.Limits{Routes: &relayOnly, AllRelays: true}}); err != nil {
 				return nil, err
 			}
 		}

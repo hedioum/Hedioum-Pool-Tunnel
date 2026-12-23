@@ -160,3 +160,36 @@ func TestRelayIDs(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 }
+
+// A user's relays: absent is all, empty is none (kept through a save and a load), and
+// removing a user's last relay leaves none, never all.
+func TestUserRelays(t *testing.T) {
+	all := User{Name: "a", Key: tUser}
+	if !all.MayUseRelay("e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1") || all.MayUseRelay("") {
+		t.Fatal("absent is not every relay")
+	}
+	none := User{Name: "b", Key: "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", Relays: []string{}}
+	one := User{Name: "c", Key: "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", Relays: []string{"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"}}
+	direct := User{Name: "d", Key: "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1", Routes: RoutesDirect}
+	if none.MayUseRelay("e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1") || !one.MayUseRelay("e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1") ||
+		one.MayUseRelay("e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2") || direct.MayUseRelay("e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1") {
+		t.Fatal("MayUseRelay")
+	}
+	dir := t.TempDir()
+	defer OverridePath(filepath.Join(dir, "hedioum.json"))()
+	if err := SaveUsers(tMaster, []User{all, none, one}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadUsers()
+	if err != nil || got[0].Relays != nil || got[1].Relays == nil || len(got[1].Relays) != 0 || len(got[2].Relays) != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if !DropRelayFromUsers(got, "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1") || got[2].Relays == nil || len(got[2].Relays) != 0 || got[0].Relays != nil {
+		t.Fatalf("after the drop: %+v", got)
+	}
+	bad := one
+	bad.Relays = []string{"tehran"}
+	if err := ValidateUsers(tMaster, []User{bad}); err == nil {
+		t.Fatal("a relay name taken for an id")
+	}
+}

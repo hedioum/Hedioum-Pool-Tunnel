@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
@@ -19,6 +20,35 @@ type Limits struct {
 	Disabled   *bool      `json:"disabled,omitempty"`
 	// Routes (v0.14): config.RoutesAll ("" = every route), RoutesRelay or RoutesDirect.
 	Routes *string `json:"routes,omitempty"`
+	// Relays (v0.14) are the names of the relays the user may come through (an empty
+	// list: none); AllRelays gives every relay, those added later too. Neither: as it is.
+	Relays    *[]string `json:"relays,omitempty"`
+	AllRelays bool      `json:"all_relays,omitempty"`
+}
+
+// relayIDs resolves the relay names of l against list: nil (unchanged), all, or the
+// ids (never nil: an empty list is none).
+func (l Limits) relayIDs(list []config.Relay) (ids []string, set bool, err error) {
+	if l.AllRelays {
+		if l.Relays != nil {
+			return nil, false, errors.New("give the relays or all of them, not both")
+		}
+		return nil, true, nil
+	}
+	if l.Relays == nil {
+		return nil, false, nil
+	}
+	ids = []string{}
+	for _, name := range *l.Relays {
+		i := config.RelayIndex(list, name)
+		if i < 0 {
+			return nil, false, fmt.Errorf("no relay called %q", name)
+		}
+		if !slices.Contains(ids, list[i].ID) {
+			ids = append(ids, list[i].ID)
+		}
+	}
+	return ids, true, nil
 }
 
 func (l Limits) apply(u *config.User) {
@@ -52,10 +82,12 @@ func NewKey() string {
 	return hex.EncodeToString(b)
 }
 
-// Book is a user list being edited, checked against the master key.
+// Book is a user list being edited, checked against the master key. Relays are the
+// relays the names in Limits.Relays are looked up in.
 type Book struct {
 	Master string
 	Users  []config.User
+	Relays []config.Relay
 }
 
 // LoadBook reads the users file for a server whose master key is master.
@@ -91,6 +123,9 @@ func (b *Book) Add(name string, l Limits) (config.User, error) {
 	}
 	u := config.User{Name: name, Key: NewKey(), Created: time.Now().UTC().Truncate(time.Second)}
 	l.apply(&u)
+	if err := b.applyRelays(&u, l); err != nil {
+		return config.User{}, err
+	}
 	b.Users = append(b.Users, u)
 	return u, config.ValidateUsers(b.Master, b.Users)
 }
@@ -101,8 +136,39 @@ func (b *Book) Set(name string, l Limits) (config.User, error) {
 	if err != nil {
 		return config.User{}, err
 	}
-	l.apply(&b.Users[i])
+	u := b.Users[i]
+	l.apply(&u)
+	if err := b.applyRelays(&u, l); err != nil {
+		return config.User{}, err
+	}
+	b.Users[i] = u
 	return b.Users[i], config.ValidateUsers(b.Master, b.Users)
+}
+
+func (b *Book) applyRelays(u *config.User, l Limits) error {
+	ids, set, err := l.relayIDs(b.Relays)
+	if err != nil {
+		return err
+	}
+	if set {
+		u.Relays = ids
+	}
+	return nil
+}
+
+// RelayNames are the names of the relays of list that u may come through, and whether
+// that is every relay (later ones too).
+func RelayNames(u config.User, list []config.Relay) (names []string, all bool) {
+	if u.Relays == nil {
+		return nil, true
+	}
+	names = []string{}
+	for _, r := range list {
+		if slices.Contains(u.Relays, r.ID) {
+			names = append(names, r.Name)
+		}
+	}
+	return names, false
 }
 
 // Remove deletes a user.
@@ -159,13 +225,20 @@ type UserInfo struct {
 	// app that hands a user's token on can put them in. Its own JSON name: the
 	// embedded User already has "routes".
 	TokenRoutes []pairing.Route `json:"token_routes,omitempty"`
+	// RelayNames (v0.14) are the relays the user may come through, by name, unless
+	// AllRelays (every relay, those added later too).
+	RelayNames []string `json:"relay_names,omitempty"`
+	AllRelays  bool     `json:"all_relays,omitempty"`
 }
 
 // AdminReply answers an AdminRequest.
 type AdminReply struct {
 	Error string     `json:"error,omitempty"`
 	Users []UserInfo `json:"users,omitempty"` // list
-	User  *UserInfo  `json:"user,omitempty"`  // add, set, reset_key
+	// Relays (v0.14, list) are the names of the server's relays, for choosing a
+	// user's.
+	Relays []string  `json:"relays,omitempty"`
+	User   *UserInfo `json:"user,omitempty"` // add, set, reset_key
 	// The server ops: a code for the app (ServerCode...) and the server's state.
 	Code   string      `json:"code,omitempty"`
 	Server *ServerInfo `json:"server,omitempty"`
@@ -177,6 +250,7 @@ func (m *Manager) Info(u config.User) UserInfo {
 	info := UserInfo{User: u, Used: us.Up + us.Down, LastSeen: us.LastSeen, Online: us.Online, State: OK}
 	m.mu.Lock()
 	info.TokenRoutes = RoutesFor(u, m.direct.Load(), m.relayList)
+	info.RelayNames, info.AllRelays = RelayNames(u, m.relayList)
 	if mu := m.users[u.Key]; mu != nil {
 		info.State = m.stateLocked(mu, time.Now())
 	}

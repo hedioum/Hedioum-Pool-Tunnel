@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,6 +37,19 @@ type User struct {
 	// only through relays (their token and Account never name the foreign, and the
 	// foreign refuses their key on a direct pipe), "direct" = never through a relay.
 	Routes string `json:"routes,omitempty"`
+	// Relays are the ids of the relays the user may come through (v0.14): absent (nil)
+	// is every relay, those added later too; an empty list is none. Only those relays
+	// get the user's key, and the user's token and Account name only those. An id of a
+	// relay that was removed counts for nothing.
+	Relays []string `json:"relays,omitzero"`
+}
+
+// MayUseRelay reports whether u may come through the relay with id.
+func (u User) MayUseRelay(id string) bool {
+	if u.Routes == RoutesDirect || id == "" {
+		return false
+	}
+	return u.Relays == nil || slices.Contains(u.Relays, id)
 }
 
 // User.Routes values.
@@ -151,8 +165,34 @@ func ValidateUsers(master string, list []User) error {
 		if err := ValidRoutes(u.Routes); err != nil {
 			return fmt.Errorf("user %q: %w", u.Name, err)
 		}
+		if len(u.Relays) > MaxRelays {
+			return fmt.Errorf("user %q: at most %d relays", u.Name, MaxRelays)
+		}
+		for _, id := range u.Relays {
+			if !userKeyForm.MatchString(id) {
+				return fmt.Errorf("user %q: %q is not a relay id", u.Name, id)
+			}
+		}
 	}
 	return nil
+}
+
+// DropRelayFromUsers takes the relay with id out of every user's list of relays; a
+// user whose list held only it keeps an empty list (no relay, never all). It reports
+// whether a user changed.
+func DropRelayFromUsers(list []User, id string) bool {
+	changed := false
+	for i := range list {
+		if list[i].Relays == nil || !slices.Contains(list[i].Relays, id) {
+			continue
+		}
+		list[i].Relays = slices.DeleteFunc(slices.Clone(list[i].Relays), func(x string) bool { return x == id })
+		if list[i].Relays == nil {
+			list[i].Relays = []string{}
+		}
+		changed = true
+	}
+	return changed
 }
 
 // UserIndex returns the index of the user called name (any case), or -1.

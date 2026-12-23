@@ -623,3 +623,94 @@ func TestRelayAddedAgainUnderItsName(t *testing.T) {
 		t.Fatalf("a relay without an id gets keys: %+v", list)
 	}
 }
+
+// A user given some relays is synced to, carried by and told of those only; taking a
+// relay from a user ends the user's streams through it.
+func TestPerUserRelays(t *testing.T) {
+	tabriz := config.Relay{Name: "tabriz", Key: "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8", ID: "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8", Host: "t.example.ir", Eps: map[string]int{"tls": 443}}
+	ali := newUser("ali", aliKey)
+	ali.Relays = []string{tabriz.ID}
+	m := New(master, []config.User{ali, {Name: "only", Key: onlyKey, Routes: config.RoutesRelay}}, "")
+	m.SetRelays([]config.Relay{testRelay, tabriz})
+	names := func(relay string) []string {
+		_, l := m.RelayUsers(relay)
+		var out []string
+		for _, u := range l {
+			out = append(out, u.Name)
+		}
+		return out
+	}
+	if got := names("tehran"); len(got) != 1 || got[0] != "only" {
+		t.Fatalf("tehran syncs %v", got)
+	}
+	if got := names("tabriz"); len(got) != 2 {
+		t.Fatalf("tabriz syncs %v", got)
+	}
+	viaTehran := m.Open(relayKey, "198.51.100.2", nil)
+	if m.Relayed(viaTehran, "ali", devA, "", rid(aliKey)) != nil {
+		t.Fatal("a relay the user was not given carried the user")
+	}
+	viaTabriz := m.Open(tabriz.Key, "198.51.100.3", nil)
+	tabrizID := tunproto.KeyID(tunproto.RelayAuthKey(aliKey, tabriz.ID))
+	s := m.Relayed(viaTabriz, "ali", devA, "", tabrizID)
+	if s == nil {
+		t.Fatal("the relay the user was given refused the user")
+	}
+	if rs := RoutesFor(ali, nil, m.Relays()); len(rs) != 1 || rs[0].Name != "tabriz" {
+		t.Fatalf("routes %+v", rs)
+	}
+	if info := m.Info(ali); info.AllRelays || len(info.RelayNames) != 1 || info.RelayNames[0] != "tabriz" {
+		t.Fatalf("info %+v", info)
+	}
+	if info := m.Info(config.User{Name: "only", Key: onlyKey, Routes: config.RoutesRelay}); !info.AllRelays {
+		t.Fatal("a user without a list is not on every relay")
+	}
+	c := &trackConn{}
+	_, done, ok := s.Track(c)
+	if !ok {
+		t.Fatal("stream not tracked")
+	}
+	defer done()
+	ali.Relays = []string{}
+	m.Update([]config.User{ali, {Name: "only", Key: onlyKey, Routes: config.RoutesRelay}})
+	if m.Relayed(viaTabriz, "ali", devA, "", tabrizID) != nil {
+		t.Fatal("a user with no relays was carried")
+	}
+	if c.closed.Load() != 1 {
+		t.Fatal("the stream through a relay taken from the user stayed open")
+	}
+}
+
+// Book: relays are given by name and kept as ids; all, none and unknown names.
+func TestBookRelays(t *testing.T) {
+	tabriz := config.Relay{Name: "tabriz", Key: "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8", ID: "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8"}
+	b := &Book{Master: master, Relays: []config.Relay{testRelay, tabriz}}
+	some := []string{"TABRIZ"}
+	u, err := b.Add("ali", Limits{Relays: &some})
+	if err != nil || len(u.Relays) != 1 || u.Relays[0] != tabriz.ID {
+		t.Fatalf("%+v %v", u, err)
+	}
+	if u, err := b.Add("bob", Limits{}); err != nil || u.Relays != nil {
+		t.Fatalf("a new user is not on every relay: %+v %v", u, err)
+	}
+	none := []string{}
+	if u, err := b.Set("ali", Limits{Relays: &none}); err != nil || u.Relays == nil || len(u.Relays) != 0 {
+		t.Fatalf("none: %+v %v", u, err)
+	}
+	if u, err := b.Set("ali", Limits{AllRelays: true}); err != nil || u.Relays != nil {
+		t.Fatalf("all: %+v %v", u, err)
+	}
+	bad := []string{"mashhad"}
+	if _, err := b.Set("ali", Limits{Relays: &bad}); err == nil {
+		t.Fatal("an unknown relay was taken")
+	}
+	if _, err := b.Set("ali", Limits{Relays: &some, AllRelays: true}); err == nil {
+		t.Fatal("some and all at once")
+	}
+	if u := b.Users[0]; u.Relays != nil {
+		t.Fatalf("a refused change was kept: %+v", u)
+	}
+	if names, all := RelayNames(config.User{Relays: []string{tabriz.ID, "dead"}}, b.Relays); all || len(names) != 1 {
+		t.Fatalf("names %v %v", names, all)
+	}
+}

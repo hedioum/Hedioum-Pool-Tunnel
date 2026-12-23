@@ -181,8 +181,38 @@ func TestRemoveRelayWithBrokenUsers(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("relays: %v %v", list, err)
 	}
-	removeRelay(cfg, nil)
+	removeRelay(cfg, nil, list[0])
 	if list, err := config.LoadRelays(); err != nil || len(list) != 0 {
 		t.Fatalf("not removed: %v %v", list, err)
+	}
+}
+
+// 'relays remove' takes the relay out of the lists of the users given it: one who had
+// only it has none (never all), one on every relay stays so.
+func TestRemoveRelayFromUsers(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(config.OverridePath(filepath.Join(dir, "hedioum.json")))
+	cfg := relayTestCfg()
+	r := config.Relay{Name: "tehran", Key: "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4", ID: "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4", Host: "r.example.ir", Eps: map[string]int{"tls": 443}}
+	if err := config.SaveRelayFile(cfg.AuthToken, nil, config.RelayFile{Relays: []config.Relay{r}}); err != nil {
+		t.Fatal(err)
+	}
+	ul := []config.User{{Name: "ali", Key: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", Relays: []string{r.ID}}, {Name: "bob", Key: "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"}}
+	if err := config.SaveUsers(cfg.AuthToken, ul); err != nil {
+		t.Fatal(err)
+	}
+	removeRelay(cfg, nil, r)
+	got, err := config.LoadUsers()
+	if err != nil || got[0].Relays == nil || len(got[0].Relays) != 0 || got[1].Relays != nil {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if l, all := parseRelayList("tehran, tabriz"); all || len(*l) != 2 {
+		t.Fatal("a list")
+	}
+	if l, all := parseRelayList("all"); !all || l != nil {
+		t.Fatal("all")
+	}
+	if l, all := parseRelayList("none"); all || l == nil || len(*l) != 0 {
+		t.Fatal("none")
 	}
 }

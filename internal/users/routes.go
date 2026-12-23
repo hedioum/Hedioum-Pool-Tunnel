@@ -30,6 +30,9 @@ func RoutesFor(u config.User, direct *pairing.Route, relays []config.Relay) []pa
 	}
 	if u.Routes != config.RoutesDirect {
 		for _, r := range relays {
+			if !u.MayUseRelay(r.ID) {
+				continue
+			}
 			if rr := RelayRoute(r); routeUsable(rr) {
 				out = append(out, rr)
 			}
