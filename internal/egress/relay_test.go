@@ -627,6 +627,9 @@ func TestRelaySeesNoPlaintext(t *testing.T) {
 	_ = tunproto.WriteDatagram(udp, tunproto.Addr{Domain: "canary-udp.invalid", Port: 53}, []byte("canary-datagram"))
 	time.Sleep(200 * time.Millisecond)
 	udp.Close()
+	// Wait for the foreign's side to end (it closes the stream once its handler is
+	// done), so nothing of it runs after the test.
+	_, _ = io.Copy(io.Discard, udp)
 	for _, w := range []string{rec.String(), rec2.String()} {
 		if strings.Contains(w, "canary") {
 			t.Fatalf("the relay saw plaintext: %q", w)
