@@ -18,6 +18,7 @@ func TestSwitchClosesFirst(t *testing.T) {
 	var dials []string
 	switched := false
 	late := ""
+	held := make(chan struct{}) // the new node's dials fail only once the count was read
 	SetPhysicalDialer(func(addr string, _ time.Duration) (net.Conn, error) {
 		mu.Lock()
 		dials = append(dials, addr)
@@ -25,6 +26,9 @@ func TestSwitchClosesFirst(t *testing.T) {
 			late = addr
 		}
 		mu.Unlock()
+		if strings.HasPrefix(addr, "192.0.2.2:") {
+			<-held
+		}
 		return nil, errors.New("refused")
 	})
 	defer SetPhysicalDialer(nil)
@@ -34,6 +38,9 @@ func TestSwitchClosesFirst(t *testing.T) {
 	}
 	h := StartLocalHub(node("192.0.2.1"), 0, 0, nil)
 	defer h.Close()
+	var once sync.Once
+	release := func() { once.Do(func() { close(held) }) }
+	defer release()
 	deadline := time.Now().Add(20 * time.Second)
 	for h.DialFailures() < 2 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -48,6 +55,7 @@ func TestSwitchClosesFirst(t *testing.T) {
 	if h.DialFailures() != 0 {
 		t.Error("the new node inherited the failures")
 	}
+	release()
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		n := len(dials)
