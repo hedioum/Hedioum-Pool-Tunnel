@@ -300,13 +300,21 @@ func (hm *HubManager) GetStreamTCPFor(nodeAlias, tag string) (net.Conn, error) {
 	return np.tcp.getStreamFor(tag)
 }
 
-// GetStreamUDPFor is GetStreamUDP for a stream of tag.
+// GetStreamUDPFor is GetStreamUDP for a stream of tag. While the UDP sub-pool has no
+// pipe (its first dial failed, or it lost them all) the stream rides a TCP pipe and
+// the UDP sub-pool dials at once: a call or a DNS question does not wait for the
+// watchdog's next round.
 func (hm *HubManager) GetStreamUDPFor(nodeAlias, tag string) (net.Conn, error) {
 	np, err := hm.lookup(nodeAlias)
 	if err != nil {
 		return nil, err
 	}
-	return np.udp.getStreamFor(tag)
+	s, err := np.udp.getStreamFor(tag)
+	if err == nil || np.tcp == nil {
+		return s, err
+	}
+	np.udp.kick()
+	return np.tcp.getStreamFor(tag)
 }
 
 func (hm *HubManager) lookup(nodeAlias string) (*nodePools, error) {
@@ -501,6 +509,20 @@ func (np *NodePool) evaluateHealthAndScale() {
 	}
 }
 
+// openCount counts the active pipes that are not closed yet (the watchdog purges closed
+// ones at its next round).
+func (np *NodePool) openCount() int {
+	np.mu.RLock()
+	defer np.mu.RUnlock()
+	n := 0
+	for _, s := range np.sessions {
+		if s.IsActive() && !s.IsClosed() {
+			n++
+		}
+	}
+	return n
+}
+
 // activeCountLocked counts Active (non-draining, non-closed) sessions. Caller holds np.mu.
 func (np *NodePool) activeCountLocked() int {
 	n := 0
@@ -571,6 +593,16 @@ func (np *NodePool) spawnDials(n int) {
 				np.gatedDial()
 			}
 		}(at)
+	}
+}
+
+// kick dials one pipe now when the pool has no open one and none is being dialed.
+func (np *NodePool) kick() {
+	if np.openCount() == 0 && np.dialing.CompareAndSwap(0, 1) {
+		go func() {
+			defer np.dialing.Add(-1)
+			np.gatedDial()
+		}()
 	}
 }
 

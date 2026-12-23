@@ -162,9 +162,7 @@ for _ in range(5):
 print(ok, "of 5 answered"); sys.exit(0 if ok >= 3 else 1)
 P
 docker cp "$W/udp.py" client:/root/udp.py
-# The UDP pipe may still be backing off from a dial the relay refused before it knew
-# the new user (a login does not wait for the sync): a few tries.
-check "DNS over UDP through the relay" eventually 4 on client 'python3 /root/udp.py'
+check "DNS over UDP through the relay" on client 'python3 /root/udp.py'
 check "status says the upstream is healthy" eventually 20 on relay 'hedioum-tunnel status --users | grep -E "^nl +ok"'
 
 echo "== the relay restarts while the foreign is down =="
