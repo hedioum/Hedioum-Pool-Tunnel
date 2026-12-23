@@ -649,9 +649,12 @@ struct MainPage: View {
     }
 
     /// A speed test makes heavy traffic, so not more than once every few minutes.
-    private var speedResting: Bool {
-        guard let d = s.speed?.done else { return false }
-        return Date().timeIntervalSince1970 - Double(d) < 180
+    private var speedResting: Bool { speedWait > 0 }
+
+    /// Seconds until the next speed test may start; 0 = now.
+    private var speedWait: Int {
+        guard let d = s.speed?.done else { return 0 }
+        return min(180, max(0, Int(d) + 180 - Int(Date().timeIntervalSince1970)))
     }
 
     @ViewBuilder private var speedButton: some View {
@@ -713,7 +716,7 @@ struct MainPage: View {
             }
             if let p = t.speedProblem(sp) { Notice(text: p) }
             Note(t.speedHelp)
-            if !running && speedResting { Note(t("You can test again in a few minutes.", "چند دقیقه‌ی دیگر می‌توانید دوباره تست کنید.")) }
+            if !running && speedResting { Note(t.speedAgain(speedWait)) }
         }
         .card()
     }

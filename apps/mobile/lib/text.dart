@@ -24,6 +24,12 @@ class T {
   String n(int v) => fa ? v.toString().split('').map((c) => '۰۱۲۳۴۵۶۷۸۹'[c.codeUnitAt(0) - 48]).join() : '$v';
 
   /// "9 of 10 ports OK".
+  /// When the next speed test may start: "You can test again in 2:31."
+  String speedAgain(int s) {
+    final m = '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+    return this('You can test again in $m.', '${fa ? m.split('').map((c) => c == ':' ? c : n(int.parse(c))).join() : m} دیگر می‌توانید دوباره تست کنید.');
+  }
+
   String portsOk(int ok, int all) => this('$ok of $all ports OK', '${n(ok)} از ${n(all)} پورت سالم');
 
   String get protectionOn => this('Protection: internet is blocked if the tunnel drops', 'محافظت: اگر تانل قطع شود اینترنت بسته می‌شود');

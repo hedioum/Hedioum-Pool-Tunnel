@@ -548,9 +548,13 @@ class Model extends ChangeNotifier {
 
   /// A speed test makes heavy traffic, so not more than once every few minutes.
   static const speedPause = Duration(minutes: 3);
-  bool get speedResting {
+  bool get speedResting => speedWait > 0;
+
+  /// Seconds until the next speed test may start; 0 = now.
+  int get speedWait {
     final d = status.speed?.done;
-    return d != null && DateTime.now().millisecondsSinceEpoch ~/ 1000 - d < speedPause.inSeconds;
+    if (d == null) return 0;
+    return (d + speedPause.inSeconds - DateTime.now().millisecondsSinceEpoch ~/ 1000).clamp(0, speedPause.inSeconds);
   }
 
   Future<void> remember(void Function(Prefs p) change) async {
