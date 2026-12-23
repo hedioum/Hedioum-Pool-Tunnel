@@ -58,7 +58,13 @@ var legacyHubPath = "/var/lib/hedioum/legacy-hub"
 var trustRefresh = 10 * time.Minute
 
 func keepTrusted(session *yamux.Session, key string) {
-	inbound.KeepTrusted(session, authedSources, key, trustRefresh)
+	keepTrustedIn(session, authedSources, key)
+}
+
+// keepTrustedIn takes the trust set from its caller: the goroutine outlives the
+// handshake, and reads no global afterwards.
+func keepTrustedIn(session *yamux.Session, trust *netx.TrustSet, key string) {
+	inbound.KeepTrusted(session, trust, key, trustRefresh)
 }
 
 // sshPenalty scores the strangers the SSH mimics hand to the local sshd, per source.
@@ -226,7 +232,7 @@ func servePipe(secureConn, raw net.Conn, clientIP, label string) {
 		secureConn.Close()
 		return
 	}
-	go keepTrusted(session, netx.SourceKey(clientIP))
+	go keepTrustedIn(session, authedSources, netx.SourceKey(clientIP))
 
 	slog.Debug("authentic hub connection established", "client_ip", clientIP, "mimic", label, "user", acct.User())
 
