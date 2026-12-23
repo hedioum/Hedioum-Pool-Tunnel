@@ -134,9 +134,31 @@ func TestFreshRelayRouteCoolsShortly(t *testing.T) {
 		d.recordFailure(tgt, errHandshake)
 		d.recordFailure(tgt, errHandshake)
 		left := time.Until(d.health[tgt].cooldownUntil)
-		if short := left <= freshCooldown; short != c.short {
+		if short := left <= freshCooldown*5/4; short != c.short {
 			t.Errorf("%s: cooled for %v", c.name, left)
 		}
+	}
+	// The fresh cooldowns grow: about 2 s, 4 s, then 8 s at most, so few logins fail in
+	// the window.
+	d := threeEndpointDialer()
+	d.node.E2EKey = "k"
+	d.recordFailure(tgt, errHandshake)
+	for _, want := range []time.Duration{2, 4, 8, 8} {
+		d.recordFailure(tgt, errHandshake)
+		left := time.Until(d.health[tgt].cooldownUntil)
+		if lo, hi := want*time.Second*3/4-time.Millisecond, want*time.Second*5/4; left < lo || left > hi {
+			t.Errorf("cooled for %v, want about %v s", left, want)
+		}
+	}
+	// Tries in the window: one at the start, one after each cooldown.
+	tries, at := 2, time.Duration(0)
+	for _, back := range []time.Duration{2, 4, 8, 8, 8} {
+		if at += back * time.Second; at < freshWindow {
+			tries++
+		}
+	}
+	if tries > 6 {
+		t.Errorf("%d failed logins in the first %v", tries, freshWindow)
 	}
 }
 

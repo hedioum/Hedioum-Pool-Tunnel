@@ -143,8 +143,9 @@ const (
 	// lands (a relay learns a new user within a second of the foreign; the foreign
 	// reads its users file twice a second), and a port blocked for real is cooled down
 	// properly after the window.
-	freshWindow   = 30 * time.Second
-	freshCooldown = 2 * time.Second
+	freshWindow      = 30 * time.Second
+	freshCooldown    = 2 * time.Second
+	freshCooldownMax = 8 * time.Second
 )
 
 // dialRank orders fallback attempts by how likely a port is to be reachable from
@@ -302,7 +303,9 @@ func (d *endpointDialer) recordFailure(target string, err error) {
 			back = epCooldownMax
 		}
 		if h.reason == "handshake" && d.node.E2EKey != "" && time.Since(d.born) < freshWindow {
-			back = freshCooldown
+			// 2 s, 4 s, then 8 s, each ±25%: a few logins in the window, not a burst.
+			back = min(freshCooldown<<uint(h.fails-epFailThreshold), freshCooldownMax)
+			back += time.Duration(mrand.Int64N(int64(back)/2)) - back/4
 		}
 		h.cooldownUntil = time.Now().Add(back)
 	}
