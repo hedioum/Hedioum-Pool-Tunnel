@@ -101,6 +101,9 @@ func launch(cfg *config.AppConfig, version, stateDir, certDir string, timing syn
 		// it waits briefly for a sync. Other strangers (scanners, real SSH and web
 		// clients) never ask for one, so they cannot hold the next sync back.
 		MoreKeys: r.WaitKeys,
+		// On smtps and imaps a hello whose mark the relay does not know goes to the mail
+		// decoy before any login (it greets first): ask for new keys then, no wait.
+		OnUnmarked: r.Poke,
 	}
 	if _, err := srv.Start(); err != nil {
 		hubs.Close()

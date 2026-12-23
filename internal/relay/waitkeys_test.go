@@ -41,6 +41,18 @@ func TestWaitKeys(t *testing.T) {
 	if took := time.Since(began); !slices.Contains(keys, aliceKey) || took >= keyWaitMin {
 		t.Fatalf("keys %v after %v", keys, took)
 	}
+	// Strangers' pokes do not hold back the sync a login asks for.
+	for range 5 {
+		r.Poke()
+	}
+	ff.setUsers(tunproto.RelayUser{Name: "alice", Key: aliceKey}, tunproto.RelayUser{Name: "bob", Key: bobKey})
+	time.Sleep(60 * time.Millisecond) // past the logins' gap
+	r.Poke()
+	began = time.Now()
+	keys = r.WaitKeys()
+	if took := time.Since(began); !slices.Contains(keys, bobKey) || took >= keyWaitMin {
+		t.Fatalf("keys %v after %v", keys, took)
+	}
 
 	// A sync that failed ends the wait too.
 	time.Sleep(60 * time.Millisecond)
@@ -71,7 +83,9 @@ func TestWaitKeys(t *testing.T) {
 	idle := New(seedKey)
 	idle.timing = syncTiming{every: time.Hour, pokeGap: time.Hour, retry: time.Hour}
 	u := idle.AddUpstream("nl", o.open, "", nil)
-	_ = idle.SyncOnce(u)
+	u.mu.Lock()
+	u.loginBegan = time.Now() // a login's sync a moment ago
+	u.mu.Unlock()
 	began = time.Now()
 	if keys := idle.WaitKeys(); keys != nil || time.Since(began) > 50*time.Millisecond {
 		t.Fatalf("keys %v after %v with no sync due", keys, time.Since(began))

@@ -38,6 +38,18 @@ func (r *Relay) Poke() {
 	}
 }
 
+// pokeLogin is Poke for a well-formed login with a key the relay does not know (WaitKeys).
+// It has a gap of its own: strangers' pokes (Poke) cannot hold back the sync that lets
+// a new user in, and logins cannot sync more than once per gap either.
+func (r *Relay) pokeLogin(ups []*Upstream) {
+	for _, u := range ups {
+		select {
+		case u.loginPoke <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // Run keeps every upstream's list in sync until stop closes.
 func (r *Relay) Run(stop <-chan struct{}) {
 	for _, u := range r.Upstreams() {
@@ -48,11 +60,11 @@ func (r *Relay) Run(stop <-chan struct{}) {
 // syncLoop syncs u at once, then every syncEvery (a little jitter, so two relays
 // never share a rhythm), sooner after a failure or a poke.
 func (r *Relay) syncLoop(u *Upstream, stop <-chan struct{}) {
-	var last time.Time
+	var last, lastLogin time.Time // the last sync, and the last one a login asked for
 	wait := time.Duration(0)
 	for {
 		timer := time.NewTimer(wait)
-		poked := false
+		poked, login := false, false
 		select {
 		case <-stop:
 			timer.Stop()
@@ -61,19 +73,37 @@ func (r *Relay) syncLoop(u *Upstream, stop <-chan struct{}) {
 		case <-u.poke:
 			timer.Stop()
 			poked = true
+		case <-u.loginPoke:
+			timer.Stop()
+			login = true
 		}
-		if gap := r.timing.pokeGap - time.Since(last); poked && gap > 0 {
+		since := last
+		if login {
+			since = lastLogin
+		}
+		if gap := r.timing.pokeGap - time.Since(since); (poked || login) && gap > 0 {
 			// Too soon after the last one: sync once the gap is over. That sync
 			// answers the pokes that came meanwhile too.
 			if !sleepUnless(stop, gap) {
 				return
 			}
-			select {
-			case <-u.poke:
-			default:
+		}
+		if poked || login {
+			for _, ch := range []chan struct{}{u.poke, u.loginPoke} {
+				select {
+				case <-ch:
+					login = login || ch == u.loginPoke
+				default:
+				}
 			}
 		}
 		last = time.Now()
+		if login {
+			lastLogin = last
+			u.mu.Lock()
+			u.loginBegan = last
+			u.mu.Unlock()
+		}
 		if err := r.SyncOnce(u); err != nil {
 			slog.Debug("relay: sync failed", "upstream", u.Name, "err", err)
 			wait = r.timing.retry
@@ -163,7 +193,7 @@ func (u *Upstream) syncEnded(began time.Time) {
 var keyWaitMin, keyWaitMax = 2 * time.Second, 3 * time.Second
 
 // WaitKeys is the mimics' MoreKeys on a relay: a well-formed tunnel login matched no
-// key. It asks every upstream for its users at once (Poke) and waits until each one
+// key. It asks every upstream for its users at once (pokeLogin) and waits until each one
 // that can sync before the deadline has done a sync begun after this call, or until the
 // deadline, then returns the keys as they are now (nil when no sync can come in time;
 // the login then goes to the decoy at once, as it would on any server).
@@ -176,8 +206,8 @@ func (r *Relay) WaitKeys() []string {
 	var due []*Upstream
 	for _, u := range r.Upstreams() {
 		u.mu.Lock()
-		// The sync loop leaves pokeGap between the starts of two syncs.
-		next := u.syncBegan.Add(r.timing.pokeGap)
+		// The sync loop leaves pokeGap between two syncs logins asked for.
+		next := u.loginBegan.Add(r.timing.pokeGap)
 		u.mu.Unlock()
 		if next.Before(deadline) {
 			due = append(due, u)
@@ -186,7 +216,7 @@ func (r *Relay) WaitKeys() []string {
 	if len(due) == 0 {
 		return nil
 	}
-	r.Poke()
+	r.pokeLogin(due)
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for _, u := range due {
@@ -205,5 +235,16 @@ func (r *Relay) WaitKeys() []string {
 			}
 		}
 	}
+	// The answer does not leave the moment the sync lands: a little jitter, within the
+	// deadline, so the end of the wait does not time the relay's round trip.
+	if left := time.Until(deadline); left > 0 {
+		select {
+		case <-time.After(min(left, time.Duration(rand.Int64N(int64(keyReleaseJitter))))):
+		case <-timer.C:
+		}
+	}
 	return r.Keys()
 }
+
+// keyReleaseJitter is the most a held login waits after the sync landed.
+const keyReleaseJitter = 300 * time.Millisecond

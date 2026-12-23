@@ -167,3 +167,32 @@ func TestMoreKeysNotForStrangers(t *testing.T) {
 		t.Error("a web client made the server wait for keys")
 	}
 }
+
+// On imaps (server-first, no grace for old hubs) a hello with no mark the server knows
+// goes to the decoy before any login, so MoreKeys is never asked: Unmarked is told instead (a relay then
+// asks for new keys). A known key is not reported.
+func TestUnmarkedOnMailPorts(t *testing.T) {
+	cert, err := tlscert.LoadOrCreate(t.TempDir(), "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unmarked, asked atomic.Int32
+	newIMAPS := func() *TLSMimic {
+		m := &TLSMimic{Token: keyMaster, Keys: func() []string { return []string{keyMaster} },
+			MoreKeys: func() []string { asked.Add(1); return nil }, Unmarked: func() { unmarked.Add(1) },
+			Filter:         securestream.NewReplayFilter(0),
+			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }}
+		m.GreetAfter, m.Decoy = MailGreetAfter, IMAPSDecoy
+		m.Compat = NewCompat("off", "") // no grace for old hubs: unmarked goes straight on
+		return m
+	}
+	if _, err := acceptOnce(t, newIMAPS(), &TLSClient{Token: keyAli, ServerName: "example"}); err == nil {
+		t.Fatal("an unknown key opened imaps")
+	}
+	if unmarked.Load() != 1 || asked.Load() != 0 {
+		t.Fatalf("unknown key: unmarked %d, asked %d", unmarked.Load(), asked.Load())
+	}
+	if key, err := acceptOnce(t, newIMAPS(), &TLSClient{Token: keyMaster, ServerName: "example"}); err != nil || key != keyMaster || unmarked.Load() != 1 {
+		t.Fatalf("master: %q %v, unmarked %d", key, err, unmarked.Load())
+	}
+}

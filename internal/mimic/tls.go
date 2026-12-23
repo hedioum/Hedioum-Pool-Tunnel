@@ -47,6 +47,10 @@ type TLSMimic struct {
 	// MoreKeys, if set, is asked when a well-formed tunnel auth matches no key: it may
 	// wait a little (a relay syncing its users) and returns the keys to check once more.
 	MoreKeys func() []string
+	// Unmarked, if set, is told when a server-first port (GreetAfter) hands a hello
+	// with no mark it knows to the decoy at once: a client with a key the server does
+	// not know yet, or a stranger. A relay asks for new keys then, without waiting.
+	Unmarked func()
 	Filter   *securestream.ReplayFilter
 	// GetCertificate selects the server certificate for each ClientHello (required).
 	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
@@ -148,6 +152,9 @@ func (m *TLSMimic) accept(conn net.Conn, onSilent func(net.Conn)) (net.Conn, net
 		// A server-first protocol (smtps, imaps): the real server greets at once.
 		// Only hubs of v0.11 or older (no mark) may need a moment first (Compat).
 		if !m.Compat.Grace() {
+			if m.Unmarked != nil {
+				m.Unmarked()
+			}
 			replay := tapLegacy(buildReplayConn(tlsConn, rec), m.Compat, false, func(b []byte) bool {
 				return isTLSClientAuth(b, m.Token, servedFP) &&
 					(m.Filter == nil || m.Filter.Accept(b[len(tlsAuthMagic):len(tlsAuthMagic)+tlsNonceLen]))
