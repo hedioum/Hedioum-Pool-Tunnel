@@ -206,6 +206,7 @@ struct Response: Codable {
     var passcode: String?
     var shared: String?  // the user a shared text belongs to
     var users: [ServerUser]?
+    var relays: [String]?  // the server's relays, by name (a users list)
 }
 
 /// One user of a server, as the service reports it (never with the key).
@@ -219,6 +220,9 @@ struct ServerUser: Codable, Identifiable, Equatable {
     var lastSeen: String?
     var online: Int?
     var state: String?
+    var routes: String?  // nil or "": every route; "relay"; "direct"
+    var relayNames: [String]?  // the relays the user may come through, unless allRelays
+    var allRelays: Bool?
     var id: String { name }
 
     /// A user an owner's device made for itself, for the relays (owner-<4 hex>; see

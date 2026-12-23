@@ -1008,8 +1008,15 @@ struct UsersPage: View {
     @State private var days = ""
     @State private var devices = ""
     @State private var off = false
+    @State private var relays: [String] = []  // the server's relays, by name
+    @State private var allRelays = true
+    @State private var picked: Set<String> = []
     @State private var error: String?
     @State private var asking: String?  // the action waiting for a yes
+
+    /// The relay picker shows when the server has relays and the user may use them (the
+    /// owner's own device user is always on every relay).
+    private var picksRelays: Bool { !relays.isEmpty && editing?.routes != "direct" && !(editing?.personal ?? false) }
 
     private var server: Server? { model.status.activeServer }
 
@@ -1023,7 +1030,10 @@ struct UsersPage: View {
 
     private func load() async {
         let r = await admin(["op": "list"])
-        if let r, r.ok { users = r.users ?? [] }
+        if let r, r.ok {
+            users = r.users ?? []
+            relays = r.relays ?? []
+        }
     }
 
     private func size(_ b: Int64) -> String {
@@ -1064,6 +1074,8 @@ struct UsersPage: View {
         days = ""
         devices = (u?.maxDevices ?? 0) > 0 ? "\(u?.maxDevices ?? 0)" : ""
         off = u?.disabled ?? false
+        allRelays = u == nil || (u?.allRelays ?? false)
+        picked = Set(u?.relayNames ?? [])
         editing = u
         adding = u == nil
     }
@@ -1086,6 +1098,9 @@ struct UsersPage: View {
             "max_devices": dv ?? 0,
             "disabled": off,
         ]
+        if picksRelays {
+            if allRelays { limits["all_relays"] = true } else { limits["relays"] = relays.filter { picked.contains($0) } }
+        }
         if adding || !d.isEmpty {
             limits["expires"] = dd.map { ISO8601DateFormatter().string(from: Date().addingTimeInterval(Double($0) * 86400)) } ?? "0001-01-01T00:00:00Z"
         }
@@ -1135,6 +1150,15 @@ struct UsersPage: View {
             field(u == nil ? t("Days", "روز") : t("Days from today (now: \(end))", "روز از امروز (الان: \(end))"),
                   $days, t("empty: no end", "خالی: بدون پایان"))
             field(t("Devices at once", "دستگاه هم‌زمان"), $devices, t("empty: any number", "خالی: هر تعداد"))
+            if picksRelays {
+                Toggle(t("Every relay (later ones too)", "همه‌ی رله‌ها (رله‌های بعدی هم)"), isOn: $allRelays)
+                if !allRelays {
+                    ForEach(relays, id: \.self) { r in
+                        Toggle(r, isOn: Binding(get: { picked.contains(r) }, set: { on in if on { picked.insert(r) } else { picked.remove(r) } }))
+                            .toggleStyle(.checkbox)
+                    }
+                }
+            }
             if !adding { Toggle(t("Turned off", "غیرفعال"), isOn: $off) }
             if let error { Notice(text: error, kind: .error) }
             HStack {

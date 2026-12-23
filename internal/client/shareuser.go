@@ -174,18 +174,31 @@ type UserView struct {
 	LastSeen   time.Time    `json:"last_seen,omitzero"`
 	Online     int          `json:"online"`
 	State      users.Status `json:"state"`
+	// Routes, RelayNames and AllRelays (v0.14): how the user may reach the server, and
+	// through which relays (by name; AllRelays: every relay, later ones too).
+	Routes     string   `json:"routes,omitempty"`
+	RelayNames []string `json:"relay_names,omitempty"`
+	AllRelays  bool     `json:"all_relays,omitempty"`
 }
 
 func viewOf(u users.UserInfo) UserView {
 	return UserView{Name: u.Name, Created: u.Created, Disabled: u.Disabled, Expires: u.Expires, QuotaBytes: u.QuotaBytes,
-		MaxDevices: u.MaxDevices, Used: u.Used, LastSeen: u.LastSeen, Online: u.Online, State: u.State}
+		MaxDevices: u.MaxDevices, Used: u.Used, LastSeen: u.LastSeen, Online: u.Online, State: u.State,
+		Routes: u.Routes, RelayNames: u.RelayNames, AllRelays: u.AllRelays}
 }
 
 // ManageUsers does one request about the server's users and returns them without
 // their keys: the list, or the user it changed.
 func ManageUsers(ctx context.Context, token string, req users.AdminRequest) ([]UserView, *UserView, error) {
+	list, one, _, err := ManageUsersRelays(ctx, token, req)
+	return list, one, err
+}
+
+// ManageUsersRelays is ManageUsers with the names of the server's relays (a list only).
+func ManageUsersRelays(ctx context.Context, token string, req users.AdminRequest) ([]UserView, *UserView, []string, error) {
 	var list []UserView
 	var one *UserView
+	var relays []string
 	err := withServer(ctx, token, func(ctx context.Context, hub *ingress.LocalHub) error {
 		r, err := hub.Admin(ctx, req)
 		if errors.Is(err, ingress.ErrNoAnswer) {
@@ -201,9 +214,10 @@ func ManageUsers(ctx context.Context, token string, req users.AdminRequest) ([]U
 			v := viewOf(*r.User)
 			one = &v
 		}
+		relays = r.Relays
 		return nil
 	})
-	return list, one, err
+	return list, one, relays, err
 }
 
 // UserToken is the token of the server's user name, to hand on.

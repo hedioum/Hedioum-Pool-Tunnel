@@ -18,8 +18,14 @@ class ServerUser {
       used = (j['used'] ?? 0) as int,
       lastSeen = _time(j['last_seen']),
       online = (j['online'] ?? 0) as int,
-      state = j['state'] ?? 'ok';
+      state = j['state'] ?? 'ok',
+      routes = j['routes'] ?? '',
+      relays = [for (final r in (j['relay_names'] as List? ?? [])) '$r'],
+      allRelays = j['all_relays'] ?? false;
   final String name, state;
+  final String routes; // '' every route, 'relay' or 'direct'
+  final List<String> relays; // the relays the user may come through, unless allRelays
+  final bool allRelays;
   final bool disabled;
   final DateTime? expires, lastSeen;
   final int quota, devices, used, online;
@@ -60,6 +66,7 @@ class UsersPage extends StatefulWidget {
 
 class _UsersPageState extends State<UsersPage> {
   List<ServerUser>? _users;
+  List<String> _relays = const []; // the server's relays, by name
   String? _noUsers; // users_unsupported (an older server) or users_not_owner (a user's token)
   bool get _unsupported => _noUsers != null;
 
@@ -80,6 +87,7 @@ class _UsersPageState extends State<UsersPage> {
       _noUsers = const {'users_unsupported', 'users_not_owner'}.contains(r['code']) ? r['code'] : null;
       if (r['ok'] == true) {
         _users = [for (final u in (r['users'] as List? ?? [])) ServerUser(Map<String, dynamic>.from(u as Map))];
+        _relays = [for (final x in (r['relays'] as List? ?? [])) '$x'];
       }
     });
   }
@@ -98,7 +106,7 @@ class _UsersPageState extends State<UsersPage> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _EditSheet(t: t),
+      builder: (_) => _EditSheet(t: t, relays: _relays),
     );
     if (made == null || !mounted) return;
     final r = await _admin({'op': 'add', 'name': made.name, 'limits': made.limits()});
@@ -112,7 +120,7 @@ class _UsersPageState extends State<UsersPage> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _EditSheet(t: t, user: u, model: model, server: widget.server, onChange: _change),
+      builder: (_) => _EditSheet(t: t, user: u, model: model, server: widget.server, onChange: _change, relays: _relays),
     );
     if (edit != null) await _change({'op': 'set', 'name': u.name, 'limits': edit.limits()});
   }
@@ -205,25 +213,30 @@ class _UsersPageState extends State<UsersPage> {
 
 /// What the edit sheet asks the service to set.
 class _Edit {
-  _Edit(this.name, this.quotaGB, this.days, this.devices, this.disabled, {this.keepEnd = false});
+  _Edit(this.name, this.quotaGB, this.days, this.devices, this.disabled, {this.keepEnd = false, this.relays});
   final String name;
   final double? quotaGB; // null: no limit
   final int? days; // null: no end
   final int? devices; // null: any number
   final bool disabled, keepEnd;
+  final List<String>? relays; // null: every relay (later ones too)
+  bool pickedRelays = false; // the sheet showed the relays: send the choice
 
   Map<String, dynamic> limits() => {
     'quota_bytes': quotaGB == null ? 0 : (quotaGB! * 1024 * 1024 * 1024).round(),
     'max_devices': devices ?? 0,
     'disabled': disabled,
     if (!keepEnd) 'expires': days == null ? '0001-01-01T00:00:00Z' : DateTime.now().toUtc().add(Duration(days: days!)).toIso8601String(),
+    if (pickedRelays && relays == null) 'all_relays': true,
+    if (pickedRelays && relays != null) 'relays': relays,
   };
 }
 
 /// Adds a user (user == null) or changes one, with the actions on it.
 class _EditSheet extends StatefulWidget {
-  const _EditSheet({required this.t, this.user, this.model, this.server, this.onChange});
+  const _EditSheet({required this.t, this.user, this.model, this.server, this.onChange, this.relays = const []});
   final T t;
+  final List<String> relays; // the server's relays
   final ServerUser? user;
   final Model? model;
   final Server? server;
@@ -237,7 +250,13 @@ class _EditSheetState extends State<_EditSheet> {
   final _name = TextEditingController(), _quota = TextEditingController(), _days = TextEditingController();
   final _devices = TextEditingController();
   bool _disabled = false, _endTouched = false;
+  bool _allRelays = true;
+  final Set<String> _picked = {};
   String? _error;
+
+  /// The relay picker shows when the server has relays and the user may use them (the
+  /// owner's own device user is always on every relay).
+  bool get _picksRelays => widget.relays.isNotEmpty && widget.user?.routes != 'direct' && !(widget.user?.personal ?? false);
 
   @override
   void initState() {
@@ -248,6 +267,8 @@ class _EditSheetState extends State<_EditSheet> {
     if (u.quota > 0) _quota.text = (u.quota / (1024 * 1024 * 1024)).toStringAsFixed(u.quota % (1 << 30) == 0 ? 0 : 1);
     if (u.devices > 0) _devices.text = '${u.devices}';
     _disabled = u.disabled;
+    _allRelays = u.allRelays;
+    _picked.addAll(u.relays);
   }
 
   @override
@@ -275,7 +296,8 @@ class _EditSheetState extends State<_EditSheet> {
       return;
     }
     final keep = widget.user != null && !_endTouched;
-    Navigator.pop(context, _Edit(name, quota, days, devices, _disabled, keepEnd: keep));
+    final relays = _allRelays ? null : [for (final r in widget.relays) if (_picked.contains(r)) r];
+    Navigator.pop(context, _Edit(name, quota, days, devices, _disabled, keepEnd: keep, relays: relays)..pickedRelays = _picksRelays);
   }
 
   Future<void> _act(Map<String, dynamic> admin, {String? confirm}) async {
@@ -334,6 +356,31 @@ class _EditSheetState extends State<_EditSheet> {
               onChanged: (_) => _endTouched = true,
             ),
             _field(_devices, t('Devices at once', 'دستگاه هم‌زمان'), hint: t('empty: any number', 'خالی: هر تعداد'), type: TextInputType.number),
+            if (_picksRelays) ...[
+              SwitchListTile(
+                key: const Key('all-relays'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(t('Every relay', 'همه‌ی رله‌ها')),
+                subtitle: Text(t('Relays added later too', 'رله‌هایی که بعداً اضافه شوند هم')),
+                value: _allRelays,
+                onChanged: (v) => setState(() => _allRelays = v),
+              ),
+              if (!_allRelays)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Sp.m),
+                  child: Wrap(
+                    spacing: Sp.s,
+                    children: [
+                      for (final r in widget.relays)
+                        FilterChip(
+                          label: Text(r),
+                          selected: _picked.contains(r),
+                          onSelected: (v) => setState(() => v ? _picked.add(r) : _picked.remove(r)),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
             if (u != null)
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,

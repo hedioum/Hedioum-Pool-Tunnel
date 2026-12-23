@@ -61,6 +61,8 @@ type Response struct {
 	// service this way: a user's token goes out through "share" only.
 	Users []UserView `json:"users,omitempty"`
 	User  *UserView  `json:"user,omitempty"`
+	// Relays (v0.14, "users" list): the names of the server's relays.
+	Relays []string `json:"relays,omitempty"`
 }
 
 // Status is everything the app shows. It never contains a token.
@@ -227,6 +229,7 @@ func (h *Helper) handle(req Request) Response {
 	var text, shared string
 	var views []UserView
 	var one *UserView
+	var relays []string
 	var err error
 	switch req.Cmd {
 	case "status":
@@ -329,7 +332,7 @@ func (h *Helper) handle(req Request) Response {
 			if req.Admin == nil {
 				err = errors.New("nothing asked")
 			} else {
-				views, one, err = ManageUsers(context.Background(), token, *req.Admin)
+				views, one, relays, err = ManageUsersRelays(context.Background(), token, *req.Admin)
 			}
 		}
 	case "server-tunnel":
@@ -341,7 +344,7 @@ func (h *Helper) handle(req Request) Response {
 	default:
 		err = errors.New("unknown command")
 	}
-	resp := Response{OK: err == nil, Text: text, Shared: shared, Users: views, User: one}
+	resp := Response{OK: err == nil, Text: text, Shared: shared, Users: views, User: one, Relays: relays}
 	if err != nil {
 		resp.Text, resp.Shared = "", ""
 	}
