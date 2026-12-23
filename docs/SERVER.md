@@ -92,13 +92,15 @@ every Hedioum app, never changes how the server looks, and can be limited or rem
 ## 🔁 Relays (v0.14+)
 
 A relay is a box (usually inside Iran) that the apps connect to instead of the foreign. It
-ends the apps' pipes with the users' own keys, which it fetches from the foreign, and carries
-their streams there over a pool of its own. The foreign stays the one place that decides:
+ends the apps' pipes with keys it fetches from the foreign, and carries their streams there
+over a pool of its own. Those keys are not the users' own: each is derived from the
+user's key for that one relay, so they open no direct connection to the foreign, do not
+read anyone's direct sessions and do not work on another relay. The foreign stays the one place that decides:
 users, quotas, end dates, devices, traffic and the exit to the internet are all there. The
 relay never resolves names and never dials the internet, so a censor's resolver next to it
 neither learns the names nor answers them with a block page.
 
-    app ──(mimic pipes, the user's key)──▶ RELAY ──(its own pool, the relay key)──▶ FOREIGN ──▶ internet
+    app ──(mimic pipes, the user's key derived for the relay)──▶ RELAY ──(its own pool, the relay key)──▶ FOREIGN ──▶ internet
 
 ### 1. On the foreign: register the relay
 
@@ -111,7 +113,7 @@ neither learns the names nor answers them with a block page.
 
 - **Relay token:** `relays add` prints a token with the foreign's address and ports, the
   relay's name and a key of the relay's own (never yours or a user's). Keep it private: it
-  lets the relay fetch the users' keys. Removing the relay stops it at once.
+  lets the relay fetch the keys derived for it. Removing the relay stops it at once.
 - **What the apps are told:** `--host` / `--ip` are what the apps dial to reach the relay
   (behind NAT, the public addresses), `--ports` the relay's public mimic ports (default: the
   foreign's), `--sni` the TLS name the apps send to it. You do not need to know the ports
@@ -120,8 +122,12 @@ neither learns the names nor answers them with a block page.
   and its pipes stay up. `--ip ""` clears the extra addresses, `--ports ""` copies the
   foreign's ports again.
 - Every user's token (`users show`) and account answer list the relay as a route; apps of
-  v0.14 learn a relay added or changed later on their next connect. Older apps keep using the
-  first route of the token.
+  v0.14 learn a relay added or changed later on their next connect, from the foreign's own
+  answer over the direct route only (a relay could answer in its stead). That answer never
+  changes the direct route: it comes from the token. Through a relay the account answer
+  names only that relay. A relay-only user's app learns nothing and keeps the relays of
+  its token: give such a user a new token when the relays change. Older apps keep using
+  the first route of the token.
 - **The foreign's own address for the apps:** the domain when there is one, else the address
   in the last relay token (`relays add`, auto-detected or `--public-ip`). It is kept in
   `relays.json` as `direct_host`.
@@ -131,17 +137,40 @@ neither learns the names nor answers them with a block page.
 - **Your own token and the relays:** the relay never receives the owner's key. An app
   connected with your own token learns the relays and makes a user of its own for them,
   over the direct route: `owner-` and 4 hex letters of the device (one per device, no
-  limits, every route). Relay routes dial with that user's key; the direct route and all
+  limits, relays only). Relay routes dial with that user's key (derived for each relay);
+  the direct route and all
   management (users, update, restart) keep your key, over the direct route or SSH, never
   through a relay. These users show in `users` and in the apps' Users page as "this
   owner's device"; removing one is fine: that device makes it again on its next connect.
-  Until it has one (offline, a server older than v0.14), the app does not use the relays.
+  They are never shared (Share and Show token refuse them). Until it has one (offline, a
+  server older than v0.14), the app does not use the relays.
 - **Devices and limits** work through a relay exactly as on a direct connection: the app's
-  device id travels with each stream, so one phone is one device on either route.
+  device id travels with each stream, so one phone is one device on either route. A relay
+  cannot make up devices without end: the foreign keeps at most twice a user's device
+  limit (at least 16) of a user's devices behind relays, and 4096 per relay.
 - The relay's own connections count as trusted once they log in, like a hub's, so one relay
   carrying many users is never locked out by the SSH penalty.
 - Relays live in `/etc/hedioum/users/relays.json` next to the users; the running foreign picks
-  changes up within seconds, without a restart.
+  changes up within seconds, without a restart. A relays file that cannot be used adds
+  and changes nothing, but its removals still apply; `relays remove` works even when the
+  users file cannot be read, and says so.
+
+### A relay was seized or is no longer trusted
+
+    sudo hedioum-tunnel relays remove tehran
+
+- Its pipes close at once and its relay token stops working.
+- **What it held:** the keys derived for it, never the users' own keys or yours. The users'
+  direct connections (and their tokens) stay safe: nothing a relay holds opens the foreign
+  or reads a direct session, and the keys do not work on another relay. Users who reached
+  the server only through that relay need a new token naming another relay.
+- **What it could see:** a relay ends the mimic layer, so the traffic it carried was
+  visible to it (where each stream went, and the bytes of anything not encrypted end to end,
+  such as plain HTTP). It never had the users' keys, so it could not decrypt anything sent
+  over their direct routes.
+- To be safe, reset the keys of the users who used it (`users reset-key NAME`) only if the
+  box may have been tampered with before you trusted it; it is not needed for the reasons
+  above.
 
 ### 2. On the relay box: set it up
 
@@ -167,10 +196,11 @@ neither learns the names nor answers them with a block page.
   --name NAME` adds another foreign (it prints its `relays set` line too);
   `relay-remove-upstream NAME` removes one. The key an app logs in with picks the foreign.
 - `hedioum-tunnel status` shows each upstream (pipes, traffic, last key sync) and the users
-  online. The relay fetches the keys at start, every 2 minutes and when an app logs in with
-  a key it does not know yet (that login waits up to 3 s for the sync, so a user added a
-  moment ago gets in on the first try). It keeps the last list on disk (`0600`), so it can
-  restart while the foreign is down.
+  online. The relay fetches the keys at start and keeps a request open on the foreign,
+  which answers it when the users change: a user added on the foreign is known on the
+  relay within a moment. Nothing an app or a prober does on the relay's ports makes it
+  talk to the foreign: a key it does not know meets the decoy at once. It keeps the last
+  list on disk (`0600`), so it can restart while the foreign is down.
 - The relay runs the foreign's sandboxed unit, with no egress rules: it never reaches the
   internet itself.
 

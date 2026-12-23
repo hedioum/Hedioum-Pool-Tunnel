@@ -63,7 +63,9 @@ card shows the route in use; through a relay the ping shows both legs, to the re
 the server via the relay. Update and Restart of your own server always go to the server
 itself, never through a relay. With the server's own token, the app first makes a user of
 its own for the relays (named `owner-…`, shown in Users as "this owner's device"); the
-relays are offered from the connection after that.
+relays are offered from the connection after that. The app learns new relays only from
+the server's own answer over the direct route; a token that names relays only keeps its
+relays (ask the owner for a new token when they change).
 
 <a id="install"></a>
 
