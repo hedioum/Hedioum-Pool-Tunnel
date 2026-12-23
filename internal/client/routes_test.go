@@ -256,13 +256,17 @@ func TestMergeRoutes(t *testing.T) {
 // A user's token gets the routes the server lists for that user.
 func TestWithRoutes(t *testing.T) {
 	tok, _, _ := pairing.Decode(testToken("203.0.113.9"))
+	tok.Persona = "web"
 	withRoutes(tok, nil)
-	if tok.ExitIP != "203.0.113.9" || tok.Routes != nil {
+	if tok.ExitIP != "203.0.113.9" || tok.Routes != nil || tok.Persona != "web" {
 		t.Fatalf("%+v", tok)
 	}
 	withRoutes(tok, []pairing.Route{{Kind: pairing.RouteRelay, Name: "a", IPs: []string{"198.51.100.1"}, SNI: "relay.example", Endpoints: map[string]int{"tls": 8443}}})
 	if tok.ExitIP != "198.51.100.1" || tok.SNI != "relay.example" || tok.Endpoints["tls"] != 8443 || len(tok.Routes) != 1 {
 		t.Fatalf("%+v", tok)
+	}
+	if tok.Persona != "" {
+		t.Errorf("a relay-only token names the foreign's persona %q", tok.Persona)
 	}
 	if rs, _ := TokenRoutes(pairing.Encode(*tok)); !slices.Equal(keys(rs), []string{"relay:a"}) {
 		t.Errorf("%v", keys(rs))

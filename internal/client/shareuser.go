@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
@@ -254,13 +255,18 @@ func UserToken(ctx context.Context, token, name string) (string, error) {
 
 // withRoutes gives t the routes the server lists for its user (v0.14): a relay-only user
 // gets the relays alone, and the primary that older apps use is the first of them, since
-// the server itself refuses that key. Without a list t stays the owner's token.
+// the server itself refuses that key. Without a list t stays the owner's token. A
+// token with no direct route names no persona: the persona is the foreign's, and it
+// would only tell whoever holds the token what the foreign wears.
 func withRoutes(t *pairing.Token, rs []pairing.Route) {
 	rs = cleanRoutes(rs)
 	if len(rs) == 0 {
 		return
 	}
 	t.Routes = rs
+	if !slices.ContainsFunc(rs, func(r pairing.Route) bool { return r.Kind == pairing.RouteDirect }) {
+		t.Persona = ""
+	}
 	p := rs[0]
 	t.ExitIP, t.SNI, t.Endpoints = p.Host, p.SNI, p.Endpoints
 	if t.ExitIP == "" {
