@@ -247,6 +247,13 @@ func TestRelayEndToEnd(t *testing.T) {
 	if !asSpeedWorks(t, relay, one1) {
 		t.Fatal("the first device lost its slot")
 	}
+	// The key the app used: the current one is served, an old one (reset) is not.
+	if a, err := asAccount(t, relay, tunproto.AsHeader{User: "ali", KeyID: tunproto.KeyID(rAli)}); err != nil || a.User != "ali" {
+		t.Fatalf("ali with the current key id: %+v %v", a, err)
+	}
+	if _, err := asAccount(t, relay, tunproto.AsHeader{User: "ali", KeyID: tunproto.KeyID(rOnly)}); err == nil {
+		t.Fatal("ali was served with a key id that is not ali's key")
+	}
 	for _, name := range []string{"nobody", "home"} {
 		if _, err := asAccount(t, relay, tunproto.AsHeader{User: name}); err == nil {
 			t.Fatalf("%s was carried through the relay", name)

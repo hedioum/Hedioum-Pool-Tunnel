@@ -3,6 +3,7 @@ package tunproto
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +75,19 @@ func TestSyncReplyChunks(t *testing.T) {
 	got, err = ReadSyncReply(&b)
 	if err != nil || got.Gen != 3 || got.Users == nil || len(got.Users) != 0 || b.Len() != 0 {
 		t.Fatalf("empty answer: %+v %v", got, err)
+	}
+}
+
+func TestKeyID(t *testing.T) {
+	a, b := KeyID("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"), KeyID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2")
+	if len(a) != 16 || a == b || a != KeyID("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1") || a != strings.ToLower(a) {
+		t.Fatalf("KeyID %q %q", a, b)
+	}
+	var buf bytes.Buffer
+	in := AsHeader{User: "ali", KeyID: a}
+	_ = WriteAsHeader(&buf, in)
+	_, _ = ReadStreamType(&buf)
+	if out, err := ReadAsHeader(&buf); err != nil || out.KeyID != a {
+		t.Fatalf("KeyID lost on the wire: %+v %v", out, err)
 	}
 }

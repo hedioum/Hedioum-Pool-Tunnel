@@ -123,7 +123,7 @@ func handleAsStream(stream net.Conn, via *users.Session) {
 	if err != nil {
 		return
 	}
-	acct := accounts.Relayed(via, h.User, h.Device, h.Src)
+	acct := accounts.Relayed(via, h.User, h.Device, h.Src, h.KeyID)
 	if acct == nil {
 		slog.Debug("a relay named a user it may not carry", "relay", via.Relay(), "user", h.User)
 		return

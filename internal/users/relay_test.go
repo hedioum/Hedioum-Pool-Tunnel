@@ -9,6 +9,7 @@ import (
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 )
 
 const (
@@ -77,7 +78,7 @@ func TestRelayKeyAndRelayOnlyUser(t *testing.T) {
 	if !closed.Load() || hasKey(m, relayKey) {
 		t.Fatal("a removed relay kept its pipe or key")
 	}
-	if m.Relayed(r2, "ali", devA, "") != nil {
+	if m.Relayed(r2, "ali", devA, "", "") != nil {
 		t.Fatal("a removed relay still carries users")
 	}
 }
@@ -106,28 +107,28 @@ func (c *trackConn) Close() error { c.closed.Add(1); return nil }
 func TestRelayedSessions(t *testing.T) {
 	m := relayBook(t)
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	if m.Relayed(via, "nobody", devA, "") != nil {
+	if m.Relayed(via, "nobody", devA, "", "") != nil {
 		t.Fatal("an unknown user was carried")
 	}
-	if m.Relayed(via, "home", devA, "") != nil {
+	if m.Relayed(via, "home", devA, "", "") != nil {
 		t.Fatal("a direct-only user was carried through a relay")
 	}
-	if m.Relayed(m.Open(aliKey, "x", nil), "ali", devA, "") != nil {
+	if m.Relayed(m.Open(aliKey, "x", nil), "ali", devA, "", "") != nil {
 		t.Fatal("a user's own pipe carried another stream as a relay")
 	}
-	a := m.Relayed(via, "ali", devA, "5.6.7.8:1000")
+	a := m.Relayed(via, "ali", devA, "5.6.7.8:1000", "")
 	if a == nil || a.User() != "ali" || a.Owner() || a.Relay() != "" {
 		t.Fatalf("relayed session %+v", a)
 	}
-	if again := m.Relayed(via, "ali", devA, "9.9.9.9:2"); again != a {
+	if again := m.Relayed(via, "ali", devA, "9.9.9.9:2", ""); again != a {
 		t.Fatal("two streams of one device got two sessions")
 	}
-	if o := m.Relayed(via, "only", devA, ""); o == nil || o == a {
+	if o := m.Relayed(via, "only", devA, "", ""); o == nil || o == a {
 		t.Fatal("a relay-only user was not carried, or shares another user's session")
 	}
 	// No device id: counted by the address the relay saw, by /24.
-	n1 := m.Relayed(via, "ali", "", "5.6.7.8:1")
-	n2 := m.Relayed(via, "ali", "zz", "5.6.7.200:2")
+	n1 := m.Relayed(via, "ali", "", "5.6.7.8:1", "")
+	n2 := m.Relayed(via, "ali", "zz", "5.6.7.200:2", "")
 	if n1 == nil || n1 != n2 || n1 == a {
 		t.Fatal("app without a device id: not counted by its address")
 	}
@@ -140,12 +141,12 @@ func TestRelayedDeviceLimitAndOneDeviceAcrossRoutes(t *testing.T) {
 	m := New(master, []config.User{{Name: "one", Key: aliKey, MaxDevices: 1}}, "")
 	m.SetRelays([]config.Relay{testRelay})
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	a := m.Relayed(via, "one", devA, "")
+	a := m.Relayed(via, "one", devA, "", "")
 	if st := a.Allow(); st != OK {
 		t.Fatalf("first device: %s", st)
 	}
 	_, done, _ := a.Track(&trackConn{})
-	b := m.Relayed(via, "one", devB, "")
+	b := m.Relayed(via, "one", devB, "", "")
 	if st := b.Allow(); st != Devices {
 		t.Fatalf("a second device behind the relay: %s", st)
 	}
@@ -178,7 +179,7 @@ func TestRelayedQuotaAndClose(t *testing.T) {
 	m := New(master, []config.User{{Name: "small", Key: aliKey, QuotaBytes: 10}}, "")
 	m.SetRelays([]config.Relay{testRelay})
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	s := m.Relayed(via, "small", devA, "")
+	s := m.Relayed(via, "small", devA, "", "")
 	c1 := &trackConn{}
 	conn, done, _ := s.Track(c1)
 	_, _ = conn.Write(make([]byte, 6))
@@ -214,7 +215,7 @@ func TestRelayedQuotaAndClose(t *testing.T) {
 func TestRelayedRemovedUserAndRouteChange(t *testing.T) {
 	m := relayBook(t)
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	s := m.Relayed(via, "ali", devA, "")
+	s := m.Relayed(via, "ali", devA, "", "")
 	c := &trackConn{}
 	_, done, _ := s.Track(c)
 	defer done()
@@ -234,17 +235,17 @@ func TestRelayedRemovedUserAndRouteChange(t *testing.T) {
 	if c.closed.Load() != 1 {
 		t.Fatal("to direct-only: the relayed stream stayed")
 	}
-	if m.Relayed(via, "ali", devA, "") != nil {
+	if m.Relayed(via, "ali", devA, "", "") != nil {
 		t.Fatal("a direct-only user is still carried")
 	}
 	// ali removed: gone through the relay too.
 	m.Update([]config.User{{Name: "ali", Key: aliKey}})
-	s = m.Relayed(via, "ali", devA, "")
+	s = m.Relayed(via, "ali", devA, "", "")
 	c3 := &trackConn{}
 	_, done3, _ := s.Track(c3)
 	defer done3()
 	m.Update(nil)
-	if c3.closed.Load() != 1 || m.Relayed(via, "ali", devA, "") != nil {
+	if c3.closed.Load() != 1 || m.Relayed(via, "ali", devA, "", "") != nil {
 		t.Fatal("a removed user's relayed stream stayed, or the user is still carried")
 	}
 }
@@ -253,18 +254,18 @@ func TestRelayedRemovedUserAndRouteChange(t *testing.T) {
 func TestRelayedSessionReleased(t *testing.T) {
 	m := relayBook(t)
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	idle := m.Relayed(via, "ali", devA, "")
-	busy := m.Relayed(via, "ali", devB, "")
+	idle := m.Relayed(via, "ali", devA, "", "")
+	busy := m.Relayed(via, "ali", devB, "", "")
 	_, done, _ := busy.Track(&trackConn{})
 	defer done()
 	old := time.Now().Add(-time.Hour).UnixNano()
 	idle.active.Store(old)
 	busy.active.Store(old)
 	m.Enforce()
-	if m.Relayed(via, "ali", devA, "") == idle {
+	if m.Relayed(via, "ali", devA, "", "") == idle {
 		t.Fatal("an idle device behind a relay was kept")
 	}
-	if m.Relayed(via, "ali", devB, "") != busy {
+	if m.Relayed(via, "ali", devB, "", "") != busy {
 		t.Fatal("a device with an open stream was released")
 	}
 }
@@ -345,7 +346,7 @@ func TestAccountRoutes(t *testing.T) {
 	m := relayBook(t)
 	m.SetDirect(pairing.Route{Host: "198.51.100.9", Endpoints: map[string]int{"tls": 443}})
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	if r := m.Relayed(via, "only", devA, "").Account().Routes; len(r) != 1 || r[0].Kind != pairing.RouteRelay {
+	if r := m.Relayed(via, "only", devA, "", "").Account().Routes; len(r) != 1 || r[0].Kind != pairing.RouteRelay {
 		t.Fatalf("relay-only account routes: %+v", r)
 	}
 	if r := m.Open(aliKey, "x", nil).Account().Routes; len(r) != 2 || r[0].Host != "198.51.100.9" {
@@ -365,16 +366,16 @@ func TestRelayedQuietDeviceLosesSlot(t *testing.T) {
 	m := New(master, []config.User{{Name: "one", Key: aliKey, MaxDevices: 1}}, "")
 	m.SetRelays([]config.Relay{testRelay})
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	a := m.Relayed(via, "one", devA, "")
+	a := m.Relayed(via, "one", devA, "", "")
 	if a.Allow() != OK {
 		t.Fatal("first device refused")
 	}
 	a.active.Store(time.Now().Add(-70 * time.Second).UnixNano()) // quiet past the window
-	b := m.Relayed(via, "one", devB, "")
+	b := m.Relayed(via, "one", devB, "", "")
 	if st := b.Allow(); st != OK {
 		t.Fatalf("the slot of a quiet device was not free: %s", st)
 	}
-	if again := m.Relayed(via, "one", devA, ""); again != a {
+	if again := m.Relayed(via, "one", devA, "", ""); again != a {
 		t.Fatal("the quiet device got a new session")
 	}
 	if st := a.Allow(); st != Devices {
@@ -387,7 +388,7 @@ func TestRelayedQuietDeviceLosesSlot(t *testing.T) {
 func TestRelayedTrackAfterRemoval(t *testing.T) {
 	m := relayBook(t)
 	via := m.Open(relayKey, "198.51.100.2", nil)
-	s := m.Relayed(via, "ali", devA, "")
+	s := m.Relayed(via, "ali", devA, "", "")
 	m.Update(nil)
 	if _, done, ok := s.Track(&trackConn{}); ok {
 		done()
@@ -397,9 +398,29 @@ func TestRelayedTrackAfterRemoval(t *testing.T) {
 	if _, _, ok := s.Track(&trackConn{}); ok {
 		t.Fatal("a stale session came back with the user")
 	}
-	if _, done, ok := m.Relayed(via, "ali", devA, "").Track(&trackConn{}); !ok {
+	if _, done, ok := m.Relayed(via, "ali", devA, "", "").Track(&trackConn{}); !ok {
 		t.Fatal("a fresh session refused its stream")
 	} else {
 		done()
+	}
+}
+
+// A relay that says which key the app used: a key the user no longer has (reset) is
+// refused before the relay's next sync; no key id is accepted (older relays).
+func TestRelayedKeyID(t *testing.T) {
+	m := relayBook(t)
+	via := m.Open(relayKey, "198.51.100.2", nil)
+	if m.Relayed(via, "ali", devA, "", tunproto.KeyID(aliKey)) == nil {
+		t.Fatal("the current key was refused")
+	}
+	if m.Relayed(via, "ali", devB, "", "") == nil {
+		t.Fatal("a stream without a key id was refused")
+	}
+	m.Update([]config.User{newUser("ali", "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9")})
+	if m.Relayed(via, "ali", devA, "", tunproto.KeyID(aliKey)) != nil {
+		t.Fatal("the old key still works through the relay after a reset")
+	}
+	if m.Relayed(via, "ali", devA, "", tunproto.KeyID("e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9")) == nil {
+		t.Fatal("the new key was refused")
 	}
 }

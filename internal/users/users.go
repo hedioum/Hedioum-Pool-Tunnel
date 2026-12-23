@@ -388,8 +388,9 @@ func (s *Session) Relay() string {
 // via: one session per device (the id the app gave, else its address by /24 or /64),
 // shared by all its streams, through any relay, and released a while after its last
 // stream ended. It is nil when via is no relay pipe, no user has that name, or the
-// user may not use relays.
-func (m *Manager) Relayed(via *Session, name, device, src string) *Session {
+// user may not use relays, or when keyID is set and does not name the user's current
+// key (tunproto.KeyID; "" is accepted, from relays that do not send it).
+func (m *Manager) Relayed(via *Session, name, device, src, keyID string) *Session {
 	if m == nil || via == nil || via.relay == nil {
 		return nil
 	}
@@ -401,6 +402,9 @@ func (m *Manager) Relayed(via *Session, name, device, src string) *Session {
 	u := m.byName[name]
 	if u == nil || u.cfg.Routes == config.RoutesDirect {
 		return nil
+	}
+	if keyID != "" && keyID != tunproto.KeyID(u.cfg.Key) {
+		return nil // a key the user no longer has (reset)
 	}
 	ip := src
 	if h, _, err := net.SplitHostPort(src); err == nil {

@@ -15,7 +15,9 @@
 package tunproto
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +58,17 @@ type AsHeader struct {
 	User   string `json:"u"`           // the user the app authenticated as on the relay
 	Device string `json:"d,omitempty"` // hex of the app's StreamDevice id; "" = the app named none
 	Src    string `json:"s,omitempty"` // the app's address as the relay saw it (PROXY protocol included)
+	// KeyID is KeyID of the key the app authenticated with on the relay, so the foreign
+	// refuses a key the user no longer has (a reset key) before the relay's next sync.
+	// "" = a relay that does not say (accepted for now).
+	KeyID string `json:"k,omitempty"`
+}
+
+// KeyID names a key without giving it away: the lower-hex of the first 8 bytes of
+// the SHA-256 of the key as written (32 hex).
+func KeyID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
 }
 
 // SyncRequest asks the foreign for its relay users.
