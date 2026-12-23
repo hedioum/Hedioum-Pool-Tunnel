@@ -226,6 +226,9 @@ func (h *Helper) startServerJob(id, action string) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		j.Done, j.Installed, j.Code, j.Error = true, ev.Installed, ev.Code, ev.Error
+		if ev.Code == "" && h.tell != nil && h.store.Active == id {
+			h.tell("probe") // the tunnel asks the server's version again
+		}
 		h.changed()
 	}()
 	return nil

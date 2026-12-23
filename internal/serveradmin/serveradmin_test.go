@@ -28,7 +28,7 @@ func newWorld(t *testing.T) *world {
 	root := t.TempDir()
 	w := &world{t: t, now: time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC), healthy: true, fail: map[string]error{},
 		l: Layout{Dir: filepath.Join(root, "state", "admin"), Undo: filepath.Join(root, "run", "hedioum-undo"),
-			Units: filepath.Join(root, "units"), Bin: filepath.Join(root, "bin", "hedioum-tunnel")}}
+			Units: filepath.Join(root, "units"), Bin: filepath.Join(root, "bin", "hedioum-tunnel"), Undone: filepath.Join(root, "run", "hedioum-undone")}}
 	for _, d := range []string{filepath.Dir(w.l.Undo), w.l.Units, filepath.Dir(w.l.Bin)} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -335,7 +335,7 @@ func TestUpdateNotConfirmedIsUndone(t *testing.T) {
 	_ = w.helper("0.13.1").Serve(context.Background())
 	id := w.job().ID
 	// The timer fires: what undo.sh leaves behind.
-	w.write(w.l.path(UndoneFile), id+"\n")
+	w.write(w.l.Undone, id+"\n")
 	_ = os.RemoveAll(w.l.Undo)
 	if jb := w.job(); jb.State != users.JobReverted {
 		t.Fatalf("%+v", jb)
@@ -406,14 +406,42 @@ func TestUndoScript(t *testing.T) {
 	w := newWorld(t)
 	s := w.helper("0.13.1").undoScript("0123456789abcdef")
 	for _, want := range []string{"cd '" + w.l.Undo + "' || exit 1", "mv -f '" + w.l.Bin + ".undo' '" + w.l.Bin + "' || exit 1",
-		"0123456789abcdef >'" + filepath.Join(w.l.Dir, UndoneFile) + "'", "systemctl restart hedioum.service"} {
+		"0123456789abcdef >'" + w.l.Undone + "'", "systemctl restart hedioum.service"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("undo.sh lacks %q:\n%s", want, s)
 		}
 	}
 	// The program is back before anything is reported or restarted.
-	if strings.Index(s, "mv -f") > strings.Index(s, UndoneFile) {
+	if strings.Index(s, "mv -f") > strings.Index(s, w.l.Undone) {
 		t.Error("marked undone before the program is back")
+	}
+}
+
+// Two requests at once: the second waits until the first is handed on.
+func TestOneRequestAtATime(t *testing.T) {
+	w := newWorld(t)
+	d := w.daemon("0.13.1")
+	_, first := d.Do(users.AdminRequest{Op: users.OpServerRestart})
+	if r, _ := d.Do(users.AdminRequest{Op: users.OpServerUpdate, Version: "0.14.0"}); r.Code != users.ServerCodeBusy {
+		t.Fatalf("%+v", r)
+	}
+	first(true)
+}
+
+// A link the daemon planted is not followed by the root helper.
+func TestHelperFollowsNoLinks(t *testing.T) {
+	w := newWorld(t)
+	secret := filepath.Join(t.TempDir(), "secret")
+	w.write(secret, `{"id":"0123456789abcdef","action":"restart","time":"`+w.now.Format(time.RFC3339Nano)+`"}`)
+	if err := os.MkdirAll(w.l.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, w.l.path(RequestFile)); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.helper("0.13.1").Serve(context.Background())
+	if len(w.runs) != 0 {
+		t.Fatalf("acted on a link: %q", w.runs)
 	}
 }
 

@@ -156,13 +156,13 @@ PID=$(on "systemctl show -p MainPID --value hedioum")
 check "a restart through the tunnel" live HEDIOUM_LIVE_ACTION=restart HEDIOUM_LIVE_INSTALLED="$CUR"
 check "the service really restarted" [ "$(on "systemctl show -p MainPID --value hedioum")" != "$PID" ]
 check "a second one right away is refused" live HEDIOUM_LIVE_ACTION=restart HEDIOUM_LIVE_WANT=server_busy
-sleep 16
+sleep 31 # the test pause between two changes
 check "a program that cannot start is taken back at once" live HEDIOUM_LIVE_ACTION=update HEDIOUM_LIVE_VERSION=0.99.1 HEDIOUM_LIVE_WANT=setup_reverted
 check "the old program runs again" on "/usr/local/bin/hedioum-tunnel version | grep -q 'v$CUR ' && systemctl is-active hedioum && ! ls -d /run/hedioum-undo 2>/dev/null"
-sleep 16
+sleep 31 # the test pause between two changes
 check "an update nobody confirms is taken back" live HEDIOUM_LIVE_ACTION=update HEDIOUM_LIVE_VERSION=0.99.0 HEDIOUM_LIVE_NOCONFIRM=1 HEDIOUM_LIVE_WANT=setup_reverted
 check "the old program runs again" on "/usr/local/bin/hedioum-tunnel version | grep -q 'v$CUR ' && systemctl is-active hedioum && ! ls -d /run/hedioum-undo 2>/dev/null"
-sleep 16
+sleep 31 # the test pause between two changes
 check "an update through the tunnel" live HEDIOUM_LIVE_ACTION=update HEDIOUM_LIVE_VERSION=0.99.0 HEDIOUM_LIVE_INSTALLED=0.99.0
 sleep 50 # longer than the test's undo timer
 check "the update stays, confirmed" on "/usr/local/bin/hedioum-tunnel version | grep -q 'v0.99.0 ' && systemctl is-active hedioum && ! ls -d /run/hedioum-undo 2>/dev/null && ! systemctl is-active -q hedioum-undo.timer"

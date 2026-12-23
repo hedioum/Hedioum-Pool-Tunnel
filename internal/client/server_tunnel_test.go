@@ -32,7 +32,7 @@ type fakeServer struct {
 
 func newFakeServer(t *testing.T, version string) *fakeServer {
 	root := t.TempDir()
-	f := &fakeServer{t: t, healthy: true, l: serveradmin.Layout{Dir: filepath.Join(root, "admin"), Undo: filepath.Join(root, "undo"),
+	f := &fakeServer{t: t, healthy: true, l: serveradmin.Layout{Dir: filepath.Join(root, "admin"), Undo: filepath.Join(root, "undo"), Undone: filepath.Join(root, "undone"),
 		Units: root, Bin: filepath.Join(root, "bin", "hedioum-tunnel")}}
 	_ = os.MkdirAll(filepath.Dir(f.l.Bin), 0o755)
 	_ = os.WriteFile(f.l.Bin, []byte(version), 0o755)
@@ -62,7 +62,6 @@ func (f *fakeServer) helper() *serveradmin.Helper {
 			case strings.HasPrefix(line, "sh ") && strings.HasSuffix(line, "undo.sh"): // what undo.sh does
 				kept, _ := os.ReadFile(filepath.Join(f.l.Undo, "hedioum-tunnel"))
 				_ = os.WriteFile(f.l.Bin, kept, 0o755)
-				_ = os.WriteFile(filepath.Join(f.l.Dir, serveradmin.UndoneFile), []byte(f.d.L.Dir), 0o600)
 				f.start()
 				_ = os.RemoveAll(f.l.Undo)
 			}

@@ -29,18 +29,22 @@ import (
 
 // Layout is where the two sides meet. Tests point it at a temporary folder.
 type Layout struct {
-	Dir   string // the daemon's folder for requests and their state (in its StateDirectory)
-	Undo  string // the undo folder, shared with an update over SSH
-	Units string // the systemd unit folder
-	Bin   string // the installed program
+	Dir  string // the daemon's folder for requests and their state (in its StateDirectory)
+	Undo string // the undo folder, shared with an update over SSH
+	// Undone holds the id of an update the undo timer took back. It is outside Dir: the
+	// undo runs as root and must not write where the daemon could plant a link.
+	Undone string
+	Units  string // the systemd unit folder
+	Bin    string // the installed program
 }
 
 // Default is the layout of an installed server.
 var Default = Layout{
-	Dir:   "/var/lib/hedioum/admin",
-	Undo:  "/run/hedioum-undo",
-	Units: "/etc/systemd/system",
-	Bin:   "/usr/local/bin/hedioum-tunnel",
+	Dir:    "/var/lib/hedioum/admin",
+	Undo:   "/run/hedioum-undo",
+	Undone: "/run/hedioum-undone",
+	Units:  "/etc/systemd/system",
+	Bin:    "/usr/local/bin/hedioum-tunnel",
 }
 
 // The files in Layout.Dir.
@@ -48,7 +52,6 @@ const (
 	RequestFile = "request.json" // the daemon's request; its appearance starts the helper
 	takenFile   = "request.taken"
 	JobFile     = "job.json" // the last request and how far it went; written by the helper
-	UndoneFile  = "undone"   // the id of an update the undo timer took back
 )
 
 // The helper's units.
@@ -136,7 +139,7 @@ func newID() string {
 
 // readSmall reads a file that must be small and a plain file.
 func readSmall(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +206,7 @@ func (l Layout) effective(j *users.ServerJob, now time.Time) *users.ServerJob {
 	c := *j
 	switch c.State {
 	case users.JobInstalled:
-		undone, _ := readSmall(l.path(UndoneFile))
+		undone, _ := readSmall(l.Undone)
 		_, err := os.Stat(l.Undo)
 		switch {
 		case strings.TrimSpace(string(undone)) == c.ID:

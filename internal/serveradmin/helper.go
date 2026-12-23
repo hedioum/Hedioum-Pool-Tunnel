@@ -70,6 +70,10 @@ func (h *Helper) Serve(ctx context.Context) error {
 // take moves the request out of the way first: whatever happens next, it is not
 // carried out twice (the path unit starts the helper again while the file exists).
 func (h *Helper) take() (*Request, error) {
+	// The folder and the request are the daemon's: no links, plain files only.
+	if fi, err := os.Lstat(h.L.Dir); err != nil || !fi.IsDir() {
+		return nil, nil
+	}
 	taken := h.L.path(takenFile)
 	if err := os.Rename(h.L.path(RequestFile), taken); err != nil {
 		if os.IsNotExist(err) {
@@ -77,7 +81,13 @@ func (h *Helper) take() (*Request, error) {
 		}
 		return nil, err
 	}
-	b, err := readSmall(taken)
+	var b []byte
+	var err error
+	if fi, lerr := os.Lstat(taken); lerr != nil || !fi.Mode().IsRegular() {
+		err = errors.New("the request is not a plain file")
+	} else {
+		b, err = readSmall(taken)
+	}
 	_ = os.Remove(taken)
 	if err != nil {
 		return nil, err
@@ -161,7 +171,7 @@ func (h *Helper) update(ctx context.Context, r *Request) (state, msg string) {
 // puts them back: the same folder and timer as an update over SSH, so the two never
 // overlap.
 func (h *Helper) arm(id string) error {
-	for _, p := range []string{h.L.Undo, h.L.Bin, h.L.Units, h.L.Dir} {
+	for _, p := range []string{h.L.Undo, h.L.Bin, h.L.Units, h.L.Dir, h.L.Undone} {
 		if strings.ContainsAny(p, "'\n") {
 			return errors.New("bad path")
 		}
@@ -210,7 +220,7 @@ func (h *Helper) undoScript(id string) string {
 	return strings.Join([]string{
 		"cd " + q(h.L.Undo) + " || exit 1",
 		"cp -p hedioum-tunnel " + q(bin+".undo") + " && mv -f " + q(bin+".undo") + " " + q(bin) + " || exit 1",
-		"mkdir -p " + q(h.L.Dir) + " && printf '%s\\n' " + id + " >" + q(filepath.Join(h.L.Dir, UndoneFile)),
+		"printf '%s\\n' " + id + " >" + q(h.L.Undone),
 		"if [ -e hedioum.service ]; then cp -p hedioum.service " + q(unit) + "; systemctl daemon-reload; fi",
 		// A program that failed to start may have used up the unit's start limit.
 		"systemctl reset-failed hedioum.service 2>/dev/null",

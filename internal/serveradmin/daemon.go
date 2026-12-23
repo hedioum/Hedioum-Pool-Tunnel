@@ -32,7 +32,8 @@ type Daemon struct {
 	// Helper reports whether the helper is installed and this daemon runs under systemd.
 	Helper func() bool
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	pending bool // a request waits for its reply to go out
 }
 
 // NewDaemon is the daemon side for this process.
@@ -124,6 +125,9 @@ func (d *Daemon) Do(req users.AdminRequest) (users.AdminReply, func(sent bool)) 
 			return refuse(users.ServerCodeBadRequest, err.Error())
 		}
 	}
+	if d.pending {
+		return refuse(users.ServerCodeBusy, "another change was just asked for")
+	}
 	if r.Action != ActConfirm {
 		if why := d.L.busy(info.Job, now); why != "" {
 			return refuse(users.ServerCodeBusy, why)
@@ -143,9 +147,11 @@ func (d *Daemon) Do(req users.AdminRequest) (users.AdminReply, func(sent bool)) 
 	} else {
 		info.Job = &users.ServerJob{ID: r.ID, Action: r.Action, Version: r.Version, State: users.JobQueued, Time: now}
 	}
+	d.pending = true
 	return users.AdminReply{Server: &info}, func(sent bool) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		d.pending = false
 		if !sent {
 			_ = os.Remove(part)
 			return

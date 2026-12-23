@@ -478,6 +478,7 @@ func (e *engine) supervise(ctx context.Context) error {
 		case <-status.C:
 		case <-e.cfg.Probe:
 			go e.hub.Probe()
+			go e.askVersion(ctx) // the server may run another version now (an update)
 		case <-e.cfg.Ping:
 			e.measure(ctx)
 		case start := <-e.cfg.Speed:

@@ -23,5 +23,5 @@ func init() {
 	t.RegisterProtocol("file", http.NewFileTransport(http.Dir("/")))
 	releaseBase, releaseTransport = strings.TrimSpace(string(b)), t
 	// The test waits for the pause and the undo timer; it need not wait minutes.
-	Pause, failedPause, ConfirmWindow = 15*time.Second, 5*time.Second, 45*time.Second
+	Pause, failedPause, ConfirmWindow = 30*time.Second, 5*time.Second, 45*time.Second
 }
