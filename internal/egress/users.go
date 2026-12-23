@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -27,27 +26,16 @@ func usagePath() string { return filepath.Join(config.UsersDir(), "usage.json") 
 var masterKey string
 
 // usersPoll is how often the users file is checked: the CLI edits the file, and the
-// running server picks the users up without a restart or a dropped pipe.
-var usersPoll = 3 * time.Second
+// running server picks the users up without a restart or a dropped pipe. It is short:
+// a user added on the CLI reaches the relays (their long polls answer at once) and
+// can log in through them within a second. One stat a poll.
+var usersPoll = 500 * time.Millisecond
 
 // adminMu serialises the config edits of the admin streams.
 var adminMu sync.Mutex
 
 // watchUsers reloads the user list whenever the users file changes (the CLI edits it).
-func watchUsers(path string) {
-	var last time.Time
-	if fi, err := os.Stat(path); err == nil {
-		last = fi.ModTime()
-	}
-	for range time.Tick(usersPoll) {
-		fi, err := os.Stat(path)
-		if err != nil || fi.ModTime().Equal(last) {
-			continue
-		}
-		last = fi.ModTime()
-		reloadUsers()
-	}
-}
+func watchUsers(path string) { watchFile(path, reloadUsers) }
 
 func reloadUsers() {
 	list, err := config.LoadUsers()

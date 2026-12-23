@@ -81,17 +81,23 @@ func reloadRelays() {
 
 // watchFile calls reload whenever the file at path changes (the CLI edits it).
 func watchFile(path string, reload func()) {
-	var last time.Time
+	type stamp struct {
+		mod  time.Time
+		size int64
+	}
+	var last stamp
 	if fi, err := os.Stat(path); err == nil {
-		last = fi.ModTime()
+		last = stamp{fi.ModTime(), fi.Size()}
 	}
 	for range time.Tick(usersPoll) {
 		fi, err := os.Stat(path)
-		if err != nil || fi.ModTime().Equal(last) {
+		if err != nil {
 			continue
 		}
-		last = fi.ModTime()
-		reload()
+		if now := (stamp{fi.ModTime(), fi.Size()}); now != last {
+			last = now
+			reload()
+		}
 	}
 }
 

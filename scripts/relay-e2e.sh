@@ -131,6 +131,7 @@ start_client() {
 	docker exec -d client sh -c "echo '$CTOKEN' | hedioum-client run --mode proxy >>/tmp/client.log 2>&1"
 }
 start_client
+gone_now() { ! on client 'curl -fsS -m 8 -o /dev/null --socks5-hostname 127.0.0.1:10808 https://www.example.com/'; }
 web() { on client 'curl -fsS -m 15 -o /dev/null --socks5-hostname 127.0.0.1:10808 https://www.example.com/'; }
 
 echo "== through the relay =="
@@ -172,6 +173,13 @@ check "the relay starts without its foreign" on relay 'systemctl is-active -q he
 on foreign 'systemctl start hedioum'
 start_client
 check "and works again once the foreign is back" eventually 90 web
+
+echo "== the relays a user may come through =="
+on foreign 'hedioum-tunnel users set alice --relays none' >/dev/null
+check "a user taken off the relay is refused through it" eventually 30 gone_now
+on foreign 'hedioum-tunnel users set alice --relays r1' >/dev/null
+check "and given it again, comes through" eventually 60 web
+check "the users list names the relay" on foreign 'hedioum-tunnel users list | grep -E "^alice .* r1 "'
 
 echo "== a user removed on the foreign =="
 on foreign 'hedioum-tunnel users remove alice' >/dev/null

@@ -118,6 +118,7 @@ type endpointDialer struct {
 	health  map[string]*epHealth // keyed by endpoint.Target
 	cert    certState
 	failRun atomic.Int32 // whole dials in a row that found no port working
+	born    time.Time    // when the dialer was made (a connect, a route switch)
 }
 
 type epHealth struct {
@@ -133,6 +134,13 @@ const (
 	epFailThreshold = 2                // consecutive fails before an endpoint is cooled down
 	epCooldownBase  = 60 * time.Second // first cooldown for a blocked endpoint (doubles per extra fail)
 	epCooldownMax   = 10 * time.Minute
+	// In its first freshWindow a dialer of a relay route cools a port that refused the handshake for
+	// freshCooldown only: a token made a moment ago may not be known yet where it
+	// lands (a relay learns a new user within a second of the foreign; the foreign
+	// reads its users file twice a second), and a port blocked for real is cooled down
+	// properly after the window.
+	freshWindow   = 30 * time.Second
+	freshCooldown = 2 * time.Second
 )
 
 // dialRank orders fallback attempts by how likely a port is to be reachable from
@@ -149,7 +157,7 @@ func newEndpointDialer(node config.ForeignNode) *endpointDialer {
 	for i := range w {
 		w[i] = 0.3 + mrand.Float64() // per-node random bias
 	}
-	return &endpointDialer{node: node, cfg: hubYamuxConfig(), weights: w, health: map[string]*epHealth{}}
+	return &endpointDialer{node: node, cfg: hubYamuxConfig(), weights: w, health: map[string]*epHealth{}, born: time.Now()}
 }
 
 // attemptOrder returns the endpoints to try for one dial, best-first: a weighted-
@@ -256,6 +264,9 @@ func (d *endpointDialer) recordFailure(target string, err error) {
 		back := epCooldownBase << uint(h.fails-epFailThreshold)
 		if back <= 0 || back > epCooldownMax {
 			back = epCooldownMax
+		}
+		if h.reason == "handshake" && d.node.E2EKey != "" && time.Since(d.born) < freshWindow {
+			back = freshCooldown
 		}
 		h.cooldownUntil = time.Now().Add(back)
 	}

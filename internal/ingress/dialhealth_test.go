@@ -109,3 +109,32 @@ func TestAllCooledStillTried(t *testing.T) {
 		t.Fatal("attemptOrder must still return candidates when all are cooled down")
 	}
 }
+
+// TestFreshRelayRouteCoolsShortly: a relay route that refuses a token made a moment
+// ago (the relay may not know the user yet) is tried again within seconds, not after
+// the long cooldown; after the window, and on direct routes, the cooldown is the usual.
+func TestFreshRelayRouteCoolsShortly(t *testing.T) {
+	tgt := "1.2.3.4:2200"
+	for _, c := range []struct {
+		name  string
+		relay bool
+		age   time.Duration
+		short bool
+	}{
+		{"fresh relay route", true, 0, true},
+		{"old relay route", true, freshWindow + time.Second, false},
+		{"fresh direct route", false, 0, false},
+	} {
+		d := threeEndpointDialer()
+		if c.relay {
+			d.node.E2EKey = "k"
+		}
+		d.born = time.Now().Add(-c.age)
+		d.recordFailure(tgt, errHandshake)
+		d.recordFailure(tgt, errHandshake)
+		left := time.Until(d.health[tgt].cooldownUntil)
+		if short := left <= freshCooldown; short != c.short {
+			t.Errorf("%s: cooled for %v", c.name, left)
+		}
+	}
+}
