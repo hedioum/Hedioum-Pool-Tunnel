@@ -358,19 +358,49 @@ var pingWait = func() time.Duration { return time.Duration(mrand.IntN(26)+20) * 
 const pingFailuresToClose = 3
 
 // relayPingWait and relayPingFailures keep a relay's pipes to its foreign: pinged
-// every 10-15 s and closed after two failed pings with nothing received, so a foreign
-// that went away shows as down (no pipes) within about 45 s, and the streams of the
-// apps fail at once instead of going into a dead pipe. A relay's pipes carry every
-// user's traffic, so the pings hide among it.
+// every 10-15 s, a ping unanswered after relayPingTimeout failed, the next one 3-5 s
+// later, and closed after two failed pings with nothing received, so a foreign that
+// went away shows as down (no pipes) within about 35 s, and the streams of the apps
+// fail at once instead of going into a dead pipe. A relay's pipes carry every user's
+// traffic, so the pings hide among it.
 var relayPingWait = func() time.Duration { return time.Duration(10000+mrand.IntN(5001)) * time.Millisecond }
 
-const relayPingFailures = 2
+// relayPingRetry is the wait before the ping after a failed one.
+var relayPingRetry = func() time.Duration { return time.Duration(3000+mrand.IntN(2001)) * time.Millisecond }
+
+const (
+	relayPingFailures = 2
+	relayPingTimeout  = 6 * time.Second
+)
 
 // pingPolicy is how often a dialer's pipes are pinged and how many failed pings in a
 // row close one.
 type pingPolicy struct {
 	wait     func() time.Duration
 	failures int
+	timeout  time.Duration        // a ping unanswered by then failed (0: yamux's own, 10 s)
+	retry    func() time.Duration // the wait after a failed ping (nil: wait)
+}
+
+// ping is one ping of s, given up after p.timeout.
+func (p pingPolicy) ping(s *yamux.Session) (time.Duration, error) {
+	if p.timeout <= 0 {
+		return s.Ping()
+	}
+	type res struct {
+		rtt time.Duration
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() { rtt, err := s.Ping(); ch <- res{rtt, err} }()
+	t := time.NewTimer(p.timeout)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		return r.rtt, r.err
+	case <-t.C:
+		return 0, yamux.ErrTimeout
+	}
 }
 
 // lastReader tells when a pipe's connection last received data (pool.WireConn).
@@ -396,9 +426,13 @@ func keepAliveWith(s *yamux.Session, act lastReader, measured func(time.Duration
 		if s.IsClosed() {
 			return
 		}
-		time.Sleep(p.wait())
+		if failures > 0 && p.retry != nil {
+			time.Sleep(p.retry())
+		} else {
+			time.Sleep(p.wait())
+		}
 		start := time.Now()
-		rtt, err := s.Ping()
+		rtt, err := p.ping(s)
 		if err == nil {
 			failures = 0
 			measured(rtt)

@@ -111,8 +111,9 @@ func TestKeepAliveKeepsSlowPipe(t *testing.T) {
 	}
 }
 
-// TestRelayUpstreamPingsOften: a relay's pipes to its foreign are pinged every 10-15 s
-// and closed after two failed pings, so a foreign that went away shows as down soon.
+// TestRelayUpstreamPingsOften: a relay's pipes to its foreign are pinged every 10-15 s,
+// 3-5 s after a failed one, a ping failing after 6 s, and closed after two failed pings,
+// so a foreign that went away shows as down within about 35 s.
 func TestRelayUpstreamPingsOften(t *testing.T) {
 	u := NewUpstreamDialer(config.ForeignNode{Alias: "nl", Endpoints: []config.Endpoint{{Target: "h:1", Mimic: "tls"}}})
 	if u.d.pings.failures != relayPingFailures || relayPingFailures != 2 {
@@ -123,7 +124,17 @@ func TestRelayUpstreamPingsOften(t *testing.T) {
 			t.Fatalf("a relay upstream ping after %v", w)
 		}
 	}
-	if d := newEndpointDialer(config.ForeignNode{}); d.pings.failures != pingFailuresToClose {
+	for range 200 {
+		if w := u.d.pings.retry(); w < 3*time.Second || w > 5*time.Second {
+			t.Fatalf("a relay upstream ping after a failed one after %v", w)
+		}
+	}
+	// Worst case from the last answered ping to the close: a full wait, a failed ping,
+	// the retry wait and another failed ping.
+	if worst := 15*time.Second + 2*u.d.pings.timeout + 5*time.Second; u.d.pings.timeout != relayPingTimeout || worst > 40*time.Second {
+		t.Fatalf("a dead foreign shows only after %v", worst)
+	}
+	if d := newEndpointDialer(config.ForeignNode{}); d.pings.failures != pingFailuresToClose || d.pings.timeout != 0 || d.pings.retry != nil {
 		t.Fatalf("an app's pipes changed: %d", d.pings.failures)
 	}
 	// Two failed pings with nothing received close the pipe.
@@ -138,7 +149,8 @@ func TestRelayUpstreamPingsOften(t *testing.T) {
 	var pings atomic.Int32
 	done := make(chan struct{})
 	go func() {
-		keepAliveWith(s, act, func(time.Duration) {}, pingPolicy{wait: func() time.Duration { pings.Add(1); return 10 * time.Millisecond }, failures: 2})
+		keepAliveWith(s, act, func(time.Duration) {}, pingPolicy{wait: func() time.Duration { pings.Add(1); return 10 * time.Millisecond }, failures: 2,
+			timeout: 50 * time.Millisecond, retry: func() time.Duration { pings.Add(1); return time.Millisecond }})
 		close(done)
 	}()
 	select {

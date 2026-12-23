@@ -239,7 +239,7 @@ unchanged.
   which answers it when the users change: a user added on the foreign is known on the
   relay within a second, and the app can connect through it at once. The relay pings its
   pipes to the foreign every 10-15 s: when the foreign goes away, `status` shows the
-  upstream down within about 45 s, and the apps' new streams through it fail at once. An
+  upstream down within about 35 s, and the apps' new streams through it fail at once. An
   app whose streams went unanswered for about 20 s asks the server through the relay and,
   when it does not answer, moves to another route or, with none, says that the server does
   not answer through the relay. After an outage the pipes come back spread over the foreign's
