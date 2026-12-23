@@ -137,9 +137,15 @@ func (b *Book) ResetUsage(name string) (config.User, error) {
 
 // Admin requests ride StreamAdmin; only the owner's key may send them.
 type AdminRequest struct {
-	Op     string `json:"op"` // list | add | set | remove | reset_key | reset_usage
+	Op     string `json:"op"` // list | add | set | remove | reset_key | reset_usage, or a server op (serverops.go)
 	Name   string `json:"name,omitempty"`
 	Limits Limits `json:"limits,omitzero"`
+	// Version is the release a server_update installs ("0.14.0", no "v").
+	Version string `json:"version,omitempty"`
+	// Target is the server a server op is meant for: "" or "self", the server that
+	// answers. A relay may later pass "foreign" on; a server refuses targets it does
+	// not know (ServerCodeUnsupported) rather than act on itself.
+	Target string `json:"target,omitempty"`
 }
 
 // UserInfo is one user as the owner sees it.
@@ -160,6 +166,9 @@ type AdminReply struct {
 	Error string     `json:"error,omitempty"`
 	Users []UserInfo `json:"users,omitempty"` // list
 	User  *UserInfo  `json:"user,omitempty"`  // add, set, reset_key
+	// The server ops: a code for the app (ServerCode...) and the server's state.
+	Code   string      `json:"code,omitempty"`
+	Server *ServerInfo `json:"server,omitempty"`
 }
 
 // Info describes a configured user with what the manager knows of it.

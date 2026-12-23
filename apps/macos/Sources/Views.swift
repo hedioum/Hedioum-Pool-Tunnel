@@ -1217,6 +1217,35 @@ struct ServerPage: View {
     }
 
     @ViewBuilder private var form: some View {
+        if let srv = model.tunnelOffer { tunnelConfirm(srv) } else { loginForm }
+    }
+
+    /// The change through the tunnel, before it is sent: no login, but a yes.
+    @ViewBuilder private func tunnelConfirm(_ srv: Server) -> some View {
+        if model.restarting {
+            Text(t("Restart Hedioum on this server?", "هدیوم روی این سرور ری‌استارت شود؟")).h(.heading)
+            Note(t("Nothing on the server changes. The tunnel drops for a few seconds and comes back by itself.",
+                   "چیزی روی سرور تغییر نمی‌کند. تانل چند ثانیه قطع می‌شود و خودش برمی‌گردد."))
+        } else {
+            Text(t("Update Hedioum on this server?", "هدیوم روی این سرور به‌روز شود؟")).h(.heading)
+            if let v = model.status.activeVer?.latest, !v.isEmpty {
+                Text(v).monospacedDigit().environment(\.layoutDirection, .leftToRight)
+            }
+            Note(t("The server downloads this version, checks Hedioum's signature and restarts with it; no login is needed. The tunnel stops for a moment. If the new version does not start, or this app cannot reach it, the server goes back to the old one by itself.",
+                   "سرور این نسخه را دانلود می‌کند، امضای هدیوم را بررسی می‌کند و با آن از نو شروع می‌شود؛ ورود به سرور لازم نیست. تانل چند لحظه قطع می‌شود. اگر نسخه‌ی تازه بالا نیاید یا این برنامه به آن نرسد، سرور خودش به نسخه‌ی قبلی برمی‌گردد."))
+        }
+        HStack(spacing: Tk.s) {
+            Button(t("Cancel", "انصراف")) { page = .main }.buttonStyle(OutlinedStyle())
+            Button(model.restarting ? t("Restart", "ری‌استارت") : t("Update server", "به‌روزرسانی سرور")) { model.confirmTunnel() }
+                .buttonStyle(FilledStyle()).keyboardShortcut(.defaultAction)
+        }
+    }
+
+    @ViewBuilder private var loginForm: some View {
+        if model.viaSsh {
+            Note(t("This server cannot do this through the tunnel yet. Log in over SSH instead; once updated, it can.",
+                   "این سرور هنوز نمی‌تواند این کار را از داخل تانل انجام دهد. با SSH وارد شوید؛ بعد از به‌روزرسانی می‌تواند."))
+        }
         Note(model.updating
              ? t("Log in to the server over SSH. The login is not saved.", "با SSH وارد سرور شوید. مشخصات ورود ذخیره نمی‌شود.")
              : t("Use a fresh Ubuntu or Debian server outside Iran. Enter the login your provider gave you; it is not saved.",
@@ -1315,7 +1344,7 @@ struct ServerPage: View {
 
     /// The steps as a list: done, now, still to come.
     private func working(_ step: String) -> some View {
-        let steps = model.restarting ? T.restartSteps : T.steps
+        let steps = model.restarting ? T.restartSteps : model.tunnelID != nil ? T.tunnelSteps : T.steps
         let now = max(0, steps.firstIndex(of: step) ?? 0)
         return VStack(alignment: .leading, spacing: Tk.s) {
             Text(t.stepOf(now + 1, steps.count)).h(.caption).foregroundStyle(Tk.text2)

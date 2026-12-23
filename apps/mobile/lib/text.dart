@@ -85,6 +85,7 @@ class T {
   /// The steps of setting up a server, in order; see [step].
   static const steps = ['connect', 'download', 'configure', 'verify'];
   static const restartSteps = ['connect', 'restart', 'verify'];
+  static const tunnelSteps = ['connect', 'download', 'verify']; // an update through the tunnel
 
   String stepOf(int i, int of) => this('Step $i of $of', 'مرحله‌ی ${n(i)} از ${n(of)}');
 
@@ -150,6 +151,10 @@ class T {
       ),
       'setup_reverted' =>
         this('The setup did not pass its test, so it was undone.', 'تنظیم سرور از تست رد نشد و تغییرات برگردانده شد.') + more,
+      'server_busy' => this(
+        'The server changed a moment ago or is still busy with it. Try again in a few minutes.',
+        'سرور همین الان تغییر کرده یا هنوز مشغول آن است. چند دقیقه‌ی دیگر دوباره امتحان کنید.',
+      ),
       _ => e.error ?? this('The setup failed.', 'تنظیم سرور انجام نشد.'),
     };
   }

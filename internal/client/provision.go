@@ -285,7 +285,7 @@ echo "arch $(uname -m)"
 (command -v curl || command -v wget) >/dev/null && command -v sha256sum >/dev/null && echo "fetch yes"
 command -v ss >/dev/null && echo "ss yes"
 ss -H -ltn 2>/dev/null | awk '{print "listen", $4}'
-[ -e /run/hedioum-undo ] && echo "pending yes"
+{ [ -e /run/hedioum-undo ] || [ -e /var/lib/hedioum-undo/pending ]; } && echo "pending yes"
 [ -e /etc/hedioum/hedioum.json ] && echo "config $(base64 </etc/hedioum/hedioum.json | tr -d '\n')"
 [ -x /usr/local/bin/hedioum-tunnel ] && echo "installed $(timeout 10 /usr/local/bin/hedioum-tunnel version </dev/null 2>/dev/null | head -n 1)"
 true

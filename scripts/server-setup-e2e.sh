@@ -136,6 +136,42 @@ check "a half-done change was really under way" on "grep -q vpn3 /etc/hedioum/he
 sleep 190
 check "the server took it back alone" on "grep -q vpn2 /etc/hedioum/hedioum.json && systemctl is-active hedioum && ! ls -d /run/hedioum-undo 2>/dev/null"
 DOM=
+
+echo "== the owner updates and restarts the server through the tunnel, without SSH =="
+# This branch's server program, with a throwaway release key, and test releases signed
+# with it: a good one and one that cannot start. The e2e build reads them from a folder.
+REL=$W/rel; RELKEY=$(go run ./scripts/e2e-release key "$REL") || exit 1
+KEYFLAG="-X github.com/hedioum/Hedioum-Pool-Tunnel/internal/update.PublicKey=$RELKEY"
+CGO_ENABLED=0 go build -tags e2e -ldflags "$KEYFLAG" -o "$W/cur" ./cmd/hedioum || exit 1
+CGO_ENABLED=0 go build -tags e2e -ldflags "$KEYFLAG -X main.Version=v0.99.0" -o "$W/next" ./cmd/hedioum || exit 1
+printf '#!/bin/sh\n[ "$1" = version ] && { echo "hedioum-tunnel v0.99.1"; exit 0; }\nexit 1\n' >"$W/bad"
+go run ./scripts/e2e-release sign "$REL" 0.99.0 "$W/next" && go run ./scripts/e2e-release sign "$REL" 0.99.1 "$W/bad" || exit 1
+CUR=$("$W/cur" version | awk '{print $2}' | tr -d v)
+put() { if [ "$1" = host ]; then sudo cp -r "$2" "$3"; else docker cp "$2" "vps:$3" >/dev/null; fi; }
+on "rm -rf /srv/e2e-release /root/cur"; put "$1" "$REL" /srv/e2e-release; put "$1" "$W/cur" /root/cur
+on "echo file:///srv/e2e-release/ >/etc/hedioum/e2e-release && systemctl stop hedioum && install -m 755 /root/cur /usr/local/bin/hedioum-tunnel && rm /root/cur
+# A unit older than this program's is rewritten at the first start, which fails once on purpose.
+systemctl start hedioum; for _ in \$(seq 30); do systemctl is-active -q hedioum && break; sleep 1; done; sleep 2"
+check "the server installs its helper at start" on "systemctl is-active hedioum && systemctl is-enabled hedioum-admin.path && systemctl is-active hedioum-admin.path"
+live() { env HEDIOUM_LIVE_TOKEN="$TOKEN" "$@" /tmp/client.test -test.run TestTunnelServerLive -test.v -test.timeout 8m; }
+PID=$(on "systemctl show -p MainPID --value hedioum")
+check "a restart through the tunnel" live HEDIOUM_LIVE_ACTION=restart HEDIOUM_LIVE_INSTALLED="$CUR"
+check "the service really restarted" [ "$(on "systemctl show -p MainPID --value hedioum")" != "$PID" ]
+check "a second one right away is refused" live HEDIOUM_LIVE_ACTION=restart HEDIOUM_LIVE_WANT=server_busy
+sleep 31 # the test pause between two changes
+check "a program that cannot start is taken back at once" live HEDIOUM_LIVE_ACTION=update HEDIOUM_LIVE_VERSION=0.99.1 HEDIOUM_LIVE_WANT=setup_reverted
+check "the old program runs again" on "/usr/local/bin/hedioum-tunnel version | grep -q 'v$CUR ' && systemctl is-active hedioum && ! ls -d /run/hedioum-undo /var/lib/hedioum-undo 2>/dev/null"
+sleep 31 # the test pause between two changes
+check "an update nobody confirms is taken back" live HEDIOUM_LIVE_ACTION=update HEDIOUM_LIVE_VERSION=0.99.0 HEDIOUM_LIVE_NOCONFIRM=1 HEDIOUM_LIVE_WANT=setup_reverted
+check "the old program runs again" on "/usr/local/bin/hedioum-tunnel version | grep -q 'v$CUR ' && systemctl is-active hedioum && ! ls -d /run/hedioum-undo /var/lib/hedioum-undo 2>/dev/null"
+sleep 31 # the test pause between two changes
+check "an update through the tunnel" live HEDIOUM_LIVE_ACTION=update HEDIOUM_LIVE_VERSION=0.99.0 HEDIOUM_LIVE_INSTALLED=0.99.0
+sleep 50 # longer than the test's undo timer
+check "the update stays, confirmed" on "/usr/local/bin/hedioum-tunnel version | grep -q 'v0.99.0 ' && systemctl is-active hedioum && ! ls -d /run/hedioum-undo /var/lib/hedioum-undo 2>/dev/null && ! systemctl is-active -q hedioum-undo.timer"
+check "the helper is still installed" on "systemctl is-active hedioum-admin.path"
+check "SSH still works after the updates" ssh_in 22
+check "the old token still works" env HEDIOUM_LIVE_TOKEN="$TOKEN" /tmp/client.test -test.run TestUpgradeTokenLive -test.v
+
 [ "$1" = host ] || docker rm -f vps >/dev/null
 [ $FAILED = 0 ] && echo "ALL PASSED ($1)"
 exit $FAILED

@@ -44,6 +44,8 @@ type Request struct {
 	Admin *users.AdminRequest `json:"admin,omitempty"`
 	// "route": how server ID is reached: "auto", "direct" or "relay:NAME".
 	Route string `json:"route,omitempty"`
+	// "server-tunnel": "update" or "restart" the saved server ID through the tunnel.
+	Action string `json:"action,omitempty"`
 }
 
 // Response is the helper's one-line answer.
@@ -74,6 +76,8 @@ type Status struct {
 	Servers    []ServerInfo `json:"servers"`
 	Settings   Settings     `json:"settings"`
 	Update     UpdateStatus `json:"update"`
+	// ServerJob is the last update or restart of a server through the tunnel.
+	ServerJob *ServerJob `json:"server_job,omitempty"`
 }
 
 // ServerInfo is a server without its secret.
@@ -115,7 +119,8 @@ type Helper struct {
 	notify func(Status) // called after every change of state; may be nil
 	// Reaches the internet through the running tunnel; nil: use the local proxy port.
 	tunnel func() *http.Client
-	upd    *updater // nil: updates are off
+	upd    *updater   // nil: updates are off
+	job    *ServerJob // the last "server-tunnel"; h.mu
 }
 
 // KillSwitch keeps everything but the tunnel from leaving the machine.
@@ -325,6 +330,8 @@ func (h *Helper) handle(req Request) Response {
 				views, one, err = ManageUsers(context.Background(), token, *req.Admin)
 			}
 		}
+	case "server-tunnel":
+		err = h.startServerJob(req.ID, req.Action)
 	case jobCheck, jobInstall, jobRollback: // run on; the status follows them
 		err = h.upd.start(req.Cmd)
 	case "diag":
@@ -673,6 +680,10 @@ func (h *Helper) statusLocked() Status {
 	st := Status{Event: h.event, Locked: locked, Version: Version, Active: h.store.Active, Settings: h.store.Settings, Servers: []ServerInfo{}}
 	st.Reconnects = h.drops
 	st.Update = h.upd.status()
+	if h.job != nil {
+		j := *h.job
+		st.ServerJob = &j
+	}
 	if !h.broke.IsZero() {
 		st.LastDrop = h.broke.Unix()
 	}

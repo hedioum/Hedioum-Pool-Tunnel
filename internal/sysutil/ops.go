@@ -315,6 +315,13 @@ func Uninstall() {
 	exec.Command("systemctl", "stop", "hedioum.service").Run()
 	exec.Command("systemctl", "disable", "hedioum.service").Run()
 
+	// The helper that updates and restarts the server for the owner's app.
+	exec.Command("systemctl", "disable", "--now", "hedioum-admin.path").Run()
+	os.Remove("/etc/systemd/system/hedioum-admin.path")
+	os.Remove("/etc/systemd/system/hedioum-admin.service")
+	// What an unconfirmed update kept: a later install must not take it back.
+	os.RemoveAll("/var/lib/hedioum-undo")
+
 	color.Yellow("[*] Removing Systemd service file...")
 	os.Remove(unitPath)
 	os.Remove(unitPath + ".bak") // left by a unit self-heal

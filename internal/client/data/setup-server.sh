@@ -14,19 +14,25 @@ download() {
 	chmod 700 "$BIN.part" && mv "$BIN.part" "$BIN"
 }
 
+# Makes the undo folder. A change still waiting for its confirmation, over SSH or
+# through the tunnel (whose kept program outlives a reboot), is never thrown away.
+fresh_undo() {
+	[ ! -e /var/lib/hedioum-undo/pending ] && mkdir -m 700 "$UNDO" 2>/dev/null || { echo "an earlier change waits for its confirmation or is being undone; try again in 3 minutes"; exit 1; }
+}
+
 # Arms the way back first, then changes the server.
 configure() {
 	[ ! -e /etc/hedioum/hedioum.json ] || { echo "already configured"; exit 1; }
-	rm -rf "$UNDO"
-	mkdir -m 700 "$UNDO" || exit 1
+	fresh_undo
 	cp -p /etc/ssh/sshd_config "$UNDO/sshd_config" || exit 1
 	[ ! -d /etc/hedioum ] || touch "$UNDO/had-dir"
 	systemctl is-active -q ssh.socket && touch "$UNDO/socket"
 	cat >"$UNDO/undo.sh" <<'UNDO_END'
 cd /run/hedioum-undo || exit 1
 systemctl disable --now hedioum.service
+systemctl disable --now hedioum-admin.path 2>/dev/null
 [ -e had-dir ] || rm -rf /etc/hedioum
-rm -rf /etc/hedioum/hedioum.json /etc/systemd/system/hedioum.service /usr/local/bin/hedioum-tunnel /etc/sysctl.d/99-hedioum-bbr.conf
+rm -rf /etc/hedioum/hedioum.json /etc/systemd/system/hedioum.service /etc/systemd/system/hedioum-admin.path /etc/systemd/system/hedioum-admin.service /usr/local/bin/hedioum-tunnel /etc/sysctl.d/99-hedioum-bbr.conf
 cp -p sshd_config /etc/ssh/sshd_config
 systemctl daemon-reload
 if [ -e socket ]; then
@@ -50,8 +56,8 @@ UNDO_END
 # restart waits until this session is over: it may run through the program itself.
 domain() {
 	F=/etc/hedioum/hedioum.json
-	rm -rf "$UNDO"
-	mkdir -m 700 "$UNDO" && cp -p "$F" "$UNDO/hedioum.json" || exit 1
+	fresh_undo
+	cp -p "$F" "$UNDO/hedioum.json" || exit 1
 	cat >"$UNDO/undo.sh" <<'UNDO_END'
 cp -p /run/hedioum-undo/hedioum.json /etc/hedioum/hedioum.json || exit 1
 systemctl restart hedioum.service
@@ -70,8 +76,8 @@ UNDO_END
 upgrade() {
 	P=/usr/local/bin/hedioum-tunnel
 	[ -x "$BIN" ] && [ -x "$P" ] && [ -e /etc/hedioum/hedioum.json ] || { echo "nothing to upgrade"; exit 1; }
-	rm -rf "$UNDO"
-	mkdir -m 700 "$UNDO" && cp -p "$P" "$UNDO/hedioum-tunnel" || exit 1
+	fresh_undo
+	cp -p "$P" "$UNDO/hedioum-tunnel" || exit 1
 	cat >"$UNDO/undo.sh" <<'UNDO_END'
 cp -p /run/hedioum-undo/hedioum-tunnel /usr/local/bin/hedioum-tunnel.undo && mv -f /usr/local/bin/hedioum-tunnel.undo /usr/local/bin/hedioum-tunnel || exit 1
 systemctl restart hedioum.service

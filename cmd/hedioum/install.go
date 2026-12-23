@@ -122,6 +122,9 @@ func cmdInstall(args []string) {
 	if err := os.WriteFile(installUnitPath, []byte(renderUnit(tunCapable)), 0644); err != nil {
 		fail("failed to write systemd unit: %v", err)
 	}
+	if !tunCapable {
+		reconcileAdminUnits("foreign") // a fresh install gets them when setup-foreign starts it
+	}
 	_ = exec.Command("systemctl", "daemon-reload").Run()
 	_ = exec.Command("systemctl", "enable", "hedioum.service").Run()
 	color.Green("[✓] systemd service installed and enabled.")
