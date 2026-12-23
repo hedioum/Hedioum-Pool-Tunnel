@@ -84,6 +84,7 @@ func cmdRelays(args []string) {
 		// server itself when it has no domain (the running server cannot tell).
 		saveRelays(cfg, append(list, r), ip)
 		color.Green("[✓] Relay %s added.", r.Name)
+		warnEveryRelay(r.Name)
 		printRelayToken(cfg, r, ip, !*f.noQR)
 	case "set", "edit":
 		name, f, given := relayFlagsGiven("set", args)
@@ -418,5 +419,29 @@ func printRelaysSummary() {
 			branch = " └─"
 		}
 		fmt.Printf("%s %s → %s (%s)\n", branch, color.HiWhiteString(r.Name), relayAddrs(r), formatPorts(r.Eps))
+	}
+}
+
+// everyRelayUsers names the users a new relay serves at once: those on every relay (no
+// list, the default) who may use relays at all.
+func everyRelayUsers(list []config.User) []string {
+	var out []string
+	for _, u := range list {
+		if u.Relays == nil && u.Routes != config.RoutesDirect {
+			out = append(out, u.Name)
+		}
+	}
+	return out
+}
+
+// warnEveryRelay tells the owner which users the new relay serves from now on.
+func warnEveryRelay(name string) {
+	list, err := config.LoadUsers()
+	if err != nil {
+		return
+	}
+	if n := everyRelayUsers(list); len(n) > 0 {
+		color.Yellow("[!] %d user(s) on \"every relay\" (the default) will be served by %s too: %s", len(n), name, strings.Join(n, ", "))
+		fmt.Println("    To keep a user off it: hedioum-tunnel users set NAME --relays RELAY,... (or --relays none)")
 	}
 }

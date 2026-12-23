@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
@@ -214,5 +215,19 @@ func TestRemoveRelayFromUsers(t *testing.T) {
 	}
 	if l, all := parseRelayList("none"); all || l == nil || len(*l) != 0 {
 		t.Fatal("none")
+	}
+}
+
+// relays add warns of the users the new relay serves at once: those on every relay.
+func TestEveryRelayUsers(t *testing.T) {
+	got := everyRelayUsers([]config.User{
+		{Name: "all"},
+		{Name: "some", Relays: []string{"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"}},
+		{Name: "none", Relays: []string{}},
+		{Name: "home", Routes: config.RoutesDirect},
+		{Name: "only", Routes: config.RoutesRelay},
+	})
+	if strings.Join(got, ",") != "all,only" {
+		t.Fatalf("%v", got)
 	}
 }

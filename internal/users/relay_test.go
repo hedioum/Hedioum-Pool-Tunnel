@@ -324,6 +324,11 @@ func TestRoutesAndTokens(t *testing.T) {
 		tok.ExitIP != "198.51.100.9" || tok.Endpoints["ssh"] != 22 || tok.Persona != "cpanel" {
 		t.Fatalf("all routes: %+v %v", tok, err)
 	}
+	none := only
+	none.Relays = []string{}
+	if _, err := TokenFor(base, none, direct, relays); !errors.Is(err, ErrNoRelayAssigned) {
+		t.Fatalf("relay-only user with no relay assigned: %v", err)
+	}
 	tok, err = TokenFor(base, only, direct, relays)
 	if err != nil || len(tok.Routes) != 1 || tok.Routes[0].Kind != pairing.RouteRelay || tok.ExitIP != "r.example.ir" ||
 		tok.SNI != "r.example.ir" || tok.Endpoints["tls"] != 443 || tok.Endpoints["ssh"] != 0 || tok.Persona != "" {

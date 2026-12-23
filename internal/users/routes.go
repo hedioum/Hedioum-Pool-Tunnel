@@ -54,6 +54,10 @@ func routeUsable(r pairing.Route) bool {
 // has none.
 var ErrNoRelayRoute = errors.New("the user may only use relays, and this server has no relay yet (add one with: hedioum-tunnel relays add NAME)")
 
+// ErrNoRelayAssigned: a relay-only user's token needs a relay to name, and none of the
+// server's relays is the user's.
+var ErrNoRelayAssigned = errors.New("this user may only use relays and has no relay assigned (give some with: hedioum-tunnel users set NAME --relays NAMES|all)")
+
 // TokenFor turns base, the foreign's own token with the user's key, into the user's
 // token: the routes are added and the primary address, SNI and ports (what apps older
 // than v0.14 use) are the first route's. A relay-only user never gets the foreign's
@@ -62,6 +66,9 @@ func TokenFor(base pairing.Token, u config.User, direct *pairing.Route, relays [
 	base.Routes = RoutesFor(u, direct, relays)
 	if len(base.Routes) == 0 {
 		if u.Routes == config.RoutesRelay {
+			if len(relays) > 0 {
+				return pairing.Token{}, ErrNoRelayAssigned
+			}
 			return pairing.Token{}, ErrNoRelayRoute
 		}
 		return base, nil
