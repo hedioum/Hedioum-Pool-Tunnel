@@ -283,7 +283,9 @@ unchanged.
   smaller sample) is flagged for good: no new streams at once; a few seconds on (random) a fresh pipe is dialed, and only then does
   the flagged one drain, closing once its streams end. New streams prefer pipes known
   clean, then young ones; when none has room, a fresh pipe is dialed for the stream
-  (used if it is up within 0.4 s; at most 4 a minute, at random gaps); an idle pipe that carried under 3 MB by 20 s old retires on the
+  (the stream waits for it about as
+  long as a dial takes on that line, 0.4 to 1.5 s, and only when every other pipe is an old
+  one never proven clean; at most 4 a minute, at random gaps); an idle pipe that carried under 3 MB by 20 s old retires on the
   short (random, minutes) lifetime of the other mimics. The flag holds for every pool;
   the rest for the apps' pipes too.
 - The relay runs the foreign's sandboxed unit, with no egress rules: it never reaches the
