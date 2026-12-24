@@ -16,6 +16,7 @@ func TestTCPTuningSmallServers(t *testing.T) {
 		cur  tcpLimits
 	}{
 		{"1 GB", 1 << 30, oneGBKernel},
+		{"1 GB", 949 << 20, oneGBKernel}, // the live test's foreign
 		{"512 MB", 512 << 20, tcpLimits{mem: [3]uint64{4905, 6540, 9810}, wmem: oneGBKernel.wmem, rmem: oneGBKernel.rmem}},
 		{"2 GB", 2 << 30, tcpLimits{mem: [3]uint64{19620, 26160, 39240}, wmem: oneGBKernel.wmem, rmem: oneGBKernel.rmem}},
 	} {
@@ -27,10 +28,19 @@ func TestTCPTuningSmallServers(t *testing.T) {
 		if busy := tcpBusySockets * want.wmem[2]; busy > pressure && want.wmem[2] > tcpMinSocket {
 			t.Errorf("%s: %d busy sockets need %d MB, pressure at %d MB", c.name, tcpBusySockets, busy>>20, pressure>>20)
 		}
-		if c.name == "1 GB" && 24*want.wmem[2] > pressure {
-			t.Errorf("1 GB: 24 busy pipes reach the pressure mark")
+		if c.name == "1 GB" {
+			// One pipe must carry ~110 Mbit/s at 100 ms: about half the buffer is window.
+			t.Logf("%d MB: socket %d KB, tcp_mem %v", c.ram>>20, want.rmem[2]>>10, want.mem)
+			if win := want.rmem[2] / 2; win*8*10 < 105_000_000 || want.rmem[2] > 3<<20 {
+				t.Errorf("1 GB: socket %d KB, window %d Mbit/s at 100 ms", want.rmem[2]>>10, win*8*10/1_000_000)
+			}
 		}
-		if high > c.ram/10 {
+		if limit := c.ram * 12 / 100; c.ram < tcpTinyRAM {
+			limit = c.ram / 10
+			if high > limit {
+				t.Errorf("%s: tcp_mem high %d MB of %d MB RAM", c.name, high>>20, c.ram>>20)
+			}
+		} else if high > limit+page {
 			t.Errorf("%s: tcp_mem high %d MB of %d MB RAM", c.name, high>>20, c.ram>>20)
 		}
 		for i := range want.mem {

@@ -90,6 +90,8 @@ type NodePool struct {
 	onDemandAt     []time.Time  // on-demand fresh dials in the last minute (ondemand.go)
 	onDemandNext   time.Time    // the next may not start before this
 	growNext       time.Time    // growOnLoad adds no pipe before this (watchCaps only)
+	fresh          *freshDial   // the on-demand dial under way, if any (ondemand.go)
+	dialTook       atomic.Int64 // the recent dial and handshake, smoothed, in ns
 	retired        []time.Time  // when health.go replaced a pipe, the last hour; under mu
 }
 
@@ -757,8 +759,10 @@ func (np *NodePool) dialPipe() (*YamuxSession, bool) {
 	if full {
 		return nil, true // no slot: draining pipes still carry streams (not a failure)
 	}
+	began := time.Now()
 	rawYamuxSession, mimicType, err := np.dialer()
 	if err == nil && rawYamuxSession != nil {
+		np.noteDial(time.Since(began))
 
 		// Initialize with our customized Chaos Wrapper (Token Bucket + protocol-aware
 		// retirement budget are rolled inside).

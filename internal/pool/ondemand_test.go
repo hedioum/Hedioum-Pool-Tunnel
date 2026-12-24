@@ -2,6 +2,8 @@ package pool
 
 import (
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,5 +208,72 @@ func TestIdleHourDials(t *testing.T) {
 	}
 	if before <= after {
 		t.Fatalf("the sync no longer dialing changed nothing: %d then %d", before, after)
+	}
+}
+
+// After an idle spell every pipe is aged and unproven: a page's twenty streams at once
+// wait for one fresh pipe, together, about 1.5 times the pool's recent dial (400 ms to
+// 1.5 s), and land on it. The dial is one, and the burst waits once.
+func TestBurstWaitsOnceForAFreshPipe(t *testing.T) {
+	for _, d := range []time.Duration{100 * time.Millisecond, 500 * time.Millisecond, 1200 * time.Millisecond} {
+		np, pipes := onDemandPool(t, 2)
+		np.noteDial(d) // what the pool measured before
+		var dials atomic.Int32
+		np.dialer = func() (*yamux.Session, string, error) {
+			dials.Add(1)
+			time.Sleep(d)
+			return fakeDialer()
+		}
+		wait := np.freshWait()
+		if want := min(max(d*3/2, OnDemandWait), OnDemandWaitMax); wait != want {
+			t.Fatalf("%v: waits %v, want %v", d, wait, want)
+		}
+		began := time.Now()
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				st, err := np.getStreamFor("")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				t.Cleanup(func() { st.Close() })
+			}()
+		}
+		wg.Wait()
+		took := time.Since(began)
+		fresh := freshOf(np, pipes)
+		if dials.Load() != 1 || fresh == nil {
+			t.Fatalf("%v: %d dials", d, dials.Load())
+		}
+		if took > wait+300*time.Millisecond {
+			t.Errorf("%v: the burst took %v, more than one wait (%v)", d, took, wait)
+		}
+		if d*3/2 <= OnDemandWaitMax && fresh.ActiveStreams() != 20 {
+			t.Errorf("%v: %d of 20 streams on the fresh pipe", d, fresh.ActiveStreams())
+		}
+	}
+}
+
+// No wait when a young or known-clean pipe is there, even with a slow dial: a clean
+// pipe without room gets the dial started, but the stream does not wait for it.
+func TestNoWaitBesideAGoodPipe(t *testing.T) {
+	np, pipes := onDemandPool(t, 2)
+	np.noteDial(time.Second)
+	np.dialer = func() (*yamux.Session, string, error) { time.Sleep(time.Second); return fakeDialer() }
+	pipes[1].health.clean.Store(true)
+	pipes[1].setLoad(1e6) // known clean, but full
+	np.capAdaptive = false
+	pipes[1].recentOpens.Store(0)
+	began := time.Now()
+	st, err := np.getStreamFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if took := time.Since(began); took > 200*time.Millisecond {
+		t.Fatalf("waited %v beside a clean pipe", took)
 	}
 }
