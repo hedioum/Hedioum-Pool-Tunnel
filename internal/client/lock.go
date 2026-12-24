@@ -45,6 +45,8 @@ const (
 	// The engine runs in a group of its own, unused by macOS, so that the lock can tell
 	// its direct connections from those of every other root process.
 	engineGroup = 61953
+	// serviceUID is the user the service (helper, launchd daemon) runs as: root.
+	serviceUID = 0
 )
 
 // NewLock keeps its state in dir.
@@ -73,12 +75,23 @@ pass out quick inet proto udp from any port 68 to any port 67 no state
 	if s.Tun != "" { // by full name: macOS does not match a bare "utun"
 		fmt.Fprintf(&b, "pass out quick on %s all no state\n", s.Tun)
 	}
-	v4, v6 := s.byFamily()
+	v4, v6 := split(s.addrs())
 	if len(v4) > 0 {
 		fmt.Fprintf(&b, "pass out quick inet proto tcp from any to { %s } no state\n", strings.Join(v4, " "))
 	}
 	if len(v6) > 0 {
 		fmt.Fprintf(&b, "pass out quick inet6 proto tcp from any to { %s } no state\n", strings.Join(v6, " "))
+	}
+	// The direct route's addresses while another is in use: only the service's own
+	// connections (the helper dials them for the owner's server changes, as root), so
+	// no app of the logged-in user reaches the server outside the tunnel.
+	if a4, a6 := split(s.adminOnly()); len(a4)+len(a6) > 0 {
+		if len(a4) > 0 {
+			fmt.Fprintf(&b, "pass out quick inet proto tcp from any to { %s } user %d no state\n", strings.Join(a4, " "), serviceUID)
+		}
+		if len(a6) > 0 {
+			fmt.Fprintf(&b, "pass out quick inet6 proto tcp from any to { %s } user %d no state\n", strings.Join(a6, " "), serviceUID)
+		}
 	}
 	if s.Direct { // the engine makes these connections itself
 		fmt.Fprintf(&b, "pass out quick inet proto { tcp udp } all group %d no state\n", engineGroup)
@@ -146,8 +159,11 @@ func (s lockState) checkAddrs() error {
 }
 
 // v4 and v6 are the addresses of each family, as rule text.
-func (s lockState) byFamily() (v4, v6 []string) {
-	for _, a := range s.allowed() {
+func (s lockState) byFamily() (v4, v6 []string) { return split(s.allowed()) }
+
+// split sorts addresses by family, as strings.
+func split(list []netip.Addr) (v4, v6 []string) {
+	for _, a := range list {
 		if a.Is4() {
 			v4 = append(v4, a.String())
 		} else {
@@ -155,6 +171,21 @@ func (s lockState) byFamily() (v4, v6 []string) {
 		}
 	}
 	return v4, v6
+}
+
+// adminOnly is the Admin addresses that are not also the route's in use.
+func (s lockState) adminOnly() []netip.Addr {
+	route := map[netip.Addr]bool{}
+	for _, a := range s.addrs() {
+		route[a] = true
+	}
+	var out []netip.Addr
+	for _, a := range s.allowed() {
+		if !route[a] {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // same reports whether o is the lock s describes.

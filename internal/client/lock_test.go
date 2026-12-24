@@ -270,3 +270,33 @@ func TestLockAdminChecked(t *testing.T) {
 		t.Fatal("an unusable admin address was taken")
 	}
 }
+
+// On macOS the direct route's addresses kept for the owner's server changes (Admin) are
+// let out only for the service's own connections (root, as the helper runs), not for
+// every app; the route in use stays as it was. An Admin address that is also the
+// route's is not repeated.
+func TestPFAdminRuleScoped(t *testing.T) {
+	s := lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1", "2001:db8::1"},
+		Admin: []string{"203.0.113.9", "198.51.100.1", "2001:db8::9"}, Tun: "utun7"}
+	r := s.rules()
+	for _, want := range []string{
+		"pass out quick inet proto tcp from any to { 198.51.100.1 } no state\n",
+		"pass out quick inet6 proto tcp from any to { 2001:db8::1 } no state\n",
+		"pass out quick inet proto tcp from any to { 203.0.113.9 } user 0 no state\n",
+		"pass out quick inet6 proto tcp from any to { 2001:db8::9 } user 0 no state\n",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("missing %q in\n%s", want, r)
+		}
+	}
+	if strings.Count(r, "203.0.113.9") != 1 || strings.Count(r, "198.51.100.1") != 1 {
+		t.Errorf("an address in two rules:\n%s", r)
+	}
+	if strings.Index(r, "user 0") > strings.Index(r, "block return out quick all") {
+		t.Error("the admin rule comes after the final block")
+	}
+	s.Admin = nil
+	if strings.Contains(s.rules(), "user 0") {
+		t.Error("an admin rule without admin addresses")
+	}
+}
