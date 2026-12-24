@@ -364,6 +364,17 @@ func (hm *HubManager) GetStreamTCPFor(nodeAlias, tag string) (net.Conn, error) {
 	return hm.wrapped(np.tcp.getStreamFor(tag))
 }
 
+// GetStreamControl is GetStreamTCP for a small control stream (a relay's key sync, an
+// app's account, version or device question): it never dials a fresh pipe for itself
+// (onDemand), so an idle pool does not churn on them.
+func (hm *HubManager) GetStreamControl(nodeAlias string) (net.Conn, error) {
+	np, err := hm.lookup(nodeAlias)
+	if err != nil {
+		return nil, err
+	}
+	return hm.wrapped(np.tcp.getStream("", true))
+}
+
 // GetStreamUDPFor is GetStreamUDP for a stream of tag. While the UDP sub-pool has no
 // pipe (its first dial failed, or it lost them all) the stream rides a TCP pipe and
 // the UDP sub-pool dials at once: a call or a DNS question does not wait for the
@@ -402,9 +413,12 @@ const openTries = 3
 func (np *NodePool) getStreamLeastLoaded() (net.Conn, error) { return np.getStreamFor("") }
 
 // getStreamFor is getStreamLeastLoaded for a stream that counts under tag.
-func (np *NodePool) getStreamFor(tag string) (net.Conn, error) {
+func (np *NodePool) getStreamFor(tag string) (net.Conn, error) { return np.getStream(tag, false) }
+
+// getStream is getStreamFor; a control stream never asks for a fresh pipe.
+func (np *NodePool) getStream(tag string, control bool) (net.Conn, error) {
 	var tried []*YamuxSession
-	if fresh := np.onDemand(tag); fresh != nil {
+	if fresh := np.onDemand(tag, control); fresh != nil {
 		fresh.asked()
 		began := time.Now()
 		s, err := fresh.openStreamTagged(tag)

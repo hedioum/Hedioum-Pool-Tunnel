@@ -81,6 +81,9 @@ func launch(cfg *config.AppConfig, version, stateDir, certDir string, timing syn
 			if udp {
 				return hubs.GetStreamUDPFor(alias, user)
 			}
+			if user == "" { // the key sync: a control stream
+				return hubs.GetStreamControl(alias)
+			}
 			return hubs.GetStreamTCPFor(alias, user)
 		}
 		r.AddUpstream(alias, open, cachePath(stateDir, alias), func(n int) {

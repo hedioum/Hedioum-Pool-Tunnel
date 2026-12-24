@@ -27,10 +27,18 @@ var (
 	OnDemandBusyMbps = 5.0
 )
 
+// onDemandNow is the clock of onDemand's caps, replaced in tests.
+var onDemandNow = time.Now
+
 // onDemand dials a fresh pipe for a new stream of tag when no good pipe has room, and
-// returns it if it is up within OnDemandWait (nil otherwise).
-func (np *NodePool) onDemand(tag string) *YamuxSession {
-	now := time.Now()
+// returns it if it is up within OnDemandWait (nil otherwise). Not for a control stream
+// (small and short: it would only make an idle pool churn), nor in a UDP sub-pool
+// (calls and DNS: little to send, nothing for the dropper to slow down much).
+func (np *NodePool) onDemand(tag string, control bool) *YamuxSession {
+	if control || np.label == "udp" {
+		return nil
+	}
+	now := onDemandNow()
 	np.mu.Lock()
 	if !np.lossWatch || np.stopped() || !np.freshDueLocked(now) || np.goodRoomLocked(now, tag) {
 		np.mu.Unlock()

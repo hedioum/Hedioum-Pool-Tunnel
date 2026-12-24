@@ -58,7 +58,7 @@ func (h *LocalHub) Admin(ctx context.Context, req users.AdminRequest) (users.Adm
 }
 
 func (h *LocalHub) ask(ctx context.Context, q func(net.Conn) error) error {
-	s, err := h.cur.Load().mgr.GetStreamTCP(h.node.Alias)
+	s, err := h.cur.Load().mgr.GetStreamControl(h.node.Alias)
 	if err != nil {
 		return err
 	}

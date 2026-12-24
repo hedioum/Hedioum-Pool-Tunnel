@@ -105,7 +105,7 @@ func (h *LocalHub) Speedtest(dir byte, seconds uint16) (net.Conn, error) {
 // ServerVersion asks the server for its protocol and release, inside the tunnel. A
 // server from before the question closes the stream: that is protocol 1, no release.
 func (h *LocalHub) ServerVersion(ctx context.Context) (protocol int, release string, err error) {
-	s, err := h.cur.Load().mgr.GetStreamTCP(h.node.Alias)
+	s, err := h.cur.Load().mgr.GetStreamControl(h.node.Alias)
 	if err != nil {
 		return 0, "", err
 	}

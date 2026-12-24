@@ -149,3 +149,62 @@ func TestGrowOnLoad(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+// An idle hour of a relay's pool (4 SSH pipes, a key sync every 15 s, nothing else), on
+// a fake clock: the control streams dial nothing, so the pool dials only what the
+// pipes' lifetimes need (an idle pipe that carried under EarlyBytes retires on the
+// other mimics' 5-60 min lifetime). Before, every sync could ask for a fresh pipe.
+func TestIdleHourDials(t *testing.T) {
+	run := func(control bool) (dials int) {
+		np := &NodePool{Alias: "n", label: "tcp", shutdown: make(chan struct{}), lossWatch: true, capAdaptive: true,
+			minConnections: 4, maxConnections: 24, lifecycle: NewLifecyclePolicy("idle-hour"), gate: newDialGate(2, userDialMaxWait)}
+		newPipe := func() *YamuxSession {
+			s := pipePair(t)
+			s.retireAfter, s.byteBudget = 8*time.Hour, 0 // an SSH pipe's
+			return s
+		}
+		for range 4 {
+			np.sessions = append(np.sessions, newPipe())
+		}
+		np.dialer = func() (*yamux.Session, string, error) { dials++; return fakeDialer() }
+		clock := time.Now()
+		old := onDemandNow
+		onDemandNow = func() time.Time { return clock }
+		defer func() { onDemandNow = old }()
+		const step = 15 * time.Second
+		for range int(time.Hour / step) {
+			clock = clock.Add(step)
+			np.mu.Lock()
+			for _, s := range np.sessions { // the pipes age by one step
+				s.bornAt = s.bornAt.Add(-step)
+			}
+			np.recycleLate(time.Now())
+			var kept []*YamuxSession
+			for _, s := range np.sessions {
+				if s.IsActive() && s.ShouldRetire() {
+					s.Close()
+					dials++ // the watchdog replaces it
+					kept = append(kept, newPipe())
+					continue
+				}
+				kept = append(kept, s)
+			}
+			np.sessions = kept
+			np.mu.Unlock()
+			st, err := np.getStream("", control) // the key sync
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Close()
+		}
+		return dials
+	}
+	before, after := run(false), run(true)
+	t.Logf("dials in an idle hour: %d with on-demand dials for the sync, %d without", before, after)
+	if after > 4*int(time.Hour/auxMinLifetime) {
+		t.Fatalf("%d dials in an idle hour", after)
+	}
+	if before <= after {
+		t.Fatalf("the sync no longer dialing changed nothing: %d then %d", before, after)
+	}
+}
