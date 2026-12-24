@@ -1,0 +1,151 @@
+package pool
+
+import (
+	"net"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/yamux"
+)
+
+// onDemandPool is a pool of n old pipes that carried little (perhaps marked), whose
+// dialer the test sets.
+func onDemandPool(t *testing.T, n int) (*NodePool, []*YamuxSession) {
+	t.Helper()
+	np, pipes, _ := healthPool(t, n)
+	np.lossWatch = true
+	np.minConnections, np.maxConnections = 1, 8
+	np.gate = newDialGate(2, userDialMaxWait)
+	for _, p := range pipes {
+		p.bornAt = time.Now().Add(-time.Minute)
+	}
+	return np, pipes
+}
+
+func freshOf(np *NodePool, old []*YamuxSession) *YamuxSession {
+	np.mu.RLock()
+	defer np.mu.RUnlock()
+	for _, s := range np.sessions {
+		found := false
+		for _, o := range old {
+			found = found || o == s
+		}
+		if !found {
+			return s
+		}
+	}
+	return nil
+}
+
+// A new stream with no clean or young pipe to go to gets a fresh pipe; the next one,
+// within the gap, gets no new dial but goes to that young pipe.
+func TestNewStreamGetsAFreshPipe(t *testing.T) {
+	np, pipes := onDemandPool(t, 2)
+	np.dialer = fakeDialer
+	st, err := np.getStreamFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	fresh := freshOf(np, pipes)
+	if fresh == nil || fresh.ActiveStreams() != 1 {
+		t.Fatalf("the stream did not take a fresh pipe: %v", fresh)
+	}
+	st2, err := np.getStreamFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	if n := len(np.sessions); n != 3 || fresh.ActiveStreams() != 2 {
+		t.Fatalf("%d pipes, %d streams on the fresh one", n, fresh.ActiveStreams())
+	}
+}
+
+// A pipe known clean with room takes the stream: no dial.
+func TestCleanPipeNeedsNoFreshDial(t *testing.T) {
+	np, pipes := onDemandPool(t, 2)
+	np.dialer = func() (*yamux.Session, string, error) { t.Error("dialed"); return nil, "", net.ErrClosed }
+	pipes[1].health.clean.Store(true)
+	st, err := np.getStreamFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if pipes[1].ActiveStreams() != 1 {
+		t.Fatal("the clean pipe did not take the stream")
+	}
+}
+
+// A fresh pipe slower than OnDemandWait: the stream goes to an existing pipe at once,
+// and the fresh one still joins the pool. The dials are capped a minute.
+func TestSlowFreshPipeAndCap(t *testing.T) {
+	np, pipes := onDemandPool(t, 1)
+	release := make(chan struct{})
+	np.dialer = func() (*yamux.Session, string, error) {
+		<-release
+		return fakeDialer()
+	}
+	began := time.Now()
+	st, err := np.getStreamFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if took := time.Since(began); took > OnDemandWait+time.Second || pipes[0].ActiveStreams() != 1 {
+		t.Fatalf("took %v; streams on the old pipe %d", took, pipes[0].ActiveStreams())
+	}
+	close(release)
+	for range 500 {
+		if freshOf(np, pipes) != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if freshOf(np, pipes) == nil {
+		t.Fatal("the fresh pipe never joined")
+	}
+	np.mu.Lock()
+	np.onDemandAt = nil
+	for range OnDemandPerMinute {
+		np.onDemandAt = append(np.onDemandAt, time.Now())
+	}
+	np.onDemandNext = time.Time{}
+	due := np.freshDueLocked(time.Now())
+	np.mu.Unlock()
+	if due {
+		t.Fatal("more fresh dials than the minute's cap")
+	}
+}
+
+// An adaptive-cap pool grows when its pipes are loaded, not only when one is at its
+// cap; an idle one does not.
+func TestGrowOnLoad(t *testing.T) {
+	np, pipes, _ := healthPool(t, 4)
+	np.capAdaptive, np.minConnections, np.maxConnections = true, 4, 24
+	np.gate = newDialGate(2, userDialMaxWait)
+	dialed := make(chan struct{}, 4)
+	np.dialer = func() (*yamux.Session, string, error) { dialed <- struct{}{}; return fakeDialer() }
+	np.growOnLoad(time.Now())
+	select {
+	case <-dialed:
+		t.Fatal("an idle pool grew")
+	case <-time.After(100 * time.Millisecond):
+	}
+	for _, p := range pipes {
+		p.setLoad(45) // 180 Mbit/s over four pipes, none near its cap
+	}
+	np.growOnLoad(time.Now())
+	for range 2 {
+		select {
+		case <-dialed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a loaded pool did not grow by two")
+		}
+	}
+	np.growOnLoad(time.Now()) // within the pause: nothing more
+	select {
+	case <-dialed:
+		t.Fatal("grew again within the pause")
+	case <-time.After(200 * time.Millisecond):
+	}
+}

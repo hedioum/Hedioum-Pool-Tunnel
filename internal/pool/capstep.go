@@ -2,6 +2,7 @@ package pool
 
 import (
 	"log/slog"
+	"math/rand"
 	"time"
 )
 
@@ -100,7 +101,61 @@ func (np *NodePool) watchCaps() {
 			}
 			s.stepCap(dt)
 		}
+		np.growOnLoad(now)
 	}
+}
+
+// Growth of an adaptive-cap pool (a relay's to its foreign) under load, looked at once a
+// second: it adds a pipe when the pipes that take new streams carry GrowMbps each on
+// average, hold GrowStreams streams each, or one of them is near its top cap; two when
+// the load is twice that. A random pause of GrowPauseMin-GrowPauseMax follows each
+// addition. Idle pipes above the minimum drain again (the watchdog's scale-down).
+var (
+	GrowMbps     = 20.0
+	GrowStreams  = 3.0
+	GrowPauseMin = 1500 * time.Millisecond
+	GrowPauseMax = 3 * time.Second
+)
+
+// growOnLoad adds pipes as GrowMbps says. Only watchCaps calls it.
+func (np *NodePool) growOnLoad(now time.Time) {
+	if now.Before(np.growNext) || np.dialing.Load() > 0 {
+		return
+	}
+	np.mu.RLock()
+	active, usable, streams, load, near := 0, 0, 0, 0.0, false
+	top := float64(CapLadder[len(CapLadder)-1].Base) * bytesPerCapMbps * 8 / 1e6
+	for _, s := range np.sessions {
+		if s.IsClosed() || !s.IsActive() {
+			continue
+		}
+		active++
+		if s.health.avoid.Load() {
+			continue
+		}
+		usable++
+		streams += s.ActiveStreams()
+		l := s.getLoad()
+		load += l
+		near = near || l >= 0.8*top
+	}
+	maxConns := np.maxConnections
+	np.mu.RUnlock()
+	if usable == 0 || active >= maxConns {
+		return
+	}
+	perPipe := load / float64(usable)
+	if !near && perPipe < GrowMbps && float64(streams)/float64(usable) < GrowStreams {
+		return
+	}
+	n := 1
+	if perPipe >= 2*GrowMbps && active+1 < maxConns {
+		n = 2
+	}
+	np.growNext = now.Add(GrowPauseMin + time.Duration(rand.Int63n(int64(max(GrowPauseMax-GrowPauseMin, 1)))))
+	slog.Info("scaling up on load", "node", np.Alias, "pool", np.label, "active", active, "max", maxConns,
+		"mbps_per_pipe", int(perPipe), "streams", streams, "adding", n)
+	np.spawnDials(n)
 }
 
 // stepCap runs the policy for one pipe over the last dt. Only watchCaps calls it.

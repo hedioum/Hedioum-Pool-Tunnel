@@ -85,7 +85,6 @@ func launch(cfg *config.AppConfig, version, stateDir, certDir string, timing syn
 		}
 		r.AddUpstream(alias, open, cachePath(stateDir, alias), func(n int) {
 			hubs.SetUDPSize(alias, pool.RelayUDPPipes(n), pool.RelayUDPMax)
-			hubs.SetRelayTCPUsers(alias, n)
 		})
 		lo, hi := hubs.TCPSizes(alias) // in force: a relay's adaptive pool may keep more than the node asks
 		slog.Info("relay upstream", "upstream", alias, "endpoints", len(node.Endpoints), "adaptive_cap", node.AdaptiveMbps,

@@ -306,35 +306,18 @@ func TestBurstsSpreadOverThePipes(t *testing.T) {
 	}
 }
 
-// A relay's TCP sub-pool to its foreign: 4 idle pipes, growing under load to 12, one
-// more for every two users online, at most 24; a fixed cap keeps the node's sizes.
-func TestRelayTCPPipes(t *testing.T) {
-	for users, want := range map[int]int{0: 12, 1: 12, 2: 13, 10: 17, 24: 24, 100: 24, -1: 12} {
-		if got := RelayTCPPipes(users); got != want {
-			t.Errorf("RelayTCPPipes(%d) = %d, want %d", users, got, want)
-		}
-	}
+// A relay's TCP sub-pool to its foreign: 4 idle pipes, growing under load to 24 (or the
+// node's maximum if larger); a fixed cap keeps the node's sizes.
+func TestRelayTCPSizes(t *testing.T) {
 	dial := func() (*yamux.Session, string, error) { return nil, "", net.ErrClosed }
 	hm := NewHubManager()
 	defer hm.Close()
 	hm.RegisterRelayNode(config.ForeignNode{Alias: "a", AuthToken: "k", MinConnections: 6, MaxConnections: 20, AdaptiveMbps: true}, dial)
+	hm.RegisterRelayNode(config.ForeignNode{Alias: "b", AuthToken: "k", MinConnections: 2, MaxConnections: 30, AdaptiveMbps: true}, dial)
 	hm.RegisterRelayNode(config.ForeignNode{Alias: "f", AuthToken: "k", MinConnections: 6, MaxConnections: 20, BandwidthLimitMbps: 50}, dial)
-	if lo, hi := hm.TCPSizes("a"); lo != 4 || hi != 20 {
-		t.Fatalf("adaptive relay pool %d/%d, want 4/20", lo, hi)
-	}
-	if lo, hi := hm.pools["f"].tcp.sizes(); lo != 6 || hi != 20 {
-		t.Fatalf("a fixed cap's pool %d/%d, want its own 6/20", lo, hi)
-	}
-	hm.SetRelayTCPUsers("a", 20)
-	if lo, hi := hm.pools["a"].tcp.sizes(); lo != 4 || hi != 22 {
-		t.Fatalf("20 users online: %d/%d, want 4/22", lo, hi)
-	}
-	hm.SetRelayTCPUsers("a", 0)
-	if _, hi := hm.pools["a"].tcp.sizes(); hi != 20 {
-		t.Fatalf("no users: max %d, want the node's 20", hi)
-	}
-	hm.SetRelayTCPUsers("f", 10) // not adaptive: unchanged
-	if lo, hi := hm.pools["f"].tcp.sizes(); lo != 6 || hi != 20 {
-		t.Fatalf("a fixed cap's pool changed: %d/%d", lo, hi)
+	for alias, want := range map[string][2]int{"a": {4, 24}, "b": {2, 30}, "f": {6, 20}} {
+		if lo, hi := hm.TCPSizes(alias); lo != want[0] || hi != want[1] {
+			t.Errorf("%s: %d/%d, want %v", alias, lo, hi, want)
+		}
 	}
 }

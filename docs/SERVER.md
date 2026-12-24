@@ -230,8 +230,8 @@ unchanged.
   with the public address, or set `--host` on the foreign to the name or address the apps
   can reach. Forward the relay's mimic ports from the public address to the box.
 - **The pool to the foreign:** 4 pipes when idle (`--min`, at most 4 with the adaptive cap),
-  growing under load to 12, one more for every two users online, at most 24 (`--max`
-  raises it); the per-pipe cap adapts to the load (32±8, 60±15, then 90±20 Mbit/s, a step
+  growing under load (pipes carrying 20 Mbit/s or 3 streams each on average) to 24
+  (`--max` raises it); the per-pipe cap adapts to the load (32±8, 60±15, then 90±20 Mbit/s, a step
   after 2 s at the cap; one step down per 90 s idle, never below 32), or set a fixed one
   with `--cap MBPS`. A relay's pipes run between two datacenters, a path watched far less
   than a home line, so they favour speed; the apps' own pools and hubs keep their rules.
@@ -260,7 +260,8 @@ unchanged.
   in its first seconds. A pipe that loses 11% or more over 2 MB is flagged for good: no new
   streams at once; a few seconds on (random) a fresh pipe is dialed, and only then does
   the flagged one drain, closing once its streams end. New streams prefer pipes known
-  clean, then young ones; an idle pipe that carried under 3 MB by 20 s old retires on the
+  clean, then young ones; when none has room, a fresh pipe is dialed for the stream
+  (used if it is up within 0.4 s; at most 4 a minute, at random gaps); an idle pipe that carried under 3 MB by 20 s old retires on the
   short (random, minutes) lifetime of the other mimics. The flag holds for every pool;
   the rest for the apps' pipes too.
 - The relay runs the foreign's sandboxed unit, with no egress rules: it never reaches the
