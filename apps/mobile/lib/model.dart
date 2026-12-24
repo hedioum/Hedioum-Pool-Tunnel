@@ -15,11 +15,56 @@ class Server {
       address = j['address'] ?? '',
       domain = j['domain'],
       setup = j['setup'] ?? false,
-      seen = j['seen'] == null ? null : ServerVer(j['seen']);
+      seen = j['seen'] == null ? null : ServerVer(j['seen']),
+      routes = [for (final r in j['routes'] ?? []) ServerRoute(r)],
+      route = (j['route'] as String?)?.isNotEmpty == true ? j['route'] : ServerRoute.auto;
   final String id, name, address;
   final String? domain;
   final bool setup; // this app installed it, so it can update it
   final ServerVer? seen; // what it said about itself last time
+  final List<ServerRoute> routes; // the ways to it; empty (an older service): the direct one
+  final String route; // the user's choice: 'auto', 'direct' or 'relay:NAME'
+
+  /// Whether some way to it goes through a relay.
+  bool get hasRelays => routes.any((r) => r.relay);
+
+  /// Whether there is a way to choose: more than one route.
+  bool get choosesRoute => routes.length > 1;
+
+  /// The server's own address, for changes of the server (the tunnel's direct route,
+  /// then SSH): the direct route's, or the token's for an older service. Empty when every
+  /// route is a relay: the owner manages the server over its direct route.
+  String get ownAddress {
+    if (routes.isEmpty) return address;
+    for (final r in routes) {
+      if (!r.relay) return r.address;
+    }
+    return '';
+  }
+
+  /// Whether every route is a relay: no change of the server from this token.
+  bool get relayOnly => routes.isNotEmpty && ownAddress.isEmpty;
+}
+
+/// One way to reach a server: the server itself, or a relay inside Iran; see
+/// internal/pairing/token.go.
+class ServerRoute {
+  ServerRoute(Map<String, dynamic> j)
+    : kind = j['kind'] ?? direct,
+      name = j['name'] ?? '',
+      host = j['host'] ?? '',
+      ips = [for (final a in j['ips'] ?? []) a as String];
+  final String kind, name, host;
+  final List<String> ips; // tried after host
+
+  /// What to dial or log in to: the host, else its first address.
+  String get address => host.isNotEmpty ? host : (ips.isNotEmpty ? ips.first : '');
+
+  static const auto = 'auto', direct = 'direct';
+  bool get relay => kind == 'relay';
+
+  /// What the service calls it in the "route" command: 'direct' or 'relay:NAME'.
+  String get key => relay ? 'relay:$name' : direct;
 }
 
 /// What a server says about itself inside the tunnel; see internal/client/compat.go.
@@ -142,6 +187,9 @@ class Status {
   final ServerJob? serverJob; // the last update or restart of a server through the tunnel
   final ServerVer? serverVer; // of the connected server
 
+  /// The way the tunnel goes now, or is being tried; null before v0.14.
+  ServerRoute? get route => json['route'] == null ? null : ServerRoute(json['route']);
+
   String get state => json['state'] ?? 'disconnected';
   String? get code => json['code'];
   String? get error => json['error'];
@@ -156,6 +204,7 @@ class Status {
   int? get txPackets => json['tx_packets'];
   int? get serverPing => json['ping']?['server'];
   int? get realPing => json['ping']?['real'];
+  int? get relayPing => json['ping']?['relay']; // on a relay route: to the relay and back
   int get reconnects => json['reconnects'] ?? 0;
   int? get lastDrop => json['last_drop'];
   int? get since => json['since'];

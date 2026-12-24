@@ -82,6 +82,42 @@ struct Server: Codable, Identifiable, Equatable {
     var domain: String?
     var setup: Bool?  // this app installed it, so it can update it
     var seen: ServerVer?  // what it said about itself last time
+    var routes: [ServerRoute]?  // the ways to it; none (an older service): the direct one
+    var route: String?  // the user's choice: "auto", "direct" or "relay:NAME"
+
+    /// The Route setting, auto when the service does not say.
+    var routeSetting: String { (route ?? "").isEmpty ? "auto" : route! }
+    /// Whether some way to it goes through a relay.
+    var hasRelays: Bool { (routes ?? []).contains { $0.relay } }
+    /// Whether there is a way to choose: more than one route.
+    var choosesRoute: Bool { (routes ?? []).count > 1 }
+    /// The server's own address, for changes of the server (the tunnel's direct route,
+    /// then SSH): the direct route's, or the token's for an older service. Empty when every
+    /// route is a relay: the owner manages the server over its direct route.
+    var ownAddress: String {
+        guard let rs = routes, !rs.isEmpty else { return address }
+        return rs.first { !$0.relay }?.address ?? ""
+    }
+    /// Every route is a relay.
+    var relayOnly: Bool { !(routes ?? []).isEmpty && ownAddress.isEmpty }
+    /// The choices of the Route setting: auto, then each route.
+    var routeChoices: [String] { ["auto"] + (routes ?? []).map(\.key) }
+}
+
+/// One way to reach a server: the server itself, or a relay inside Iran; see
+/// internal/pairing/token.go. Every field may be missing, so one odd route never hides
+/// the whole status.
+struct ServerRoute: Codable, Equatable {
+    var kind: String?
+    var name: String?
+    var host: String?
+    var ips: [String]?  // tried after host
+
+    var relay: Bool { kind == "relay" }
+    /// What to dial or log in to: the host, else its first address.
+    var address: String { (host ?? "").isEmpty ? (ips?.first ?? "") : host! }
+    /// What the service calls it in the "route" command: "direct" or "relay:NAME".
+    var key: String { relay ? "relay:" + (name ?? "") : "direct" }
 }
 
 /// One entry point of the server as seen from this Mac.
@@ -105,8 +141,9 @@ struct Place: Codable, Equatable {
 }
 
 struct Ping: Codable, Equatable {
-    var server: Int
+    var server: Int  // through a relay: a question the server itself answers, via the relay
     var real: Int
+    var relay: Int?  // on a relay route: to the relay and back
 }
 
 /// The last speed test, in Mbit/s; see internal/client/speed.go. nil or 0 is not measured.
@@ -149,6 +186,7 @@ struct Status: Codable, Equatable {
     var update: UpdateInfo?
     var serverJob: ServerJob?  // the last update or restart of a server through the tunnel
     var serverVersion: ServerVer?  // of the connected server
+    var route: ServerRoute?  // the way the tunnel goes now, or is being tried
 
     var activeServer: Server? { servers.first { $0.id == active } }
     /// What the active server said about itself, now or last time.
@@ -168,6 +206,7 @@ struct Response: Codable {
     var passcode: String?
     var shared: String?  // the user a shared text belongs to
     var users: [ServerUser]?
+    var relays: [String]?  // the server's relays, by name (a users list)
 }
 
 /// One user of a server, as the service reports it (never with the key).
@@ -181,7 +220,14 @@ struct ServerUser: Codable, Identifiable, Equatable {
     var lastSeen: String?
     var online: Int?
     var state: String?
+    var routes: String?  // nil or "": every route; "relay"; "direct"
+    var relayNames: [String]?  // the relays the user may come through, unless allRelays
+    var allRelays: Bool?
     var id: String { name }
+
+    /// A user an owner's device made for itself, for the relays (owner-<4 hex>; see
+    /// internal/client/personal.go).
+    var personal: Bool { name.range(of: "^owner-[0-9a-f]{4}$", options: .regularExpression) != nil }
 
     var end: Date? { ServerUser.date(expires) }
 
@@ -355,6 +401,8 @@ final class Model: ObservableObject {
     @Published private(set) var tunnelID: String?  // the server updated or restarted through the tunnel
     @Published var viaSsh = false  // the server cannot do it through the tunnel: log in instead
     @Published var tunnelOffer: Server?  // to change through the tunnel, once the owner says yes
+    @Published var relayed = false  // the tunnel ran through a relay when the change began
+    @Published var relayFallback = false  // through a relay, the try through the tunnel failed: SSH to the server
     private var tunnelMisses = 0  // status updates without the job
     private var tunnelSeq: Int?  // the change the page follows
     /// The version Hedioum was updated to since it was last seen, until the notice is closed.
@@ -582,10 +630,13 @@ final class Model: ObservableObject {
     func startUpdate(_ server: Server, restart: Bool = false) {
         guard !settingUp else { return }
         form = ServerForm()
-        form.host = server.address
+        // Changes go to the server itself, never to a relay: its direct route's address.
+        form.host = server.ownAddress
         stage = .form
         setupFailure = nil
         viaSsh = false
+        relayed = status.route?.relay == true
+        relayFallback = false
         updating = true
         restarting = restart
         tunnelOffer = status.activeServer?.id == server.id && status.activeVer?.owner == true ? server : nil
@@ -643,6 +694,7 @@ final class Model: ObservableObject {
 
     private func tunnelEnded(_ ev: SetupEvent) {
         message = nil
+        relayFallback = relayed && ev.code != nil
         if ev.code == "tunnel_unsupported" {
             viaSsh = true
             stage = .form

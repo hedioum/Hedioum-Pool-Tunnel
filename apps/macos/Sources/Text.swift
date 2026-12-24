@@ -38,6 +38,25 @@ struct T {
     /// Kept left to right inside right-to-left text.
     func ltr(_ s: String) -> String { "\u{2066}" + s + "\u{2069}" }
 
+    /// The way the tunnel goes: "Relay · tehran-1" or "Direct".
+    func route(_ r: ServerRoute) -> String { r.relay ? relay(r.name ?? "") : self("Direct", "مستقیم") }
+
+    private func relay(_ name: String) -> String { self("Relay · ", "رله · ") + ltr(name) }
+
+    /// One choice of the Route setting: "auto", "direct" or "relay:NAME".
+    func routeChoice(_ key: String) -> String {
+        switch key {
+        case "auto": return self("Auto (recommended)", "خودکار (پیشنهادی)")
+        case "direct": return self("Direct", "مستقیم")
+        default: return relay(String(key.dropFirst("relay:".count)))
+        }
+    }
+
+    var routeHelp: String {
+        self("Auto picks the route that works and is faster, and sticks to it. Direct goes straight to the server. A relay goes through a server inside Iran.",
+             "خودکار راهی را که کار می‌کند و سریع‌تر است انتخاب می‌کند و روی آن می‌ماند. مستقیم یک‌راست به سرور می‌رود. رله از یک سرور داخل ایران می‌گذرد.")
+    }
+
     func ms(_ v: Int?) -> String { v.map { $0 > 0 ? ltr("\($0) ms") : "—" } ?? "…" }
 
     func portsOk(_ ok: Int, _ all: Int) -> String { self("\(ok) of \(all) ports OK", "\(n(ok)) از \(n(all)) پورت سالم") }
@@ -128,6 +147,9 @@ struct T {
         case "domain_elsewhere": return self("The domain points to another address. Its A record must be this server, with no AAAA record and no CDN proxy (in Cloudflare: gray cloud).",
                                              "این دامنه به آدرس دیگری وصل است. رکورد A باید آی‌پی همین سرور باشد، رکورد AAAA نداشته باشد و پروکسی CDN خاموش باشد (در کلودفلر: ابر خاکستری).") + more
         case "no_cert_port": return self("A certificate needs port 80 or 443, and Hedioum uses neither on this server.", "گرفتن گواهی پورت ۸۰ یا ۴۴۳ می‌خواهد و هدیوم روی این سرور از هیچ‌کدام استفاده نمی‌کند.")
+        case "no_direct_route":
+            return self("This connection has relays only, and a relay never carries changes of the server. The owner updates and restarts the server over its direct route.",
+                        "این اتصال فقط رله دارد و رله هیچ‌وقت تغییرِ سرور را جابه‌جا نمی‌کند. صاحب سرور، سرور را از مسیر مستقیم به‌روز یا ری‌استارت می‌کند.")
         case "setup_reverted": return self("The setup did not pass its test, so it was undone.", "تنظیم سرور از تست رد نشد و تغییرات برگردانده شد.") + more
         case "server_busy": return self("The server changed a moment ago or is still busy with it. Try again in a few minutes.", "سرور همین الان تغییر کرده یا هنوز مشغول آن است. چند دقیقه‌ی دیگر دوباره امتحان کنید.")
         default: return e.error ?? self("The setup failed.", "تنظیم سرور انجام نشد.")
@@ -201,6 +223,12 @@ struct T {
             return self("The server does not answer. Check that it is running. On a public Wi-Fi, disconnect here and sign in to the network first.",
                         "سرور جواب نمی‌دهد. روشن بودن سرور را بررسی کنید. اگر وای‌فای عمومی است، اول اینجا قطع کنید و وارد صفحه‌ی ورود وای‌فای شوید.")
         case "other_vpn": return self("Another VPN is on. Turn it off and try again.", "یک VPN دیگر روشن است. خاموشش کنید و دوباره امتحان کنید.")
+        case "relay_unreachable":
+            return self("The relay does not answer on any port: it may be off or blocked. Hedioum keeps trying; if it lasts, tell the server's owner.",
+                        "رله روی هیچ پورتی جواب نمی‌دهد: ممکن است خاموش یا مسدود باشد. هدیوم دوباره تلاش می‌کند؛ اگر ادامه داشت، به صاحب سرور خبر دهید.")
+        case "relay_no_server":
+            return self("The relay answers, but the server does not answer through it. Hedioum keeps trying; if it lasts, tell the server's owner.",
+                        "رله جواب می‌دهد، ولی سرور از طریق آن جواب نمی‌دهد. هدیوم دوباره تلاش می‌کند؛ اگر ادامه داشت، به صاحب سرور خبر دهید.")
         case "bad_token": return self("The pairing token is not valid.", "توکن اتصال معتبر نیست.")
         case "account_disabled":
             return self("The server's owner has turned this connection off. Ask them to turn it on again.",
@@ -226,6 +254,9 @@ struct T {
         case "share_failed":
             return self("The server could not make a user to share with. Check its log, or update it.",
                         "سرور نتوانست برای اشتراک کاربر بسازد. لاگ سرور را ببینید یا به‌روزش کنید.")
+        case "kill_switch":
+            return self("The kill switch could not block the internet outside the tunnel, so the tunnel stays off. Turn the kill switch off in Settings to connect without it, or save a report and send it.",
+                        "قطع خودکار اینترنت نتوانست اینترنتِ بیرون از تانل را ببندد، برای همین تانل خاموش ماند. برای وصل شدن بدون آن، قطع خودکار را در تنظیمات خاموش کنید، یا گزارش را ذخیره کنید و بفرستید.")
         case "permission": return self("macOS refused the network change. Save a report and send it to support.", "macOS اجازه‌ی تغییر شبکه را نداد. گزارش را ذخیره کنید و بفرستید.")
         default: return text
         }

@@ -71,50 +71,16 @@ func speedProfile(name string) (min, max, bw, jitter int) {
 // cmdSetupForeign writes the foreign (egress) configuration non-interactively.
 func cmdSetupForeign(args []string) {
 	fs := flag.NewFlagSet("setup-foreign", flag.ExitOnError)
-	sshPort := fs.Int("listen-port", pairing.DefaultPorts["ssh"], "SSH mimic public port")
-	decoyPort := fs.Int("decoy-port", 2022, "local decoy sshd port")
-	tlsPort := fs.Int("tls-port", pairing.DefaultPorts["tls"], "TLS mimic public port")
-	smtpPort := fs.Int("smtp-port", pairing.DefaultPorts["smtp"], "SMTP (STARTTLS) mimic public port")
-	imapPort := fs.Int("imap-port", pairing.DefaultPorts["imap"], "IMAP (STARTTLS) mimic public port")
-	smtpsPort := fs.Int("smtps-port", pairing.DefaultPorts["smtps"], "SMTPS (implicit TLS) mimic public port")
-	imapsPort := fs.Int("imaps-port", pairing.DefaultPorts["imaps"], "IMAPS (implicit TLS) mimic public port")
-	daPort := fs.Int("directadmin-port", pairing.DefaultPorts["directadmin"], "DirectAdmin panel mimic port")
-	httpsAltPort := fs.Int("https-alt-port", pairing.DefaultPorts["https-alt"], "alt-HTTPS (implicit TLS) mimic port")
-	dockerPort := fs.Int("docker-port", pairing.DefaultPorts["docker"], "Docker Registry (implicit TLS) mimic port")
-	grafanaPort := fs.Int("grafana-port", pairing.DefaultPorts["grafana"], "Grafana (implicit TLS) mimic port")
-	promPort := fs.Int("prometheus-port", pairing.DefaultPorts["prometheus"], "Prometheus (implicit TLS) mimic port")
-	cpanelPort := fs.Int("cpanel-port", pairing.DefaultPorts["cpanel"], "cPanel (implicit TLS) mimic port")
-	whmPort := fs.Int("whm-port", pairing.DefaultPorts["whm"], "WHM (implicit TLS) mimic port")
-	webmailPort := fs.Int("webmail-port", pairing.DefaultPorts["webmail"], "Webmail (implicit TLS) mimic port")
-	pgPort := fs.Int("postgres-port", pairing.DefaultPorts["postgres"], "PostgreSQL (STARTTLS) mimic port")
-	mysqlPort := fs.Int("mysql-port", pairing.DefaultPorts["mysql"], "MySQL/MariaDB (STARTTLS) mimic port")
-	tlsServerName := fs.String("tls-servername", "", "TLS SNI/CN (optional)")
-	personaFlag := fs.String("persona", "auto", "server persona: auto|cpanel|directadmin|devops (picks a coherent SSH+9 mimic set)")
-	mimics := fs.String("mimics", "", "explicit camouflage set (overrides --persona): comma list or 'all'")
-	domain := fs.String("domain", "", "real domain for a Let's Encrypt cert (recommended; empty = self-signed)")
-	acmeEmail := fs.String("acme-email", "", "Let's Encrypt account email (optional)")
-	decoyStyle := fs.String("decoy-style", "apache", "camouflage persona: apache|directadmin")
+	mf := addMimicFlags(fs)
 	egressMode := fs.String("egress-mode", "ipv4", "egress family: ipv4|ipv6|dual")
 	bindIP := fs.String("egress-bind-ip", "", "optional egress source IP")
 	upstream := addUpstreamFlags(fs, &config.AppConfig{})
-	moveSSH := fs.Bool("move-ssh", false, "relocate OpenSSH to --decoy-port")
-	httpDecoyPort := fs.Int("http-decoy-port", 80, "plaintext web decoy port (0 to disable)")
 	token := fs.String("token", "", "auth token (generated if empty)")
 	force := fs.Bool("force", false, "replace an existing configuration that cannot be read")
 	publicIP := fs.String("public-ip", "", "public IP to embed in the pairing token (auto-detected if empty)")
 	_ = fs.Parse(args)
 
-	switch *decoyStyle {
-	case "apache", "directadmin":
-	default:
-		fail("--decoy-style must be apache or directadmin")
-	}
-
-	for label, p := range map[string]int{"listen-port": *sshPort, "decoy-port": *decoyPort, "tls-port": *tlsPort, "smtp-port": *smtpPort, "imap-port": *imapPort, "smtps-port": *smtpsPort, "imaps-port": *imapsPort} {
-		if err := validPort(p); err != nil {
-			fail("--%s: %v", label, err)
-		}
-	}
+	mf.check()
 	switch *egressMode {
 	case "ipv4", "ipv6", "dual":
 	default:
@@ -135,114 +101,10 @@ func cmdSetupForeign(args []string) {
 	// Choose the mimic set: an explicit --mimics wins (power user); otherwise resolve
 	// a coherent persona (SSH + 9), seeded from the token so the set is deterministic
 	// per server and spreads across personas fleet-wide.
-	var types []string
-	var chosenPersona string
-	if *mimics != "" {
-		var err error
-		if types, err = expandMimics(*mimics); err != nil {
-			fail("--mimics: %v", err)
-		}
-		if cerr := persona.CheckCoherence(types); cerr != nil {
-			color.Yellow("[!] %v (an explicit --mimics set — proceeding anyway).", cerr)
-		}
-	} else {
-		chosenPersona = *personaFlag
-		if chosenPersona == "auto" || chosenPersona == "" {
-			chosenPersona = persona.Auto(tok)
-		} else if !persona.Known(chosenPersona) {
-			fail("--persona must be auto|%s", strings.Join(persona.Names(), "|"))
-		}
-		var err error
-		if types, err = persona.Resolve(chosenPersona, tok); err != nil {
-			fail("--persona: %v", err)
-		}
-	}
-
-	var mimicList []config.MimicListener
-	for _, ty := range types {
-		switch ty {
-		case "ssh":
-			if *sshPort != 22 {
-				color.Yellow("[!] SSH mimic on port %d: most convincing on 22.", *sshPort)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "ssh", Port: *sshPort, Decoy: fmt.Sprintf("127.0.0.1:%d", *decoyPort)})
-		case "tls":
-			mimicList = append(mimicList, config.MimicListener{Type: "tls", Port: *tlsPort, ServerName: *tlsServerName})
-		case "smtp":
-			mimicList = append(mimicList, config.MimicListener{Type: "smtp", Port: *smtpPort, ServerName: *tlsServerName})
-		case "imap":
-			mimicList = append(mimicList, config.MimicListener{Type: "imap", Port: *imapPort, ServerName: *tlsServerName})
-		case "smtps":
-			mimicList = append(mimicList, config.MimicListener{Type: "smtps", Port: *smtpsPort, ServerName: *tlsServerName})
-		case "imaps":
-			mimicList = append(mimicList, config.MimicListener{Type: "imaps", Port: *imapsPort, ServerName: *tlsServerName})
-		case "directadmin":
-			if err := validPort(*daPort); err != nil {
-				fail("--directadmin-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "directadmin", Port: *daPort, ServerName: *tlsServerName})
-		case "https-alt":
-			if err := validPort(*httpsAltPort); err != nil {
-				fail("--https-alt-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "https-alt", Port: *httpsAltPort, ServerName: *tlsServerName})
-		case "docker":
-			if err := validPort(*dockerPort); err != nil {
-				fail("--docker-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "docker", Port: *dockerPort, ServerName: *tlsServerName})
-		case "grafana":
-			if err := validPort(*grafanaPort); err != nil {
-				fail("--grafana-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "grafana", Port: *grafanaPort, ServerName: *tlsServerName})
-		case "prometheus":
-			if err := validPort(*promPort); err != nil {
-				fail("--prometheus-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "prometheus", Port: *promPort, ServerName: *tlsServerName})
-		case "cpanel":
-			if err := validPort(*cpanelPort); err != nil {
-				fail("--cpanel-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "cpanel", Port: *cpanelPort, ServerName: *tlsServerName})
-		case "whm":
-			if err := validPort(*whmPort); err != nil {
-				fail("--whm-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "whm", Port: *whmPort, ServerName: *tlsServerName})
-		case "webmail":
-			if err := validPort(*webmailPort); err != nil {
-				fail("--webmail-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "webmail", Port: *webmailPort, ServerName: *tlsServerName})
-		case "postgres":
-			if err := validPort(*pgPort); err != nil {
-				fail("--postgres-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "postgres", Port: *pgPort, ServerName: *tlsServerName})
-		case "mysql":
-			if err := validPort(*mysqlPort); err != nil {
-				fail("--mysql-port: %v", err)
-			}
-			mimicList = append(mimicList, config.MimicListener{Type: "mysql", Port: *mysqlPort, ServerName: *tlsServerName})
-		}
-	}
-	if *moveSSH {
-		if err := sysutil.ChangeSSHPort(strconv.Itoa(*decoyPort)); err != nil {
-			color.Red("[x] Failed to relocate OpenSSH to %d: %v", *decoyPort, err)
-		} else {
-			color.Green("[✓] OpenSSH relocated to %d (decoy).", *decoyPort)
-		}
-	}
-
-	// -1 sentinel disables the decoy (config 0 would be re-defaulted to 80 on load).
-	httpDecoy := *httpDecoyPort
-	if httpDecoy == 0 {
-		httpDecoy = -1
-	} else if err := validPort(httpDecoy); err != nil {
-		fail("--http-decoy-port: %v", err)
-	}
+	mimicList, types, chosenPersona := mf.resolve(tok)
+	mf.relocateSSH()
+	httpDecoy := mf.httpDecoy()
+	sshPort := *mf.ports["ssh"]
 
 	if _, lerr := config.LoadConfig(); lerr != nil && !errors.Is(lerr, config.ErrNoConfig) && !*force {
 		fail("%v\n    Fix that file, or pass --force to replace it (it is kept as a .corrupt-<time> copy).", lerr)
@@ -250,12 +112,12 @@ func cmdSetupForeign(args []string) {
 
 	cfg := &config.AppConfig{
 		Role:              "foreign",
-		ForeignListenPort: *sshPort,
-		DecoyPort:         *decoyPort,
+		ForeignListenPort: sshPort,
+		DecoyPort:         *mf.decoyPort,
 		HTTPDecoyPort:     httpDecoy,
-		Domain:            *domain,
-		ACMEEmail:         *acmeEmail,
-		DecoyStyle:        *decoyStyle,
+		Domain:            *mf.domain,
+		ACMEEmail:         *mf.acmeEmail,
+		DecoyStyle:        *mf.decoyStyle,
 		EgressIPMode:      *egressMode,
 		EgressBindIP:      *bindIP,
 		AuthToken:         tok,
@@ -283,13 +145,7 @@ func cmdSetupForeign(args []string) {
 		color.Green("[✓] Persona: %s (SSH backbone + %d coherent mimics).", chosenPersona, len(types)-1)
 	}
 	color.Green("[✓] Foreign config written (mimics: %s, egress %s).", strings.Join(types, ","), *egressMode)
-	if *domain == "" {
-		color.Yellow("[!] No domain set: the TLS mimic will use a SELF-SIGNED certificate.")
-		color.Yellow("    For much stronger camouflage, point a domain's A/AAAA record at this")
-		color.Yellow("    server and re-run with --domain <name> to get a real Let's Encrypt cert.")
-	} else {
-		color.Green("[✓] Domain %s: a real Let's Encrypt cert will be obtained once DNS points here.", *domain)
-	}
+	reportDomain(*mf.domain)
 	// Emit a self-contained v2 pairing token (exit IP + ports + persona + key) so the
 	// hub onboards by pasting one string — no --target-ip/--mimics to match by hand.
 	exitIP := *publicIP

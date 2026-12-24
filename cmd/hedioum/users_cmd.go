@@ -17,16 +17,16 @@ import (
 	"github.com/makiuchi-d/gozxing/qrcode"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
-	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/sysutil"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/users"
 )
 
 const usersHelp = `Users: people who connect with a key of their own (foreign only).
 
   hedioum-tunnel users [list]
-  hedioum-tunnel users add NAME [--quota 50G] [--days 30 | --expires 2027-01-31] [--devices 2] [--public-ip IP]
+  hedioum-tunnel users add NAME [--quota 50G] [--days 30 | --expires 2027-01-31] [--devices 2] [--routes all|relay|direct] [--relays a,b|all|none] [--public-ip IP]
   hedioum-tunnel users show NAME [--public-ip IP] [--no-qr]   print the user's pairing token and QR code
-  hedioum-tunnel users set NAME [--quota 50G|none] [--days N | --expires LAST-DAY|never] [--devices N] [--disable | --enable]
+  hedioum-tunnel users set NAME [--quota 50G|none] [--days N | --expires LAST-DAY|never] [--devices N] [--routes all|relay|direct] [--relays a,b|all|none] [--disable | --enable]
+                                              (users edit is the same as users set)
   hedioum-tunnel users remove NAME            the user's token stops working at once
   hedioum-tunnel users reset-key NAME         a new token; the old one stops working
   hedioum-tunnel users reset-usage NAME       start counting the user's traffic from zero
@@ -37,8 +37,13 @@ both directions together (K, M, G, T; 1G = 1024 MiB). --expires names the last d
 the user works (UTC). --devices limits how many devices use the user at once. Apps
 of v0.13+ name their device, so devices behind one address (a relay, a home router)
 count apart; older apps are counted by address (/24 or /64). A device that went
-quiet stops counting after a minute. The running server picks the changes up within
-seconds, without a restart.
+quiet stops counting after a minute. --routes says how the user may reach the server
+when it has relays (hedioum-tunnel relays): all (the default: this server and every
+relay), relay (only through relays: the token never names this server, and the user's
+key does not open it directly) or direct (never through a relay). --relays names the
+relays the user may come through: all (the default, relays added later too), none, or
+some by name; only those get the user's key and appear in the token. The running server
+picks the changes up within seconds, without a restart.
 `
 
 func cmdUsers(args []string) {
@@ -61,6 +66,9 @@ func cmdUsers(args []string) {
 	if err != nil {
 		fail("%v", err)
 	}
+	if book.Relays, err = config.LoadRelays(); err != nil {
+		fail("%v", err)
+	}
 	switch op {
 	case "list", "ls":
 		listUsers(book)
@@ -77,11 +85,11 @@ func cmdUsers(args []string) {
 			fail("no user called %q", name)
 		}
 		printUserToken(cfg, book.Users[i], *pub, !*noQR)
-	case "set":
+	case "set", "edit":
 		name, fs, lim, _, _ := userFlags("set", args)
 		u, err := book.Set(name, lim.limits(fs))
 		saveBook(book, err)
-		color.Green("[✓] User %s: %s.", u.Name, describeLimits(u))
+		color.Green("[✓] User %s: %s.", u.Name, describeLimits(u, book.Relays))
 	case "remove", "rm", "delete":
 		name, _, _, _, _ := userFlags("remove", args)
 		saveBook(book, book.Remove(name))
@@ -118,6 +126,8 @@ type limitFlags struct {
 	quota, expires, days *string
 	devices              *int
 	disable, enable      *bool
+	routes               *string
+	relays               *string
 }
 
 func userFlags(op string, args []string) (name string, fs *flag.FlagSet, lim limitFlags, publicIP *string, noQR *bool) {
@@ -132,6 +142,8 @@ func userFlags(op string, args []string) (name string, fs *flag.FlagSet, lim lim
 	lim.devices = fs.Int("devices", -1, "devices (addresses) at once; 0 = no limit")
 	lim.disable = fs.Bool("disable", false, "stop the user without removing them")
 	lim.enable = fs.Bool("enable", false, "let a disabled user in again")
+	lim.routes = fs.String("routes", "", "how the user reaches the server: all, relay (relays only) or direct")
+	lim.relays = fs.String("relays", "", "the relays the user may come through: a,b (names), all (later ones too) or none")
 	publicIP = fs.String("public-ip", "", "this server's public IP for the token (auto-detected if empty)")
 	noQR = fs.Bool("no-qr", false, "print only the token")
 	_ = fs.Parse(args)
@@ -187,7 +199,55 @@ func (lf limitFlags) limits(fs *flag.FlagSet) users.Limits {
 		v := *lf.disable
 		l.Disabled = &v
 	}
+	if set["routes"] {
+		r, err := parseRoutes(*lf.routes)
+		if err != nil {
+			fail("--routes: %v", err)
+		}
+		l.Routes = &r
+	}
+	if set["relays"] {
+		l.Relays, l.AllRelays = parseRelayList(*lf.relays)
+	}
 	return l
+}
+
+// parseRelayList reads --relays: all, none, or a comma list of relay names.
+func parseRelayList(s string) (*[]string, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "all", "*":
+		return nil, true
+	case "none", "":
+		none := []string{}
+		return &none, false
+	}
+	list := splitList(s)
+	return &list, false
+}
+
+// relaysLabel is a user's relays as the list shows them.
+func relaysLabel(u config.User, relays []config.Relay) string {
+	if u.Routes == config.RoutesDirect {
+		return "-"
+	}
+	names, all := users.RelayNames(u, relays)
+	if all {
+		return "all"
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ",")
+}
+
+// noRelayAssigned reports whether u may use relays and the server has some, but none
+// is u's (--relays none, or only relays since removed).
+func noRelayAssigned(u config.User, relays []config.Relay) bool {
+	if u.Routes == config.RoutesDirect || len(relays) == 0 {
+		return false
+	}
+	names, all := users.RelayNames(u, relays)
+	return !all && len(names) == 0
 }
 
 // parseQuota reads 50G, 500M, 1.5T, 0 or none (binary units).
@@ -222,7 +282,7 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-func describeLimits(u config.User) string {
+func describeLimits(u config.User, relays []config.Relay) string {
 	var parts []string
 	if u.Disabled {
 		parts = append(parts, "disabled")
@@ -235,6 +295,12 @@ func describeLimits(u config.User) string {
 	}
 	if u.MaxDevices > 0 {
 		parts = append(parts, fmt.Sprintf("%d device(s)", u.MaxDevices))
+	}
+	if u.Routes != config.RoutesAll {
+		parts = append(parts, u.Routes+" routes only")
+	}
+	if len(relays) > 0 && u.Routes != config.RoutesDirect {
+		parts = append(parts, "relays: "+relaysLabel(u, relays))
 	}
 	if len(parts) == 0 {
 		return "no limits"
@@ -267,7 +333,7 @@ func listUsers(book *users.Book) {
 	use := usageFile()
 	now := time.Now()
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tSTATE\tUSED\tQUOTA\tEXPIRES\tDEVICES\tLAST SEEN")
+	fmt.Fprintln(w, "NAME\tSTATE\tUSED\tQUOTA\tEXPIRES\tDEVICES\tROUTES\tRELAYS\tLAST SEEN")
 	for _, u := range book.Users {
 		us := use[u.Name]
 		used := us.Up + us.Down
@@ -293,25 +359,27 @@ func listUsers(book *users.Book) {
 		if us.LastSeen > 0 {
 			seen = time.Unix(us.LastSeen, 0).UTC().Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, state, humanBytes(used), quota, expires, devices, seen)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, state, humanBytes(used), quota, expires, devices, routesLabel(u.Routes), relaysLabel(u, book.Relays), seen)
 	}
 	_ = w.Flush()
 	fmt.Println("\nUsage is what the server saved last (at most a minute old).")
 }
 
 func printUserToken(cfg *config.AppConfig, u config.User, publicIP string, qr bool) {
-	ip := publicIP
-	if ip == "" {
-		detected, err := sysutil.GetPublicIPv4()
-		if err != nil {
-			fail("public IP not detected; pass --public-ip <ip>")
-		}
-		ip = detected
-	} else if err := validIP(ip); err != nil {
-		fail("--public-ip: %v", err)
+	relays, err := config.LoadRelays()
+	if err != nil {
+		fail("%v", err)
 	}
-	token := foreignPairingTokenFor(cfg, ip, u.Key)
-	fmt.Printf("\nLimits: %s\n\nPairing token of %s (paste it in the app, or scan the QR code):\n\n%s\n", describeLimits(u), u.Name, token)
+	token, err := userToken(cfg, u, publicIPOr(publicIP), relays)
+	if err != nil {
+		color.Yellow("\n[!] No token for %s yet: %v", u.Name, err)
+		return
+	}
+	fmt.Printf("\nLimits: %s\n", describeLimits(u, relays))
+	if noRelayAssigned(u, relays) {
+		color.Yellow("[!] This user has no relay assigned: the token names the direct route only (give some with: hedioum-tunnel users set %s --relays NAMES|all).", u.Name)
+	}
+	fmt.Printf("\nPairing token of %s (paste it in the app, or scan the QR code):\n\n%s\n", u.Name, token)
 	if qr {
 		if art, err := qrArt(token); err == nil {
 			fmt.Println()

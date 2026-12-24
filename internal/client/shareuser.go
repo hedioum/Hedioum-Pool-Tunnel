@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
@@ -42,12 +45,18 @@ var makeShareToken = ShareToken
 // leaves this device and that person can later be limited or removed alone. A
 // user's token, or a server older than users, is handed on as it is (user nil).
 func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (string, *SharedUser, error) {
+	if IsPersonal(name) {
+		return "", nil, errPersonal
+	}
 	t, v2, err := pairing.Decode(token)
 	if err != nil || !v2 {
 		return token, nil, nil
 	}
 	if _, err := ParseToken(token); err != nil {
 		return token, nil, nil
+	}
+	if rs, _ := TokenRoutes(token); !hasDirect(rs) {
+		return token, nil, nil // a relay-only user's token: only the owner makes users
 	}
 	var out string
 	var made *SharedUser
@@ -65,6 +74,7 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 			for _, u := range list.Users {
 				if u.Name == pending.Name && u.Key == pending.Key && u.LastSeen.IsZero() {
 					t.AuthKey = u.Key
+					withRoutes(t, u.TokenRoutes)
 					out, made = pairing.Encode(*t), pending
 					return nil
 				}
@@ -82,6 +92,7 @@ func ShareToken(ctx context.Context, token, name string, pending *SharedUser) (s
 		}
 		slog.Info("made a new user to share the server with", "user", r.User.Name)
 		t.AuthKey = r.User.Key
+		withRoutes(t, r.User.TokenRoutes)
 		out, made = pairing.Encode(*t), &SharedUser{Name: r.User.Name, Key: r.User.Key}
 		return nil
 	})
@@ -100,9 +111,26 @@ func withServer(ctx context.Context, token string, fn func(context.Context, *ing
 	}
 	ctx, cancel := context.WithTimeout(ctx, shareTimeout)
 	defer cancel()
-	if err := resolveTargets(ctx, node.Endpoints); err != nil {
-		return coded(CodeShareUnreachable, err)
+	// Managing users goes to the server itself (relays refuse it), with the token's own
+	// key: a token that names no direct route is a relay-only user's and manages nothing.
+	rs, _ := TokenRoutes(token)
+	r, ok := findRoute(rs, RouteDirect)
+	if !ok {
+		return coded(CodeUsersNotOwner, errors.New("this token reaches the server only through relays; only the server's own token manages it"))
 	}
+	var lookup lookupFunc = net.DefaultResolver.LookupNetIP
+	var known []string
+	if f := adminKnown.Load(); f != nil {
+		var locked bool
+		if known, locked = (*f)(token); locked {
+			lookup = nil // the addresses the kill switch lets out (lockState.Admin)
+		}
+	}
+	addrs, _ := routeAddrs(ctx, lookup, r, known)
+	if len(addrs) == 0 {
+		return coded(CodeShareUnreachable, fmt.Errorf("cannot find the server %q", r.Host))
+	}
+	node = routeNode(node, r, addrs[0])
 	node.MinConnections, node.MaxConnections = 1, 1
 	hub := ingress.StartLocalHub(node, 0, 0, nil)
 	defer hub.Close()
@@ -114,6 +142,16 @@ func withServer(ctx context.Context, token string, fn func(context.Context, *ing
 		}
 	}
 	return fn(ctx, hub)
+}
+
+// adminKnown, when set, gives the direct route's addresses known for a token, and whether
+// the kill switch holds: then only those are used, the ones it lets out.
+var adminKnown atomic.Pointer[func(token string) (known []string, locked bool)]
+
+// hasDirect reports whether rs has the direct route.
+func hasDirect(rs []pairing.Route) bool {
+	_, ok := findRoute(rs, RouteDirect)
+	return ok
 }
 
 // The server closed a question about its users unanswered.
@@ -150,18 +188,31 @@ type UserView struct {
 	LastSeen   time.Time    `json:"last_seen,omitzero"`
 	Online     int          `json:"online"`
 	State      users.Status `json:"state"`
+	// Routes, RelayNames and AllRelays (v0.14): how the user may reach the server, and
+	// through which relays (by name; AllRelays: every relay, later ones too).
+	Routes     string   `json:"routes,omitempty"`
+	RelayNames []string `json:"relay_names,omitempty"`
+	AllRelays  bool     `json:"all_relays,omitempty"`
 }
 
 func viewOf(u users.UserInfo) UserView {
 	return UserView{Name: u.Name, Created: u.Created, Disabled: u.Disabled, Expires: u.Expires, QuotaBytes: u.QuotaBytes,
-		MaxDevices: u.MaxDevices, Used: u.Used, LastSeen: u.LastSeen, Online: u.Online, State: u.State}
+		MaxDevices: u.MaxDevices, Used: u.Used, LastSeen: u.LastSeen, Online: u.Online, State: u.State,
+		Routes: u.Routes, RelayNames: u.RelayNames, AllRelays: u.AllRelays}
 }
 
 // ManageUsers does one request about the server's users and returns them without
 // their keys: the list, or the user it changed.
 func ManageUsers(ctx context.Context, token string, req users.AdminRequest) ([]UserView, *UserView, error) {
+	list, one, _, err := ManageUsersRelays(ctx, token, req)
+	return list, one, err
+}
+
+// ManageUsersRelays is ManageUsers with the names of the server's relays (a list only).
+func ManageUsersRelays(ctx context.Context, token string, req users.AdminRequest) ([]UserView, *UserView, []string, error) {
 	var list []UserView
 	var one *UserView
+	var relays []string
 	err := withServer(ctx, token, func(ctx context.Context, hub *ingress.LocalHub) error {
 		r, err := hub.Admin(ctx, req)
 		if errors.Is(err, ingress.ErrNoAnswer) {
@@ -177,13 +228,17 @@ func ManageUsers(ctx context.Context, token string, req users.AdminRequest) ([]U
 			v := viewOf(*r.User)
 			one = &v
 		}
+		relays = r.Relays
 		return nil
 	})
-	return list, one, err
+	return list, one, relays, err
 }
 
 // UserToken is the token of the server's user name, to hand on.
 func UserToken(ctx context.Context, token, name string) (string, error) {
+	if IsPersonal(name) {
+		return "", errPersonal
+	}
 	t, _, err := pairing.Decode(token)
 	if err != nil {
 		return "", coded(CodeBadToken, err)
@@ -199,6 +254,7 @@ func UserToken(ctx context.Context, token, name string) (string, error) {
 		for _, u := range r.Users {
 			if u.Name == name {
 				t.AuthKey = u.Key
+				withRoutes(t, u.TokenRoutes)
 				return nil
 			}
 		}
@@ -208,6 +264,27 @@ func UserToken(ctx context.Context, token, name string) (string, error) {
 		return "", err
 	}
 	return pairing.Encode(*t), nil
+}
+
+// withRoutes gives t the routes the server lists for its user (v0.14): a relay-only user
+// gets the relays alone, and the primary that older apps use is the first of them, since
+// the server itself refuses that key. Without a list t stays the owner's token. A
+// token with no direct route names no persona: the persona is the foreign's, and it
+// would only tell whoever holds the token what the foreign wears.
+func withRoutes(t *pairing.Token, rs []pairing.Route) {
+	rs = cleanRoutes(rs)
+	if len(rs) == 0 {
+		return
+	}
+	t.Routes = rs
+	if !slices.ContainsFunc(rs, func(r pairing.Route) bool { return r.Kind == pairing.RouteDirect }) {
+		t.Persona = ""
+	}
+	p := rs[0]
+	t.ExitIP, t.SNI, t.Endpoints = p.Host, p.SNI, p.Endpoints
+	if t.ExitIP == "" {
+		t.ExitIP = p.IPs[0]
+	}
 }
 
 // shareUserName names a user made by Share: the day and a few random letters, so the

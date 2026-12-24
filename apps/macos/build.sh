@@ -40,6 +40,11 @@ cp -R "$APP" out/dmg/
 cp apps/macos/README-FIRST.txt out/dmg/
 ln -s /Applications out/dmg/Applications
 DMG="out/Hedioum-$VERSION.dmg"
-hdiutil create -quiet -volname Hedioum -srcfolder out/dmg -fs HFS+ -format UDZO -ov "$DMG"
+# hdiutil fails now and then with "Resource busy" on CI machines; a later try works.
+for try in 1 2 3 4; do
+	hdiutil create -volname Hedioum -srcfolder out/dmg -fs HFS+ -format UDZO -ov "$DMG" && break
+	[ "$try" -lt 4 ] || exit 1
+	sleep $((try * 5))
+done
 (cd out && shasum -a 256 "$(basename "$DMG")" >"$(basename "$DMG").sha256")
 ls -la out

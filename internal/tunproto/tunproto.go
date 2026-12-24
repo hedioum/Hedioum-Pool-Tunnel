@@ -15,7 +15,10 @@
 package tunproto
 
 import (
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,12 +44,167 @@ const (
 	// first stream of a pipe and gets no answer: [0x09][16-byte id]. Older servers
 	// drop it.
 	StreamDevice byte = 0x09
+	// StreamAs carries one app stream through a relay (v0.14). Only a pipe that
+	// authenticated with a relay's key may send it: [0x0A][u16 len][JSON AsHeader],
+	// then the app's stream exactly as the app sent it, its own type byte first. The
+	// relay never parses or resolves the inner target. Older servers drop it.
+	StreamAs byte = 0x0A
+	// StreamRelaySync gives a relay the keys of the users it may let in (v0.14):
+	// [0x0B][u16 len][JSON SyncRequest] -> [u16 len][JSON SyncReply]. Relay keys only.
+	StreamRelaySync byte = 0x0B
 )
+
+// AsHeader names the user and device an app stream relayed with StreamAs belongs to.
+type AsHeader struct {
+	User   string `json:"u"`           // the user the app authenticated as on the relay
+	Device string `json:"d,omitempty"` // hex of the app's StreamDevice id; "" = the app named none
+	Src    string `json:"s,omitempty"` // the app's address as the relay saw it (PROXY protocol included)
+	// KeyID is KeyID of the key the app authenticated with on the relay (its RelayAuthKey
+	// for that relay), so the foreign refuses a reset key before the relay's next sync.
+	// Required: the foreign closes a StreamAs without it like one of an unknown user.
+	KeyID string `json:"k,omitempty"`
+}
+
+// KeyID names a key without giving it away: the lower-hex of the first 8 bytes of
+// the SHA-256 of the key as written (32 hex).
+func KeyID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}
+
+// RelayAuthKey is the key an app logs in to a relay with instead of its own key:
+// HKDF-SHA256 of the user's key (as written) with "hedioum relay auth v1|" and the
+// relay's id (random, new for every relay added: a relay added again under an old name
+// accepts none of the old one's keys), as 32 hex. The foreign syncs each relay only these keys, and accepts
+// only a user's own key on its direct pipes, so a seized relay holds nothing that opens
+// the foreign or reads a user's direct sessions, nor a key of another relay.
+func RelayAuthKey(userKey, relayID string) string {
+	k, err := hkdf.Key(sha256.New, []byte(userKey), nil, "hedioum relay auth v1|"+relayID, 16)
+	if err != nil {
+		panic(err) // a fixed hash and length: never
+	}
+	return hex.EncodeToString(k)
+}
+
+// SyncRequest asks the foreign for its relay users.
+type SyncRequest struct {
+	Since int64 `json:"since,omitempty"` // the generation the relay holds; 0 = send the full list
+	// Wait (seconds, at most MaxSyncWait): when Since is the current generation, the
+	// foreign holds the answer until the users change or Wait runs out (a long poll), so
+	// a user added on the foreign is known on the relay within a moment.
+	Wait int `json:"wait,omitempty"`
+}
+
+// MaxSyncWait bounds SyncRequest.Wait, in seconds.
+const MaxSyncWait = 60
+
+// SyncReply lists the users a relay may let in. It never carries the owner's key.
+type SyncReply struct {
+	Gen   int64       `json:"gen"`
+	Full  bool        `json:"full"` // Users is the whole list, not changes since Since
+	Users []RelayUser `json:"users"`
+	// More says another SyncReply frame of the same answer follows on the stream: a
+	// long list is sent in several frames (each under the JSON frame cap), all with
+	// the same Gen and Full. ReadSyncReply joins them.
+	More bool `json:"more,omitempty"`
+}
+
+// RelayUser is a user as a relay knows it: enough to authenticate the app.
+type RelayUser struct {
+	Name string `json:"n"`
+	Key  string `json:"k"`             // 32 hex
+	Off  bool   `json:"off,omitempty"` // removed (in a change list): drop the key
+}
+
+// WriteAsHeader writes the StreamAs type byte and header; the inner stream follows.
+func WriteAsHeader(w io.Writer, h AsHeader) error {
+	if _, err := w.Write([]byte{StreamAs}); err != nil {
+		return err
+	}
+	return WriteJSON(w, h)
+}
+
+// ReadAsHeader reads the header of a StreamAs stream (its type byte already consumed).
+func ReadAsHeader(r io.Reader) (AsHeader, error) {
+	var h AsHeader
+	if err := readJSONMax(r, &h, maxAsHeader); err != nil {
+		return h, err
+	}
+	if h.User == "" {
+		return h, errors.New("tunproto: relayed stream names no user")
+	}
+	return h, nil
+}
+
+// WriteSyncRequest writes the StreamRelaySync type byte and request.
+func WriteSyncRequest(w io.Writer, q SyncRequest) error {
+	if _, err := w.Write([]byte{StreamRelaySync}); err != nil {
+		return err
+	}
+	return WriteJSON(w, q)
+}
+
+// syncChunk is how many users one SyncReply frame carries: a user is at most about
+// 80 bytes of JSON (a 32-character name and the key), so a frame stays near 40 KB.
+const syncChunk = 500
+
+// maxSyncFrames bounds the frames of one sync answer a reader accepts.
+const maxSyncFrames = 64
+
+// WriteSyncReply writes rep as one or more frames (rep.Users split in chunks, More
+// set on every frame but the last).
+func WriteSyncReply(w io.Writer, rep SyncReply) error {
+	users := rep.Users
+	for {
+		part := rep
+		part.Users = users
+		if len(users) > syncChunk {
+			part.Users = users[:syncChunk]
+		}
+		users = users[len(part.Users):]
+		part.More = len(users) > 0
+		if part.Users == nil {
+			part.Users = []RelayUser{}
+		}
+		if err := WriteJSON(w, part); err != nil {
+			return err
+		}
+		if !part.More {
+			return nil
+		}
+	}
+}
+
+// ReadSyncReply reads a whole sync answer, joining the frames WriteSyncReply split.
+func ReadSyncReply(r io.Reader) (SyncReply, error) {
+	var out SyncReply
+	for i := 0; ; i++ {
+		if i == maxSyncFrames {
+			return SyncReply{}, errors.New("tunproto: sync answer too long")
+		}
+		var part SyncReply
+		if err := ReadJSON(r, &part); err != nil {
+			return SyncReply{}, err
+		}
+		if i > 0 && (part.Gen != out.Gen || part.Full != out.Full) {
+			return SyncReply{}, errors.New("tunproto: sync answer frames disagree")
+		}
+		out.Gen, out.Full = part.Gen, part.Full
+		out.Users = append(out.Users, part.Users...)
+		if !part.More {
+			if out.Users == nil {
+				out.Users = []RelayUser{}
+			}
+			return out, nil
+		}
+	}
+}
 
 // DeviceIDLen is the length of the id a StreamDevice carries.
 const DeviceIDLen = 16
 
-// maxJSONFrame bounds one JSON frame of the account and admin streams.
+// maxJSONFrame bounds one JSON frame of the account, admin and relay streams. A sync
+// reply of a few thousand users fits (about 60 bytes each).
 const maxJSONFrame = 64 << 10
 
 // WriteJSON writes v as one length-prefixed JSON frame.
@@ -64,10 +222,18 @@ func WriteJSON(w io.Writer, v any) error {
 }
 
 // ReadJSON reads one length-prefixed JSON frame into v.
-func ReadJSON(r io.Reader, v any) error {
+func ReadJSON(r io.Reader, v any) error { return readJSONMax(r, v, maxJSONFrame) }
+
+// maxAsHeader bounds a StreamAs header: a user name, a device id, an address and a key id.
+const maxAsHeader = 512
+
+func readJSONMax(r io.Reader, v any, max int) error {
 	var n [2]byte
 	if _, err := io.ReadFull(r, n[:]); err != nil {
 		return err
+	}
+	if int(binary.BigEndian.Uint16(n[:])) > max {
+		return errors.New("tunproto: JSON frame too long")
 	}
 	b := make([]byte, binary.BigEndian.Uint16(n[:]))
 	if _, err := io.ReadFull(r, b); err != nil {

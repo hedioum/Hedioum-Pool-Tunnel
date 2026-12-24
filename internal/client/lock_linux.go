@@ -3,9 +3,7 @@
 package client
 
 import (
-	"errors"
 	"fmt"
-	"net/netip"
 	"path/filepath"
 	"strings"
 )
@@ -33,7 +31,13 @@ func (s lockState) nftRules() string {
 	if s.Tun != "" {
 		fmt.Fprintf(&b, "\t\toifname \"%s\" accept\n", s.Tun)
 	}
-	fmt.Fprintf(&b, "\t\tmeta mark %#x ip daddr %s meta l4proto tcp accept\n", pipeMark, s.Server)
+	v4, v6 := s.byFamily()
+	if len(v4) > 0 {
+		fmt.Fprintf(&b, "\t\tmeta mark %#x ip daddr { %s } meta l4proto tcp accept\n", pipeMark, strings.Join(v4, ", "))
+	}
+	if len(v6) > 0 {
+		fmt.Fprintf(&b, "\t\tmeta mark %#x ip6 daddr { %s } meta l4proto tcp accept\n", pipeMark, strings.Join(v6, ", "))
+	}
 	if s.Direct { // the engine makes these connections itself
 		fmt.Fprintf(&b, "\t\tmeta mark %#x meta nfproto ipv4 meta l4proto { tcp, udp } accept\n", pipeMark)
 	}
@@ -60,21 +64,23 @@ func (s lockState) nftRules() string {
 // Close blocks everything but the tunnel s describes. Calling it again replaces the rules
 // without a gap.
 func (l *linuxLock) Close(s lockState) error {
-	if a, err := netip.ParseAddr(s.Server); err != nil || !a.Is4() {
-		return fmt.Errorf("no usable server address for the lock: %q", s.Server)
+	if err := s.checkAddrs(); err != nil {
+		return err
 	}
 	if s.Tun != "" && s.Tun != tunDevice {
 		return fmt.Errorf("unexpected interface name %q", s.Tun)
 	}
-	if old, held := l.State(); held && s == old && l.active() {
+	old, held := l.State()
+	if held && s.same(old) && l.active() {
 		return nil
 	}
 	// Written first: a crash from here on leaves a file that gets the rules removed.
 	if err := l.save(s); err != nil {
 		return err
 	}
+	// nft -f is one transaction: when it fails, the rules before it are still in force.
 	if _, err := l.run(s.nftRules(), nft, "-f", "-"); err != nil {
-		return errors.Join(err, l.Open())
+		return l.failed(err, old, held, l.Open, nil)
 	}
 	return nil
 }

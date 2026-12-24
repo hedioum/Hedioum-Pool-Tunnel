@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -32,7 +33,55 @@ type User struct {
 	// UsageReset, when later than the server's last reset, sets the user's traffic
 	// back to zero (the running server owns the counters; this asks it to).
 	UsageReset time.Time `json:"usage_reset,omitzero"`
+	// Routes limits how the user may reach the server: "" = every route, "relay" =
+	// only through relays (their token and Account never name the foreign, and the
+	// foreign refuses their key on a direct pipe), "direct" = never through a relay.
+	Routes string `json:"routes,omitempty"`
+	// Relays are the ids of the relays the user may come through (v0.14): absent (nil)
+	// is every relay, those added later too; an empty list is none. Only those relays
+	// get the user's key, and the user's token and Account name only those. An id of a
+	// relay that was removed counts for nothing.
+	Relays []string `json:"relays,omitzero"`
 }
+
+// MayUseRelay reports whether u may come through the relay with id.
+func (u User) MayUseRelay(id string) bool {
+	if u.Routes == RoutesDirect || id == "" {
+		return false
+	}
+	return u.Relays == nil || slices.Contains(u.Relays, id)
+}
+
+// User.Routes values.
+const (
+	RoutesAll    = ""
+	RoutesRelay  = "relay"
+	RoutesDirect = "direct"
+)
+
+// Relay is a relay box the owner registered on this foreign (v0.14). The relay ends
+// the apps' pipes, authenticates them with the users' own keys (synced from here with
+// tunproto.StreamRelaySync) and carries their streams over its own pool to this
+// foreign, authenticated with Key, each stream behind a tunproto.StreamAs header that
+// names the user. Relays live in RelaysPath, next to the users, so adding one needs
+// no restart and never changes the server's persona.
+type Relay struct {
+	Name string `json:"name"`
+	Key  string `json:"key"` // 32 hex: the relay principal's auth key, never a user's or the owner's
+	// ID (32 hex) is what the users' keys for this relay are derived from
+	// (tunproto.RelayAuthKey). It is new for every relay added, so a relay removed and
+	// added again under the same name accepts none of the keys the old one held.
+	ID string `json:"id,omitempty"`
+	// What app tokens and the Account stream advertise for this relay.
+	Host    string         `json:"host,omitempty"` // a name or address the apps dial
+	IPs     []string       `json:"ips,omitempty"`  // addresses tried after Host (NAT: the public ones)
+	SNI     string         `json:"sni,omitempty"`
+	Eps     map[string]int `json:"eps,omitempty"` // public mimic ports on the relay
+	Created time.Time      `json:"created"`
+}
+
+// RelaysPath is where the foreign keeps its relays.
+func RelaysPath() string { return filepath.Join(UsersDir(), "relays.json") }
 
 type userFile struct {
 	Users []User `json:"users"`
@@ -113,8 +162,37 @@ func ValidateUsers(master string, list []User) error {
 		if u.QuotaBytes < 0 || u.MaxDevices < 0 {
 			return fmt.Errorf("user %q: limits cannot be negative", u.Name)
 		}
+		if err := ValidRoutes(u.Routes); err != nil {
+			return fmt.Errorf("user %q: %w", u.Name, err)
+		}
+		if len(u.Relays) > MaxRelays {
+			return fmt.Errorf("user %q: at most %d relays", u.Name, MaxRelays)
+		}
+		for _, id := range u.Relays {
+			if !userKeyForm.MatchString(id) {
+				return fmt.Errorf("user %q: %q is not a relay id", u.Name, id)
+			}
+		}
 	}
 	return nil
+}
+
+// DropRelayFromUsers takes the relay with id out of every user's list of relays; a
+// user whose list held only it keeps an empty list (no relay, never all). It reports
+// whether a user changed.
+func DropRelayFromUsers(list []User, id string) bool {
+	changed := false
+	for i := range list {
+		if list[i].Relays == nil || !slices.Contains(list[i].Relays, id) {
+			continue
+		}
+		list[i].Relays = slices.DeleteFunc(slices.Clone(list[i].Relays), func(x string) bool { return x == id })
+		if list[i].Relays == nil {
+			list[i].Relays = []string{}
+		}
+		changed = true
+	}
+	return changed
 }
 
 // UserIndex returns the index of the user called name (any case), or -1.

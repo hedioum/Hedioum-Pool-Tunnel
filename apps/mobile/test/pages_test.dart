@@ -185,6 +185,32 @@ void main() {
     }
   }
 
+  testWidgets('users: an owner\'s own device is marked, and its removal says it comes back', (tester) async {
+    final link = FakeLink({
+      'users': [
+        {
+          'ok': true,
+          'users': [
+            ...users,
+            {'name': 'owner-1a2b', 'used': 0, 'state': 'ok'},
+          ],
+        },
+      ],
+    });
+    final m = Model(link: link, status: Status(status('connected')), language: 'en');
+    await tester.pumpWidget(HedioumApp(model: m, home: UsersPage(m, m.status.active!)));
+    await tester.pumpAndSettle();
+    expect(find.text('owner-1a2b'), findsOneWidget);
+    expect(find.text('This owner\'s device'), findsOneWidget);
+    await tester.tap(find.text('owner-1a2b'));
+    await tester.pumpAndSettle();
+    expect(find.text('Show token'), findsNothing); // never handed on
+    await tester.scrollUntilVisible(find.text('Remove user'), 100, scrollable: find.byType(Scrollable).last);
+    await tester.tap(find.text('Remove user'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('makes it again on its next connect'), findsOneWidget);
+  });
+
   testWidgets('users: listed, added with limits, then shown as a token', (tester) async {
     final link = FakeLink({
       'users': [
@@ -213,6 +239,53 @@ void main() {
     expect(limits['max_devices'], 2);
     expect(limits['expires'], '0001-01-01T00:00:00Z');
     expect(link.asked.last, {'cmd': 'share', 'id': 'a', 'user': 'sara'});
+  });
+
+  testWidgets('users: the relays a user may come through are chosen by name', (tester) async {
+    final link = FakeLink({
+      'users': [
+        {
+          'ok': true,
+          'relays': ['tehran', 'tabriz'],
+          'users': [
+            {'name': 'ali', 'used': 0, 'state': 'ok', 'relay_names': ['tehran']},
+            {'name': 'home', 'used': 0, 'state': 'ok', 'routes': 'direct', 'all_relays': true},
+          ],
+        },
+      ],
+    });
+    final m = Model(link: link, status: Status(status('connected')), language: 'en');
+    await tester.pumpWidget(HedioumApp(model: m, home: UsersPage(m, m.status.active!)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ali'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(find.byKey(const Key('all-relays'))).value, isFalse);
+    expect(tester.widget<FilterChip>(find.widgetWithText(FilterChip, 'tehran')).selected, isTrue);
+    await tester.tap(find.widgetWithText(FilterChip, 'tabriz'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final set = link.asked.firstWhere((r) => (r['admin'] as Map?)?['op'] == 'set');
+    expect(((set['admin'] as Map)['limits'] as Map)['relays'], ['tehran', 'tabriz']);
+    // A direct-only user has no relays to choose.
+    await tester.tap(find.text('home'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('all-relays')), findsNothing);
+    Navigator.of(tester.element(find.text('Save'))).pop();
+    await tester.pumpAndSettle();
+    // A new user is on every relay unless the owner picks some.
+    await tester.tap(find.text('Add user'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(find.byKey(const Key('all-relays'))).value, isTrue);
+    await tester.enterText(find.widgetWithText(TextField, 'Name (English)'), 'sara');
+    await tester.ensureVisible(find.text('Add'));
+    await tester.tap(find.text('Add'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final add = link.asked.firstWhere((r) => (r['admin'] as Map?)?['op'] == 'add');
+    expect(((add['admin'] as Map)['limits'] as Map)['all_relays'], isTrue);
   });
 
   testWidgets('a shared server asks for its code and sends it', (tester) async {

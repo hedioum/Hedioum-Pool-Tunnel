@@ -54,7 +54,7 @@ func TestLinuxLock(t *testing.T) {
 	if err := l.Close(s); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(f.rules, `oifname "`+tunDevice+`" accept`) != 2 || !strings.Contains(f.rules, "ip daddr 203.0.113.1 meta l4proto tcp accept") || strings.Contains(f.rules, "nfproto ipv4") {
+	if strings.Count(f.rules, `oifname "`+tunDevice+`" accept`) != 2 || !strings.Contains(f.rules, "ip daddr { 203.0.113.1 } meta l4proto tcp accept") || strings.Contains(f.rules, "nfproto ipv4") {
 		t.Error(f.rules)
 	}
 	n := len(f.calls)
@@ -239,5 +239,31 @@ func TestAnswerStepsAroundTheService(t *testing.T) {
 	}
 	if err := AppAsk(strings.NewReader("{"), &bytes.Buffer{}); err == nil {
 		t.Error("a bad request was accepted")
+	}
+}
+
+// The lock lets the pipes reach every address of the route in use, of both families.
+func TestLinuxLockRouteAddresses(t *testing.T) {
+	s := lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1", "198.51.100.2", "2001:db8::1"}, Route: "relay:a", Tun: tunDevice}
+	r := s.nftRules()
+	if !strings.Contains(r, "meta mark 0x6843 ip daddr { 198.51.100.1, 198.51.100.2 } meta l4proto tcp accept") ||
+		!strings.Contains(r, "meta mark 0x6843 ip6 daddr { 2001:db8::1 } meta l4proto tcp accept") {
+		t.Error(r)
+	}
+	s.Servers = []string{"198.51.100.1"}
+	if r := s.nftRules(); strings.Contains(r, "0x6843 ip6") {
+		t.Error(r)
+	}
+}
+
+// Under a relay route the owner's device may still reach the direct route's addresses
+// with its own (marked) connections: users, Update and Restart go to the server itself.
+func TestLinuxLockAdminAddresses(t *testing.T) {
+	s := lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1"}, Admin: []string{"203.0.113.9", "198.51.100.1"}, Route: "relay:a", Tun: tunDevice}
+	if r := s.nftRules(); !strings.Contains(r, "meta mark 0x6843 ip daddr { 198.51.100.1, 203.0.113.9 } meta l4proto tcp accept") {
+		t.Error(r)
+	}
+	if o := s; o.same(lockState{ServerID: "a", Server: "198.51.100.1", Servers: []string{"198.51.100.1"}, Route: "relay:a", Tun: tunDevice}) {
+		t.Error("a lock without the admin addresses counts as the same")
 	}
 }

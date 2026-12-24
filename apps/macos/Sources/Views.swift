@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum Page: String { case main, add, server, settings, share, users }
+enum Page: String { case main, add, server, settings, share, users, route }
 
 private struct HeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
@@ -44,6 +44,7 @@ struct Panel: View {
             case .server: ServerPage(model: model, t: t, page: $page)
             case .share: SharePage(model: model, t: t, page: $page)
             case .users: UsersPage(model: model, t: t, page: $page)
+            case .route: RoutePage(model: model, t: t, page: $page)
             case .settings: SettingsPage(model: model, t: t, page: $page, language: $language)
             }
         }
@@ -405,7 +406,7 @@ struct MainPage: View {
             if ver.compat == "update_app" {
                 Notice(text: text, kind: .error, action: t("Check for updates", "بررسی به‌روزرسانی"),
                        onAction: { Task { await model.send(["update-check"]) } })
-            } else if let srv = s.activeServer, srv.setup == true {
+            } else if let srv = s.activeServer, srv.setup == true, !srv.relayOnly {
                 Notice(text: text, kind: .error, action: t("Update server", "به‌روزرسانی سرور"),
                        onAction: { model.startUpdate(srv); page = .server })
             } else {
@@ -451,6 +452,11 @@ struct MainPage: View {
             Button { page = .users } label: { Image(systemName: "person.2").frame(width: 28, height: 28).contentShape(Rectangle()) }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(t("Users of this server", "کاربران این سرور")).help(t("Users of this server", "کاربران این سرور"))
+            if s.activeServer?.choosesRoute == true {
+                Button { page = .route } label: { Image(systemName: "arrow.triangle.branch").frame(width: 28, height: 28).contentShape(Rectangle()) }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(t("Route to this server", "مسیر تا این سرور")).help(t("Route to this server", "مسیر تا این سرور"))
+            }
         }
         .disabled(model.busy)
         .card(padding: Tk.s)
@@ -496,6 +502,10 @@ struct MainPage: View {
         // The notice at the top already offers this update.
         let noticed = ver.compat == "update_server" && s.activeServer?.setup == true
         let release = ver.release ?? ""
+        // Through a relay, say plainly that it is the server, not the relay.
+        let relayed = s.route?.relay == true
+        // Changes go to the server itself: its own address, never a relay's.
+        let acts = s.activeServer.map { !$0.ownAddress.isEmpty && s.manages && !noticed } ?? false
         VStack(alignment: .trailing, spacing: 2) {
             HStack(spacing: 5) {
                 Text(t("Server version", "نسخه‌ی سرور")).foregroundStyle(Tk.text2)
@@ -504,8 +514,9 @@ struct MainPage: View {
                     .fontWeight(.medium).monospacedDigit().textSelection(.enabled)
                     .foregroundStyle(outdated ? Tk.warning : Tk.text)
                     .environment(\.layoutDirection, .leftToRight)
-                if let srv = s.activeServer, !srv.address.isEmpty, s.manages, !noticed {
-                    Button(outdated ? t("Update", "به‌روزرسانی") : t("Restart", "ری‌استارت")) {
+                if let srv = s.activeServer, !srv.ownAddress.isEmpty, s.manages, !noticed {
+                    Button(relayed ? (outdated ? t("Update server", "به‌روزرسانی سرور") : t("Restart server", "ری‌استارت سرور"))
+                           : (outdated ? t("Update", "به‌روزرسانی") : t("Restart", "ری‌استارت"))) {
                         model.startUpdate(srv, restart: !outdated)
                         page = .server
                     }
@@ -515,6 +526,13 @@ struct MainPage: View {
             .frame(minHeight: 22)
             if outdated && !s.manages {
                 Text(t("Ask the server owner to update it.", "از صاحب سرور بخواهید آن را به‌روز کند.")).h(.caption).foregroundStyle(Tk.text2)
+            }
+            if acts && relayed {
+                Text(t("This acts on the server itself, not on the relay.", "این کار روی خود سرور انجام می‌شود، نه روی رله.")).h(.caption).foregroundStyle(Tk.text2)
+            }
+            if s.activeServer?.relayOnly == true && s.manages {
+                Text(t("This connection has relays only. The owner updates and restarts the server over its direct route.",
+                       "این اتصال فقط رله دارد. صاحب سرور، سرور را از مسیر مستقیم به‌روز یا ری‌استارت می‌کند.")).h(.caption).foregroundStyle(Tk.text2)
             }
         }
     }
@@ -544,11 +562,18 @@ struct MainPage: View {
             .padding(.bottom, Tk.xs)
             if let p = s.place { location(p) }
             row(t("Exit address", "آی‌پی خروجی"), s.exitIp ?? "—")
+            if let r = s.route, s.activeServer?.hasRelays == true { row(t("Route", "مسیر"), t.route(r), ltr: false) }
             if let d = s.activeServer?.domain { domain(d) }
             if let v = s.serverVersion { version(v) }
             // A stack takes at most 10 views before macOS 14.
             Group {
-                row(t("Ping to server", "پینگ تا سرور"), t.ms(s.ping?.server), warn: (s.ping?.server ?? 0) > 800)
+                // Through a relay the pipes end at the relay: both legs, each named for what it is.
+                if s.route?.relay == true {
+                    row(t("Ping to relay", "پینگ تا رله"), t.ms(s.ping?.relay), warn: (s.ping?.relay ?? 0) > 800)
+                    row(t("Ping to server via relay", "پینگ تا سرور از راه رله"), t.ms(s.ping?.server), warn: (s.ping?.server ?? 0) > 800)
+                } else {
+                    row(t("Ping to server", "پینگ تا سرور"), t.ms(s.ping?.server), warn: (s.ping?.server ?? 0) > 800)
+                }
                 row(t("Ping through tunnel", "پینگ از داخل تانل"), t.ms(s.ping?.real), warn: (s.ping?.real ?? 0) > 800)
                     .help(t("To a website and back, through the tunnel", "تا یک سایت و برگشت، از داخل تانل"))
                 row(t("Traffic", "مصرف"), "↓ \(bytes(Double(s.rx)))   ↑ \(bytes(Double(s.tx)))")
@@ -725,18 +750,21 @@ struct MainPage: View {
         Date(timeIntervalSince1970: Double(at)).formatted(date: .omitted, time: .shortened)
     }
 
-    private func row(_ name: String, _ value: String, warn: Bool = false) -> some View {
-        ViewThatFits(in: .horizontal) {
+    /// A label and its value; ltr: false keeps the value in the page's direction (words,
+    /// not an address or a figure).
+    private func row(_ name: String, _ value: String, warn: Bool = false, ltr: Bool = true) -> some View {
+        let direction: LayoutDirection = ltr || t.lang != .fa ? .leftToRight : .rightToLeft
+        return ViewThatFits(in: .horizontal) {
             HStack {
                 Text(name).foregroundStyle(Tk.text2)
                 Spacer()
                 Text(value).fontWeight(.medium).monospacedDigit().textSelection(.enabled).foregroundStyle(warn ? Tk.warning : Tk.text)
-                    .environment(\.layoutDirection, .leftToRight)
+                    .environment(\.layoutDirection, direction)
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(name).foregroundStyle(Tk.text2)
                 Text(value).fontWeight(.medium).monospacedDigit().textSelection(.enabled).foregroundStyle(warn ? Tk.warning : Tk.text)
-                    .environment(\.layoutDirection, .leftToRight)
+                    .environment(\.layoutDirection, direction)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -933,6 +961,37 @@ struct SharePage: View {
     }
 }
 
+/// How the active server is reached: the route that works (auto), the server itself, or
+/// one relay.
+struct RoutePage: View {
+    @ObservedObject var model: Model
+    let t: T
+    @Binding var page: Page
+    @State private var choice: String?
+
+    private var server: Server? { model.status.activeServer }
+
+    var body: some View {
+        let current = server?.routeSetting ?? "auto"
+        let chosen = choice ?? current
+        VStack(alignment: .leading, spacing: Tk.m) {
+            Header(title: t("Route to \(server?.name ?? "")", "مسیر تا \(server?.name ?? "")"), t: t, page: $page)
+            Picker("", selection: Binding(get: { chosen }, set: { choice = $0 })) {
+                ForEach(server?.routeChoices ?? ["auto"], id: \.self) { Text(t.routeChoice($0)).tag($0) }
+            }
+            .pickerStyle(.radioGroup).labelsHidden().disabled(model.busy)
+            Note(t.routeHelp)
+            if let m = model.message { Notice(text: m, kind: .error) }
+            Button(model.isOn ? t("Save and reconnect", "ذخیره و اتصال دوباره") : t("Save", "ذخیره")) {
+                guard let id = server?.id else { return }
+                Task { if await model.send(["route", id, chosen]) { page = .main } }
+            }
+            .buttonStyle(FilledStyle()).keyboardShortcut(.defaultAction).disabled(model.busy || chosen == current)
+        }
+        .onAppear { model.message = nil }
+    }
+}
+
 /// The users of the active server: who may connect, with how much traffic, until when,
 /// on how many devices. Only the server's own token can see them.
 struct UsersPage: View {
@@ -949,8 +1008,15 @@ struct UsersPage: View {
     @State private var days = ""
     @State private var devices = ""
     @State private var off = false
+    @State private var relays: [String] = []  // the server's relays, by name
+    @State private var allRelays = true
+    @State private var picked: Set<String> = []
     @State private var error: String?
     @State private var asking: String?  // the action waiting for a yes
+
+    /// The relay picker shows when the server has relays and the user may use them (the
+    /// owner's own device user is always on every relay).
+    private var picksRelays: Bool { !relays.isEmpty && editing?.routes != "direct" && !(editing?.personal ?? false) }
 
     private var server: Server? { model.status.activeServer }
 
@@ -964,7 +1030,10 @@ struct UsersPage: View {
 
     private func load() async {
         let r = await admin(["op": "list"])
-        if let r, r.ok { users = r.users ?? [] }
+        if let r, r.ok {
+            users = r.users ?? []
+            relays = r.relays ?? []
+        }
     }
 
     private func size(_ b: Int64) -> String {
@@ -1005,6 +1074,8 @@ struct UsersPage: View {
         days = ""
         devices = (u?.maxDevices ?? 0) > 0 ? "\(u?.maxDevices ?? 0)" : ""
         off = u?.disabled ?? false
+        allRelays = u == nil || (u?.allRelays ?? false)
+        picked = Set(u?.relayNames ?? [])
         editing = u
         adding = u == nil
     }
@@ -1027,6 +1098,9 @@ struct UsersPage: View {
             "max_devices": dv ?? 0,
             "disabled": off,
         ]
+        if picksRelays {
+            if allRelays { limits["all_relays"] = true } else { limits["relays"] = relays.filter { picked.contains($0) } }
+        }
         if adding || !d.isEmpty {
             limits["expires"] = dd.map { ISO8601DateFormatter().string(from: Date().addingTimeInterval(Double($0) * 86400)) } ?? "0001-01-01T00:00:00Z"
         }
@@ -1045,7 +1119,8 @@ struct UsersPage: View {
         guard let r, r.ok else { return }
         editing = nil
         await load()
-        if op == "reset_key" { model.shareUser = u.name; page = .share }
+        // A user of the owner's own device is never handed on: it takes its new key itself.
+        if op == "reset_key" && !u.personal { model.shareUser = u.name; page = .share }
     }
 
     private func field(_ label: String, _ text: Binding<String>, _ hint: String) -> some View {
@@ -1075,6 +1150,15 @@ struct UsersPage: View {
             field(u == nil ? t("Days", "روز") : t("Days from today (now: \(end))", "روز از امروز (الان: \(end))"),
                   $days, t("empty: no end", "خالی: بدون پایان"))
             field(t("Devices at once", "دستگاه هم‌زمان"), $devices, t("empty: any number", "خالی: هر تعداد"))
+            if picksRelays {
+                Toggle(t("Every relay (later ones too)", "همه‌ی رله‌ها (رله‌های بعدی هم)"), isOn: $allRelays)
+                if !allRelays {
+                    ForEach(relays, id: \.self) { r in
+                        Toggle(r, isOn: Binding(get: { picked.contains(r) }, set: { on in if on { picked.insert(r) } else { picked.remove(r) } }))
+                            .toggleStyle(.checkbox)
+                    }
+                }
+            }
             if !adding { Toggle(t("Turned off", "غیرفعال"), isOn: $off) }
             if let error { Notice(text: error, kind: .error) }
             HStack {
@@ -1083,12 +1167,20 @@ struct UsersPage: View {
             }
             .disabled(model.busy)
             if let u {
-                Button { model.shareUser = u.name; page = .share } label: { Label(t("Show token", "نمایش توکن"), systemImage: "qrcode") }
-                    .buttonStyle(OutlinedStyle())
+                if !u.personal {
+                    Button { model.shareUser = u.name; page = .share } label: { Label(t("Show token", "نمایش توکن"), systemImage: "qrcode") }
+                        .buttonStyle(OutlinedStyle())
+                }
                 switch asking ?? "" {
                 case "reset_usage": confirm(t("Set \(u.name)'s used traffic back to zero?", "حجم مصرف‌شده‌ی \(u.name) صفر شود؟"), "reset_usage", u)
                 case "reset_key": confirm(t("Give \(u.name) a new token? The old one stops working.", "به \(u.name) توکن جدید داده شود؟ توکن قبلی دیگر کار نمی‌کند."), "reset_key", u)
-                case "remove": confirm(t("Remove \(u.name)? Their token stops working at once.", "\(u.name) حذف شود؟ توکنش همان لحظه از کار می‌افتد."), "remove", u)
+                case "remove":
+                    if u.personal {
+                        confirm(t("Remove \(u.name)? It is the user one of your own devices uses for the relays; that device makes it again on its next connect.",
+                                  "\(u.name) حذف شود؟ این کاربری است که یکی از دستگاه‌های خودت برای رله‌ها می‌سازد؛ آن دستگاه در اتصال بعدی دوباره آن را می‌سازد."), "remove", u)
+                    } else {
+                        confirm(t("Remove \(u.name)? Their token stops working at once.", "\(u.name) حذف شود؟ توکنش همان لحظه از کار می‌افتد."), "remove", u)
+                    }
                 default:
                     HStack {
                         Button(t("Reset traffic", "صفر کردن حجم")) { asking = "reset_usage" }.buttonStyle(.borderless)
@@ -1123,6 +1215,9 @@ struct UsersPage: View {
                     Button { open(u) } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(u.name).h(.heading).lineLimit(1).truncationMode(.middle).environment(\.layoutDirection, .leftToRight)
+                            if u.personal {
+                                Text(t("This owner's device", "دستگاهِ خودِ صاحب سرور")).h(.caption).foregroundStyle(Tk.text2)
+                            }
                             Text(state(u).0).h(.label).foregroundStyle(state(u).1)
                             Text(details(u)).h(.caption).foregroundStyle(Tk.text2)
                         }
@@ -1189,6 +1284,10 @@ struct ServerPage: View {
             Note(t("The server downloads this version, checks Hedioum's signature and restarts with it; no login is needed. The tunnel stops for a moment. If the new version does not start, or this app cannot reach it, the server goes back to the old one by itself.",
                    "سرور این نسخه را دانلود می‌کند، امضای هدیوم را بررسی می‌کند و با آن از نو شروع می‌شود؛ ورود به سرور لازم نیست. تانل چند لحظه قطع می‌شود. اگر نسخه‌ی تازه بالا نیاید یا این برنامه به آن نرسد، سرور خودش به نسخه‌ی قبلی برمی‌گردد."))
         }
+        if model.relayed {
+            Note(t("You are connected through a relay. This goes to the server itself, over its own address; the relay never carries it.",
+                   "شما از طریق رله وصل هستید. این کار مستقیم به خود سرور و آدرس خودش می‌رود؛ رله هیچ‌وقت آن را جابه‌جا نمی‌کند."))
+        }
         HStack(spacing: Tk.s) {
             Button(t("Cancel", "انصراف")) { page = .main }.buttonStyle(OutlinedStyle())
             Button(model.restarting ? t("Restart", "ری‌استارت") : t("Update server", "به‌روزرسانی سرور")) { model.confirmTunnel() }
@@ -1197,7 +1296,10 @@ struct ServerPage: View {
     }
 
     @ViewBuilder private var loginForm: some View {
-        if model.viaSsh {
+        if model.relayFallback {
+            Note(t("A relay never carries changes of the server, and the server did not answer on its own address through the tunnel. Log in over SSH to the server's own address below.",
+                   "رله هیچ‌وقت تغییرِ سرور را جابه‌جا نمی‌کند و سرور روی آدرس خودش از داخل تانل جواب نداد. با SSH به آدرس خود سرور (پایین) وارد شوید."))
+        } else if model.viaSsh {
             Note(t("This server cannot do this through the tunnel yet. Log in over SSH instead; once updated, it can.",
                    "این سرور هنوز نمی‌تواند این کار را از داخل تانل انجام دهد. با SSH وارد شوید؛ بعد از به‌روزرسانی می‌تواند."))
         }

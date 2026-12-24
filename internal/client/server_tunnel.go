@@ -19,6 +19,10 @@ const (
 	CodeTunnelUnsupported = "tunnel_unsupported"
 	// CodeServerBusy: another change runs on the server, or ran a moment ago.
 	CodeServerBusy = "server_busy"
+	// CodeNoDirectRoute: the token reaches the server through relays only. A relay never
+	// carries a change of the server (it never holds the owner's key): the owner manages
+	// the server over its direct route, or over SSH.
+	CodeNoDirectRoute = "no_direct_route"
 )
 
 // The two changes the owner's app asks for through the tunnel.
@@ -91,6 +95,13 @@ func refused(r users.AdminReply) error {
 // update, confirms it from the new daemon. Without that confirmation within 3 minutes
 // the server goes back to the program it ran before.
 func TunnelServer(ctx context.Context, token, action string, emit func(SetupEvent)) SetupEvent {
+	// The change goes to the server itself (withServer takes the direct route), never
+	// through a relay, which refuses it.
+	if rs, err := TokenRoutes(token); err == nil {
+		if _, ok := findRoute(rs, RouteDirect); !ok {
+			return failed(coded(CodeNoDirectRoute, errors.New("this token reaches the server through relays only; a relay never carries a change of the server")))
+		}
+	}
 	emit(SetupEvent{Step: "connect"})
 	before, err := serverInfo(ctx, token)
 	if err != nil {

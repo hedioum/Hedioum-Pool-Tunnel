@@ -107,6 +107,10 @@ class T {
     final more = e.error == null ? '' : '\n\n${e.error}';
     return switch (e.code) {
       'unreachable' => this('The server does not answer at this address and port.', 'سرور روی این آدرس و پورت جواب نمی‌دهد.'),
+      'no_direct_route' => this(
+        'This connection has relays only, and a relay never carries changes of the server. The owner updates and restarts the server over its direct route.',
+        'این اتصال فقط رله دارد و رله هیچ‌وقت تغییرِ سرور را جابه‌جا نمی‌کند. صاحب سرور، سرور را از مسیر مستقیم به‌روز یا ری‌استارت می‌کند.',
+      ),
       'login_failed' =>
         this('The server did not accept this user and password or key.', 'سرور این نام کاربری و رمز یا کلید را قبول نکرد.') +
             (e.error?.contains(RegExp('unable to authenticate|message type 51')) == true ? '' : more),
@@ -197,6 +201,14 @@ class T {
       'The server does not answer. Check that it is running. On a public Wi-Fi, disconnect here and sign in to the network first.',
       'سرور جواب نمی‌دهد. روشن بودن سرور را بررسی کنید. اگر وای‌فای عمومی است، اول اینجا قطع کنید و وارد صفحه‌ی ورود وای‌فای شوید.',
     ),
+    'relay_unreachable' => this(
+      'The relay does not answer on any port: it may be off or blocked. Hedioum keeps trying; if it lasts, tell the server\'s owner.',
+      'رله روی هیچ پورتی جواب نمی‌دهد: ممکن است خاموش یا مسدود باشد. هدیوم دوباره تلاش می‌کند؛ اگر ادامه داشت، به صاحب سرور خبر دهید.',
+    ),
+    'relay_no_server' => this(
+      'The relay answers, but the server does not answer through it. Hedioum keeps trying; if it lasts, tell the server\'s owner.',
+      'رله جواب می‌دهد، ولی سرور از طریق آن جواب نمی‌دهد. هدیوم دوباره تلاش می‌کند؛ اگر ادامه داشت، به صاحب سرور خبر دهید.',
+    ),
     'bad_token' => this('The pairing token is not valid.', 'توکن اتصال معتبر نیست.'),
     'account_disabled' => this(
       'The server\'s owner has turned this connection off. Ask them to turn it on again.',
@@ -231,6 +243,10 @@ class T {
       'سرور نتوانست برای اشتراک کاربر بسازد. لاگ سرور را ببینید یا به‌روزش کنید.',
     ),
     'bad_code' => this('The code does not open this text. Check both.', 'این کد، این متن را باز نمی‌کند. هر دو را بررسی کنید.'),
+    'kill_switch' => this(
+      'The kill switch could not block the internet outside the tunnel, so the tunnel stays off. Turn the kill switch off in Settings to connect without it, or save a report and send it.',
+      'قطع خودکار اینترنت نتوانست اینترنتِ بیرون از تانل را ببندد، برای همین تانل خاموش ماند. برای وصل شدن بدون آن، قطع خودکار را در تنظیمات خاموش کنید، یا گزارش را ذخیره کنید و بفرستید.',
+    ),
     'permission' => this(
       'Android did not allow the VPN. Another VPN may be set to “Always-on” in the phone\'s settings.',
       'اندروید اجازه‌ی VPN را نداد. شاید در تنظیمات گوشی، یک VPN دیگر روی «همیشه روشن» است.',
@@ -275,6 +291,26 @@ class T {
   );
 
   String times(int v) => this(v == 1 ? 'once' : '$v times', '${n(v)} بار');
+
+  /// The way the tunnel goes: "Relay · tehran-1" or "Direct". The relay's name stays left
+  /// to right inside right-to-left text.
+  String route(ServerRoute r) => r.relay ? _relay(r.name) : this('Direct', 'مستقیم');
+
+  String _relay(String name) => this('Relay · \u2066$name\u2069', 'رله · \u2066$name\u2069');
+
+  /// One choice of the Route setting: 'auto', 'direct' or 'relay:NAME'.
+  String routeChoice(String key) => switch (key) {
+    'auto' => this('Auto (recommended)', 'خودکار (پیشنهادی)'),
+    'direct' => this('Direct', 'مستقیم'),
+    _ => _relay(key.substring('relay:'.length)),
+  };
+
+  String get routeHelp => this(
+    'Auto picks the route that works and is faster, and sticks to it. '
+        'Direct goes straight to the server. A relay goes through a server inside Iran.',
+    'خودکار راهی را که کار می‌کند و سریع‌تر است انتخاب می‌کند و روی آن می‌ماند. '
+        'مستقیم یک‌راست به سرور می‌رود. رله از یک سرور داخل ایران می‌گذرد.',
+  );
 }
 
 String bytes(num n) {

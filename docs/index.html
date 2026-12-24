@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Hedioum Pool Tunnel — anti-DPI / anti-censorship tunnel and apps</title>
-<meta name="description" content="Open-source anti-DPI, anti-censorship tunnel in Go. Server to server (hub, SOCKS, whole-LAN gateway, MikroTik, Docker) or device to server with apps for Android, Windows, macOS and Linux. Traffic looks like SSH, HTTPS, mail, databases or hosting panels." />
+<meta name="description" content="Open-source anti-DPI, anti-censorship tunnel in Go. Server to server (hub, SOCKS, whole-LAN gateway, MikroTik, Docker) device to server with apps for Android, Windows, macOS and Linux, or through a relay that cannot read the traffic. Traffic looks like SSH, HTTPS, mail, databases or hosting panels." />
 <meta name="keywords" content="censorship circumvention, anti-censorship, internet freedom, DPI bypass, GFW, VPN, proxy, tunnel, obfuscation, Golang, VLESS, Trojan, Xray, SOCKS5, QUIC, MikroTik, RouterOS, Docker, gateway, TUN, Android, Windows, macOS, Linux, VPN app, обход блокировок, 翻墙, 科学上网" />
 <meta property="og:title" content="Hedioum Pool Tunnel" />
 <meta property="og:description" content="Open-source anti-DPI / anti-censorship tunnel: server to server (hub, gateway, MikroTik, Docker) or straight from apps for Android, Windows, macOS and Linux. Traffic looks like SSH, HTTPS, mail, databases or hosting panels." />
@@ -37,6 +37,7 @@
   .btn.ghost{background:transparent;color:var(--text)}
   .modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;max-width:820px;margin:0 auto 28px;text-align:left}
   .mode{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .mode:last-child{grid-column:1/-1}
   .mode h3{margin:0 0 6px;font-size:16px}
   .mode p{margin:0 0 10px;color:var(--muted);font-size:14px}
   .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:13px}
@@ -86,7 +87,7 @@
   <div class="hero">
     <div class="wrap">
       <h1>Hedioum Pool Tunnel</h1>
-      <p class="tag">Hedioum hides your traffic from <strong>DPI-based censorship</strong>. Its encrypted tunnel looks like ordinary SSH, HTTPS, mail, database or hosting-panel traffic. It works two ways:</p>
+      <p class="tag">Hedioum hides your traffic from <strong>DPI-based censorship</strong>. Its encrypted tunnel looks like ordinary SSH, HTTPS, mail, database or hosting-panel traffic. It works three ways:</p>
       <div class="modes">
         <div class="mode">
           <h3>🖥 Server ↔ server</h3>
@@ -97,6 +98,11 @@
           <h3>📱 Device → server</h3>
           <p>Apps for Android, Windows, macOS and Linux connect a phone or computer straight to the foreign server. No hub needed.</p>
           <div class="flow"><span>Hedioum app</span><i>⇒</i><span class="tun">disguised tunnel</span><i>⇒</i><span>foreign server</span><i>→</i><span>internet</span></div>
+        </div>
+        <div class="mode">
+          <h3>🔁 Device → relay → server</h3>
+          <p>A relay inside the censored network carries the apps' traffic to the foreign server, without being able to read it.</p>
+          <div class="flow"><span>Hedioum app</span><i>⇒</i><span class="tun">blind relay</span><i>⇒</i><span>foreign server</span><i>→</i><span>internet</span></div>
         </div>
       </div>
       <div class="badges">
@@ -127,6 +133,7 @@
     <div class="pick">
       <a class="card" href="#download"><div class="ic">📱</div><b>Apps</b><small>Android · Windows · macOS · Linux. Connect a phone or computer to your server.</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md"><div class="ic">🖥</div><b>Server</b><small>One-line install, CLI and dashboard. Set up the foreign server, and a hub if you want one.</small></a>
+      <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md#relays"><div class="ic">🔁</div><b>Relay</b><small>A server inside the country between the apps and the foreign server.</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/MIKROTIK.md"><div class="ic">📡</div><b>MikroTik</b><small>A RouterOS container that sends a whole LAN through the tunnel.</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md#docker"><div class="ic">🐳</div><b>Docker</b><small>Run the hub in a container: <code>ghcr.io/hedioum/pool-tunnel</code>.</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md#build"><div class="ic">🔧</div><b>Build from source</b><small>Compile the binary yourself.</small></a>
@@ -194,7 +201,9 @@
     <h2>Why Hedioum</h2>
     <div class="grid">
       <div class="feat"><div class="ic">🎭</div><h3>16-mimic arsenal + personas</h3><p>One node listens behind SSH, TLS/HTTPS, mail (SMTP/IMAP/SMTPS/IMAPS), databases (PostgreSQL/MySQL) and hosting/devops panels (cPanel, WHM, Webmail, DirectAdmin, Docker Registry, Grafana, Prometheus) — assembled into coherent server <strong>personas</strong>, with a per-install shifting on-wire signature.</p></div>
-      <div class="feat"><div class="ic">📱</div><h3>Apps with a kill switch</h3><p>Android, Windows, macOS and Linux apps connect straight to the foreign server, block the internet while the tunnel is down, show exit, ping and a speed test, and update with signed one-click updates. They can even set up your server over SSH.</p></div>
+      <div class="feat"><div class="ic">📱</div><h3>Apps with a kill switch</h3><p>Android, Windows, macOS and Linux apps connect straight to the foreign server, block the internet while the tunnel is down, show exit, ping and a speed test, and update with signed one-click updates. They can even set up your server over SSH, and update or restart it through the tunnel.</p></div>
+      <div class="feat"><div class="ic">🔁</div><h3>Blind relays</h3><p>Put a server inside the country between the apps and the foreign server. Every stream is sealed between the app and the foreign server, so the relay sees neither the destination nor the content. The app moves to another route when one stops working.</p></div>
+      <div class="feat"><div class="ic">👥</div><h3>Users</h3><p>Give each person their own token, with limits on traffic, devices and time, and choose which relays they may use.</p></div>
       <div class="feat"><div class="ic">🛰️</div><h3>MikroTik, Docker &amp; gateway mode</h3><p>Ships as a tiny multi-arch <code>FROM scratch</code> image (~17 MB). Transparent <strong>gateway mode</strong> routes a whole LAN through the tunnel with no per-device change — validated end-to-end on a real RouterOS container and a Linux router.</p></div>
       <div class="feat"><div class="ic">📜</div><h3>Real Let's Encrypt certs</h3><p>With a domain, the TLS mimic serves a genuine, auto-renewing ACME certificate — CT-logged like any real HTTPS host — with a safe self-signed fallback.</p></div>
       <div class="feat"><div class="ic">🔐</div><h3>Authenticated encryption</h3><p>ChaCha20-Poly1305 + HKDF. The token is never sent on the wire and channel-bound auth defeats MITM — with a single crypto layer for high throughput.</p></div>
@@ -212,7 +221,7 @@
     <h2>Documentation</h2>
     <div class="docs">
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/CLIENTS.md"><b>📱 Client apps</b><small>Getting started, install per platform, updates, uninstalling, troubleshooting, verifying a download</small></a>
-      <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md"><b>🖥 Server</b><small>Install and update (also when GitHub is blocked), automation, diagnostics, dashboard, Docker, building</small></a>
+      <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/SERVER.md"><b>🖥 Server</b><small>Install and update (also when GitHub is blocked), users, relays, automation, diagnostics, dashboard, Docker, building</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/ARCHITECTURE.md"><b>🏗 How it works</b><small>Architecture, topology and every feature in detail</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/MIKROTIK.md"><b>📡 MikroTik</b><small>Whole-LAN gateway in a RouterOS container, step by step</small></a>
       <a class="card" href="https://github.com/hedioum/Hedioum-Pool-Tunnel/blob/main/docs/DEPLOY.md"><b>🚀 Deployment</b><small>Full deployment guide, non-interactive setup</small></a>

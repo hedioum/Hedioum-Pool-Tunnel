@@ -167,11 +167,23 @@ func noDNS(weight uint64) []wfpRule {
 // killSwitchRules lets nothing but the tunnel out, like the Linux and Mac rule sets.
 func killSwitchRules(s lockState) []wfpRule {
 	out := loopAndTunnel()
-	server := netip.MustParseAddr(s.Server)
 	if s.Direct { // the engine makes these connections itself
 		out = append(out, wfpRule{Name: "service: direct", Permit: true, Weight: 13, Service: true, Protos: []uint8{protoTCP, protoUDP}})
 	} else {
-		out = append(out, wfpRule{Name: "service: server", Permit: true, Weight: 13, Service: true, Protos: []uint8{protoTCP}, Remote: []netip.Prefix{netip.PrefixFrom(server, 32)}})
+		var v4, v6 []netip.Prefix
+		for _, a := range s.allowed() {
+			if a.Is4() {
+				v4 = append(v4, netip.PrefixFrom(a, 32))
+			} else {
+				v6 = append(v6, netip.PrefixFrom(a, 128))
+			}
+		}
+		if len(v4) > 0 {
+			out = append(out, wfpRule{Name: "service: server", Permit: true, Weight: 13, Service: true, Protos: []uint8{protoTCP}, Remote: v4})
+		}
+		if len(v6) > 0 {
+			out = append(out, wfpRule{Name: "service: server", V6: true, Permit: true, Weight: 13, Service: true, Protos: []uint8{protoTCP}, Remote: v6})
+		}
 	}
 	out = append(out,
 		wfpRule{Name: "DHCP", Permit: true, Weight: 12, Protos: []uint8{protoUDP}, LocalPort: 68, RemotePort: []uint16{67}},

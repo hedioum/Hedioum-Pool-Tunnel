@@ -39,14 +39,48 @@ func accountError(a users.Account) error {
 // accountWatch asks the server about the key now and then. A server older than users
 // does not answer; it is then left alone.
 type accountWatch struct {
-	last   atomic.Pointer[users.Account]
+	last   atomic.Pointer[accountAnswer]
 	silent atomic.Bool // the server does not know the question
 	busy   atomic.Bool
 }
 
 // ask asks once, in the background unless wait; refused gets the error of a key
 // that may not be used.
-func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, refused func(error)) {
+// accountAnswer is an answer and the key of the route it came over.
+type accountAnswer struct {
+	acct   users.Account
+	via    string
+	sealed bool // it came inside the inner layer (a relay route): the server's own word
+}
+
+// account is the last answer, the route it came over and whether it came inside the
+// inner layer (nil, "", false before one).
+func (w *accountWatch) account() (*users.Account, string, bool) {
+	if a := w.last.Load(); a != nil {
+		return &a.acct, a.via, a.sealed
+	}
+	return nil, "", false
+}
+
+// via is the key of the route the pool is on when it asks, and epoch moves on whenever
+// the pool changes route: an answer that came while it did is dropped, so no answer is
+// taken for the server's own that may have come through a relay unsealed
+// (Event.AccountVia, Event.AccountSealed).
+func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, via string, epoch *atomic.Int64, refused func(error)) {
+	w.askSealed(ctx, hub.AccountSealed, via, epoch, refused)
+}
+
+// askWith is ask with the question to put (tests give their own).
+func (w *accountWatch) askWith(ctx context.Context, question func(context.Context) (users.Account, error), via string, epoch *atomic.Int64, refused func(error)) {
+	w.askSealed(ctx, func(ctx context.Context) (users.Account, bool, error) {
+		a, err := question(ctx)
+		return a, false, err
+	}, via, epoch, refused)
+}
+
+// askSealed is askWith with a question that says whether its answer came sealed.
+func (w *accountWatch) askSealed(ctx context.Context, question func(context.Context) (users.Account, bool, error), via string, epoch *atomic.Int64, refused func(error)) {
+	at := epoch.Load()
 	if w.silent.Load() || !w.busy.CompareAndSwap(false, true) {
 		return
 	}
@@ -54,7 +88,7 @@ func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, refused f
 		defer w.busy.Store(false)
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		a, err := hub.Account(ctx)
+		a, sealed, err := question(ctx)
 		if errors.Is(err, ingress.ErrNoAnswer) {
 			w.silent.Store(true)
 			return
@@ -63,7 +97,10 @@ func (w *accountWatch) ask(ctx context.Context, hub *ingress.LocalHub, refused f
 			slog.Debug("account question", "err", err)
 			return
 		}
-		w.last.Store(&a)
+		if epoch.Load() != at {
+			return // the pool changed route meanwhile: whose answer it was is unknown
+		}
+		w.last.Store(&accountAnswer{acct: a, via: via, sealed: sealed})
 		if err := accountError(a); err != nil {
 			refused(err)
 		}

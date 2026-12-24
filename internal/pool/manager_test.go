@@ -74,3 +74,41 @@ func TestSubPoolsTCPandUDP(t *testing.T) {
 		t.Fatal("expected an error for an unknown node")
 	}
 }
+
+// A UDP stream asked while the UDP sub-pool has no pipe rides a TCP pipe, and the UDP
+// sub-pool dials at once (not at the watchdog's next round).
+func TestUDPWithoutAPipeRidesTCP(t *testing.T) {
+	hm := NewHubManager()
+	hm.RegisterRelayNode(config.ForeignNode{Alias: "n1", TargetIP: "1.2.3.4", MinConnections: 1, MaxConnections: 2,
+		BandwidthLimitMbps: 50, AuthToken: "00112233445566778899aabbccddeeff"}, fakeDialer)
+	defer hm.Close()
+	np, _ := hm.lookup("n1")
+	active := func(p *NodePool) int { return p.openCount() }
+	deadline := time.Now().Add(10 * time.Second)
+	for active(np.tcp) < 1 || active(np.udp) < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("pools did not warm up")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	np.udp.mu.Lock()
+	for _, s := range np.udp.sessions {
+		s.Close()
+	}
+	np.udp.mu.Unlock()
+	for active(np.udp) != 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	st, err := hm.GetStreamUDPFor("n1", "ali")
+	if err != nil {
+		t.Fatalf("no UDP stream without a UDP pipe: %v", err)
+	}
+	st.Close()
+	deadline = time.Now().Add(healthCheckFreq / 2)
+	for active(np.udp) < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the UDP sub-pool waited for the watchdog")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

@@ -8,6 +8,7 @@ import '../power.dart';
 import '../text.dart';
 import '../tokens.dart';
 import 'add.dart';
+import 'route.dart';
 import 'server.dart';
 import 'settings.dart';
 import 'share.dart';
@@ -354,12 +355,12 @@ class _ConnectionState extends State<_Connection> {
           kind: NoticeKind.error,
           action: ver!.compat == 'update_app'
               ? t('Check for updates', 'بررسی به‌روزرسانی')
-              : s.active?.setup == true
+              : s.active?.setup == true && !s.active!.relayOnly
               ? t('Update server', 'به‌روزرسانی سرور')
               : null,
           onAction: ver.compat == 'update_app'
               ? model.checkUpdate
-              : () => goTo(context, ServerPage(model, update: s.active?.address, tunnel: ver.owner ? s.active?.id : null)),
+              : () => goTo(context, ServerPage(model, update: s.active?.ownAddress, tunnel: ver.owner ? s.active?.id : null)),
         ),
       if (compat != null && ver!.compat == 'update_server' && s.active?.setup != true)
         Note(t('Ask the server owner to update it.', 'از صاحب سرور بخواهید آن را به‌روز کند.')),
@@ -471,6 +472,17 @@ class _ConnectionState extends State<_Connection> {
               onTap: () {
                 Navigator.pop(sheet);
                 goTo(context, SharePage(model, s.active!));
+              },
+            ),
+          if (s.active?.choosesRoute == true)
+            ListTile(
+              minTileHeight: Sizes.settingsRow,
+              leading: const Icon(Icons.alt_route),
+              title: Text(t('Route to this server', 'مسیر تا این سرور')),
+              subtitle: Text(t.routeChoice(s.active!.route), maxLines: 1, overflow: TextOverflow.ellipsis),
+              onTap: () {
+                Navigator.pop(sheet);
+                goTo(context, RoutePage(model, s.active!));
               },
             ),
           if (s.active != null)
@@ -586,9 +598,15 @@ class _ConnectionState extends State<_Connection> {
         const SizedBox(height: Sp.s),
         if (s.place != null) _location(s.place!),
         _row(t('Exit address', 'آی‌پی خروجی'), s.exitIp ?? '—'),
+        if (s.route != null && s.active?.hasRelays == true) _row(t('Route', 'مسیر'), t.route(s.route!), ltr: false),
         if (s.active?.domain != null) _domain(s.active!.domain!),
         if (s.serverVer != null) _version(context, s.serverVer!),
-        _row(t('Ping to server', 'پینگ تا سرور'), t.ms(s.serverPing), warn: (s.serverPing ?? 0) > 800),
+        // Through a relay the pipes end at the relay: both legs, each named for what it is.
+        if (s.route?.relay == true) ...[
+          _row(t('Ping to relay', 'پینگ تا رله'), t.ms(s.relayPing), warn: (s.relayPing ?? 0) > 800),
+          _row(t('Ping to server via relay', 'پینگ تا سرور از راه رله'), t.ms(s.serverPing), warn: (s.serverPing ?? 0) > 800),
+        ] else
+          _row(t('Ping to server', 'پینگ تا سرور'), t.ms(s.serverPing), warn: (s.serverPing ?? 0) > 800),
         _row(t('Ping through tunnel', 'پینگ از داخل تانل'), t.ms(s.realPing), warn: (s.realPing ?? 0) > 800),
         Note(t('Ping through tunnel: to a website and back.', 'پینگ از داخل تانل: تا یک سایت و برگشت.')),
         _row(t('Traffic', 'مصرف'), '↓ ${bytes(s.rx)}   ↑ ${bytes(s.tx)}'),
@@ -717,23 +735,47 @@ class _ConnectionState extends State<_Connection> {
   /// or restart it. With the server's own key that goes through the tunnel; otherwise, or
   /// when the server cannot, it asks for the server's SSH login.
   Widget _version(BuildContext context, ServerVer ver) {
-    final address = s.active?.address ?? '';
+    // Changes go to the server itself, never to a relay: its direct route's address.
+    final address = s.active?.ownAddress ?? '';
+    final relayOnly = s.active != null && s.active!.routes.isNotEmpty && address.isEmpty;
     final value = ver.release.isNotEmpty ? ver.release : t('older than 0.12', 'قدیمی‌تر از ۰.۱۲');
     // The notice at the top already offers this update.
     final noticed = ver.compat == 'update_server' && s.active?.setup == true;
+    final relayed = s.route?.relay == true;
     Widget? action;
     if (address.isNotEmpty && s.manages && !noticed) {
       action = TextButton(
         onPressed: model.busy
             ? null
-            : () => goTo(context, ServerPage(model, update: address, restart: !ver.outdated, tunnel: ver.owner ? s.active?.id : null)),
-        child: Text(ver.outdated ? t('Update', 'به‌روزرسانی') : t('Restart', 'ری‌استارت')),
+            : () => goTo(
+                context,
+                ServerPage(model, update: address, restart: !ver.outdated, tunnel: ver.owner ? s.active?.id : null, relayed: relayed),
+              ),
+        // Through a relay, say plainly that it is the server, not the relay.
+        child: Text(
+          relayed
+              ? (ver.outdated ? t('Update server', 'به‌روزرسانی سرور') : t('Restart server', 'ری‌استارت سرور'))
+              : (ver.outdated ? t('Update', 'به‌روزرسانی') : t('Restart', 'ری‌استارت')),
+        ),
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         _row(t('Server version', 'نسخه‌ی سرور'), value, warn: ver.outdated, trailing: action),
+        if (action != null && relayed)
+          Text(
+            t('This acts on the server itself, not on the relay.', 'این کار روی خود سرور انجام می‌شود، نه روی رله.'),
+            style: Typo.caption.copyWith(color: p.text2),
+          ),
+        if (relayOnly && s.manages)
+          Text(
+            t(
+              'This connection has relays only. The owner updates and restarts the server over its direct route.',
+              'این اتصال فقط رله دارد. صاحب سرور، سرور را از مسیر مستقیم به‌روز یا ری‌استارت می‌کند.',
+            ),
+            style: Typo.caption.copyWith(color: p.text2),
+          ),
         if (ver.outdated && !s.manages)
           Text(t('Ask the server owner to update it.', 'از صاحب سرور بخواهید آن را به‌روز کند.'), style: Typo.caption.copyWith(color: p.text2)),
       ],

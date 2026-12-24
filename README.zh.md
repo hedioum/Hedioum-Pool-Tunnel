@@ -9,18 +9,21 @@
 🌐 **[🇬🇧 English](README.md)** · **[🇮🇷 فارسی](README.fa.md)** · **[🇷🇺 Русский](README.ru.md)** · **🇨🇳 中文** · **[网站](https://hedioum.github.io/Hedioum-Pool-Tunnel/)**
 
 Hedioum Pool Tunnel 让你的流量躲过基于 DPI 的网络审查（翻墙 / 科学上网）。它的加密隧道看起来
-就像普通的 SSH、HTTPS、邮件、数据库或主机面板流量。它有两种用法：
+就像普通的 SSH、HTTPS、邮件、数据库或主机面板流量。它有三种用法：
 
 - **服务器 ↔ 服务器：** 受审查网络内的中枢把流量经隧道送到境外服务器——供 X-UI / SOCKS
   用户、TUN 接口、整个局域网（网关模式）或 MikroTik 路由器使用。
 - **设备 → 服务器：** Android、Windows、macOS 和 Linux 应用把手机或电脑直接连到境外服务器，
   无需中枢。
+- **设备 → 中继 → 服务器（v0.14+）：** 受审查网络内的中继把应用的流量送到境外服务器，但无法
+  读取其内容。
 
 ```text
 服务器 ↔ 服务器   用户 ─▶ [ 中枢 ] ══ 伪装隧道 ══▶ [ 境外服务器 ] ─▶ 互联网
                   (X-UI, SOCKS, TUN, 整个局域网, MikroTik)
 设备 → 服务器     [ Hedioum 应用 ] ══ 伪装隧道 ══▶ [ 境外服务器 ] ─▶ 互联网
                   (Android, Windows, macOS, Linux)
+经过中继          [ Hedioum 应用 ] ══▶ [ 中继，无法读取 ] ══▶ [ 境外服务器 ] ─▶ 互联网
 ```
 
 <a id="quick-access"></a>
@@ -31,6 +34,7 @@ Hedioum Pool Tunnel 让你的流量躲过基于 DPI 的网络审查（翻墙 / �
 |---|---|
 | 📱 **[应用](#download)** · Android · Windows · macOS · Linux | 把手机或电脑连到你的服务器 |
 | 🖥 **[服务器](docs/SERVER.zh.md)** · 一键安装、CLI、管理面板 | 搭建境外服务器，如有需要再加一个中枢 |
+| 🔁 **[中继](docs/SERVER.zh.md#relays)** · `setup-relay` | 位于境内、介于应用与境外服务器之间的服务器 |
 | 📡 **[MikroTik](docs/MIKROTIK.zh.md)** · RouterOS 容器 | 直接在路由器上让整个局域网走隧道 |
 | 🐳 **[Docker](docs/SERVER.zh.md#docker)** · `ghcr.io/hedioum/pool-tunnel` | 在容器中运行中枢 |
 | 🔧 **[从源码构建](docs/SERVER.zh.md#build)** | 自己编译二进制 |
@@ -88,9 +92,13 @@ Hedioum Pool Tunnel 让你的流量躲过基于 DPI 的网络审查（翻墙 / �
   默认启用 BBR。
 - **完整 TCP + UDP，无 DNS 泄漏：** QUIC/HTTP3 与语音视频通话可用，DNS 在境外服务器解析，
   IPv6 可选。
+- **看不到内容的中继：** 在境内放一台服务器，介于应用与境外服务器之间。每条数据流都在应用与
+  境外服务器之间单独加密，中继既看不到目的地，也看不到内容。应用会自动选择路线，某条路线失效
+  时自动切换。
+- **用户：** 给每个人自己的令牌，可限制流量、设备数和有效期，并决定他能使用哪些中继。
 - **整网接入：** TUN 接口、透明网关模式、MikroTik/RouterOS，以及极小的多架构 Docker 镜像。
 - **带断网保护的应用：** Android、Windows、macOS 与 Linux；已签名的一键更新；应用甚至能通过
-  SSH 为你搭建服务器。
+  SSH 为你搭建服务器，并通过隧道更新或重启它。
 - **易于运维：** 一键安装、粘贴一个令牌即可配对、终端管理面板、可回滚的自更新、
   speedtest/probe/IP 信誉检查、与其他服务共用 443 端口，以及把流量交给本地代理（3x-ui / WARP）。
 
@@ -108,7 +116,7 @@ Hedioum Pool Tunnel 让你的流量躲过基于 DPI 的网络审查（翻墙 / �
 | 页面 | 内容 |
 |---|---|
 | 📱 **[客户端应用](docs/CLIENTS.zh.md)** | 快速上手、各平台安装、更新、卸载、故障排除、校验下载 |
-| 🖥 **[服务器](docs/SERVER.zh.md)** | 安装与更新（含 GitHub 被封时）、非交互式配置、诊断、管理面板、Docker、从源码构建 |
+| 🖥 **[服务器](docs/SERVER.zh.md)** | 安装与更新（含 GitHub 被封时）、用户、中继、非交互式配置、诊断、管理面板、Docker、从源码构建 |
 | 🏗 **[工作原理](docs/ARCHITECTURE.zh.md)** | 架构、拓扑以及全部特性的详细说明 |
 | 📡 **[MikroTik](docs/MIKROTIK.zh.md)** | 在 RouterOS 容器中为整个局域网做网关，分步说明 |
 | 🚀 [Deployment](docs/DEPLOY.md) · [Disguises](docs/MIMICS.md) · [Port 443 / front proxy](docs/FRONT_PROXY.md) · [Local proxy egress](docs/EGRESS_UPSTREAM.md) · [CDN fronting](docs/CDN_FRONTING.md) · [Updates and signing](docs/UPDATES.md) | 深入指南（英文） |

@@ -1,9 +1,7 @@
 package client
 
 import (
-	"errors"
 	"fmt"
-	"net/netip"
 	"path/filepath"
 
 	"github.com/tailscale/wf"
@@ -27,8 +25,8 @@ var lockLayers = []wf.LayerID{wf.LayerALEAuthConnectV4, wf.LayerALEAuthConnectV6
 // Close blocks everything but the tunnel s describes. Calling it again replaces the rules
 // without a gap; it always does, since the adapter may have come back under a new LUID.
 func (l *winLock) Close(s lockState) error {
-	if a, err := netip.ParseAddr(s.Server); err != nil || !a.Is4() {
-		return fmt.Errorf("no usable server address for the lock: %q", s.Server)
+	if err := s.checkAddrs(); err != nil {
+		return err
 	}
 	if s.Tun != "" && s.Tun != tunAdapter {
 		return fmt.Errorf("unexpected interface name %q", s.Tun)
@@ -42,17 +40,19 @@ func (l *winLock) Close(s lockState) error {
 			return fmt.Errorf("the tunnel's adapter: %w", err)
 		}
 	}
+	old, held := l.State()
 	// Written first: a crash from here on leaves a file that gets the rules removed.
 	if err := l.save(s); err != nil {
 		return err
 	}
 	ses, err := openWFP(false)
 	if err != nil {
-		return errors.Join(err, l.Open())
+		return l.Lock.failed(err, old, held, l.Open, nil)
 	}
 	defer ses.Close()
+	// One transaction: when it fails, the filters before it are still in force.
 	if err := replaceRules(ses, lockSublayer, lockWeight, lockLayers, killSwitchRules(s), t); err != nil {
-		return errors.Join(err, l.Open())
+		return l.Lock.failed(err, old, held, l.Open, nil)
 	}
 	return nil
 }

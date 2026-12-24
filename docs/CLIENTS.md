@@ -51,6 +51,29 @@ go online without the tunnel. Every app shows the exit address and its country, 
 ping, each port's state and a speed test. You choose how fast and how visible the tunnel
 is (Careful / Balanced / Fast).
 
+<a id="route"></a>
+
+**Route (v0.14).** When the server's owner has added relays (boxes inside Iran that carry
+the tunnel to the server, see [Relays](SERVER.md#relays)), a server has more than one
+route: Direct (the server itself) and each relay. Choose it under "Route to this server"
+in the server list (macOS: the Route button beside Share and Users). Auto (recommended)
+measures each route once, keeps the one that works and moves to the next when it stops
+working, also when a relay is up but the server behind it does not answer. The numbers
+card shows the route in use; through a relay the ping shows both legs, to the relay and to
+the server via the relay. Update and Restart of your own server always go to the server
+itself, never through a relay. With the server's own token, the app first makes a user of
+its own for the relays (named `owner-…`, shown in Users as "this owner's device"); the
+relays are offered from the connection after that. The app learns changed relays only
+from the server's own answer: over the direct route, or sealed through a relay with your
+key, which the relay can neither read nor forge. A token that names relays only follows
+the changes this way while one of its relays works (ask the owner for a new token when
+none does). A relay cannot read what it
+carries: each stream is sealed between the app and the server with your own key, and the
+relay sees only sealed bytes, their sizes and timing. With no other route to move to (a
+token with relays only, or a relay chosen by hand), the app says "the relay answers, but
+the server does not answer through it" instead of showing connected, and keeps trying.
+The owner chooses which relays each user may use.
+
 <a id="install"></a>
 
 ## Installing

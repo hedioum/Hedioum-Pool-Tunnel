@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/client"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 )
 
 const usage = `Hedioum desktop client
@@ -48,6 +49,9 @@ const usage = `Hedioum desktop client
                                          with --json it only starts the test, and "status" shows it
   hedioum-client speedtest-stop          end a running speed test
   hedioum-client use ID | remove ID      choose or delete a saved server
+  hedioum-client route ID [ROUTE]        show the ways to a saved server, or choose one: auto (the
+                                         last one that worked, others when it fails), direct (the
+                                         server itself) or relay:NAME (only that relay)
   hedioum-client settings [JSON]         show or change the settings
   hedioum-client update-check            look for a new signed release now; "status" shows it
   hedioum-client update-install          download, verify and install it; the service restarts
@@ -148,6 +152,11 @@ func dispatch(cmd string, args []string) error {
 		return speedtest()
 	case "use", "remove":
 		return call(client.Request{Cmd: cmd, ID: arg}, *asJSON)
+	case "route":
+		if fs.Arg(1) == "" {
+			return showRoutes(arg, *asJSON)
+		}
+		return call(client.Request{Cmd: cmd, ID: arg, Route: fs.Arg(1)}, *asJSON)
 	case "server-check", "server-setup", "server-update", "server-restart":
 		return setupServer(cmd)
 	case "add":
@@ -413,6 +422,9 @@ func call(req client.Request, asJSON bool) error {
 		if st.Error != "" {
 			fmt.Printf("problem: %s\n", st.Error)
 		}
+		if r := st.Route; r != nil {
+			fmt.Printf("route:   %s\n", routeText(r.Kind, r.Name, r.Host))
+		}
 		if st.ExitIP != "" {
 			fmt.Printf("exit ip: %s\npipes:   %d\ntraffic: %d KB in, %d KB out\n", st.ExitIP, st.Pipes, st.Rx>>10, st.Tx>>10)
 		}
@@ -428,10 +440,55 @@ func call(req client.Request, asJSON bool) error {
 			if s.ID == st.Active {
 				mark = "*"
 			}
-			fmt.Printf("%s %s  %s  %s\n", mark, s.ID, s.Address, s.Name)
+			via := ""
+			if s.Route != "" && s.Route != client.RouteAuto || len(s.Routes) > 1 {
+				via = fmt.Sprintf("  [route %s, %d known]", s.Route, len(s.Routes))
+			}
+			fmt.Printf("%s %s  %s  %s%s\n", mark, s.ID, s.Address, s.Name, via)
 		}
 	}
 	return nil
+}
+
+// routeText names a route for people.
+func routeText(kind, name, host string) string {
+	t := "direct"
+	if kind == pairing.RouteRelay {
+		t = "relay " + name
+	}
+	if host != "" {
+		t += " (" + host + ")"
+	}
+	return t
+}
+
+// showRoutes lists the ways to saved server id and marks the chosen one.
+func showRoutes(id string, asJSON bool) error {
+	resp, err := client.Call(client.SocketPath, client.Request{Cmd: "status"})
+	if err != nil || resp.Status == nil {
+		return refusedOr(resp, err)
+	}
+	for _, s := range resp.Status.Servers {
+		if s.ID != id {
+			continue
+		}
+		if asJSON {
+			return json.NewEncoder(os.Stdout).Encode(struct {
+				Routes []pairing.Route `json:"routes"`
+				Route  string          `json:"route"`
+			}{s.Routes, s.Route})
+		}
+		fmt.Printf("route setting: %s\n", s.Route)
+		for _, r := range s.Routes {
+			key := "direct"
+			if r.Kind == pairing.RouteRelay {
+				key = "relay:" + r.Name
+			}
+			fmt.Printf("  %-20s %s\n", key, routeText(r.Kind, r.Name, r.Host))
+		}
+		return nil
+	}
+	return errors.New("unknown server")
 }
 
 // speedtest runs a speed test and shows it as it goes; Ctrl-C ends it.

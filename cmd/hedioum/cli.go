@@ -63,6 +63,16 @@ func runSubcommand(name string, args []string) {
 		cmdCheckIP(args)
 	case "users":
 		cmdUsers(args)
+	case "setup-relay":
+		cmdSetupRelay(args)
+	case "relay-add-upstream":
+		cmdRelayAddUpstream(args)
+	case "relay-remove-upstream":
+		cmdRelayRemoveUpstream(args)
+	case "status":
+		cmdStatus(args)
+	case "relays":
+		cmdRelays(args)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -117,6 +127,21 @@ Usage:
   hedioum-tunnel users [list|add|show|set|remove|reset-key|reset-usage] ...   (foreign)
       People with keys of their own, each with an optional traffic quota, end date
       and device limit; 'hedioum-tunnel users help' explains each command.
+  hedioum-tunnel relays [list|add|set|show|remove] ...   (foreign)
+      Relay boxes that carry the apps' streams to this server; 'relays add' prints the
+      relay token for setup-relay, 'relays set' takes the relay's ports after its setup.
+      'hedioum-tunnel relays help' explains each command.
+
+  hedioum-tunnel setup-relay --token RELAY_TOKEN [flags]   Make this machine a relay (v0.14)
+      Apps reach a foreign through the relay: it wears its own persona (--persona,
+      --mimics and the port flags of setup-foreign, --domain, --move-ssh) and carries
+      their streams to the foreign untouched. The relay token comes from
+      'relays add NAME' on the foreign. [--name NAME] [--min N --max N] [--cap MBPS]
+      [--public-ip IP] It prints the 'relays set' line to run on the foreign.
+  hedioum-tunnel relay-add-upstream --token RELAY_TOKEN [--name NAME]   (relay)
+      Serve the users of one more foreign on the same ports
+  hedioum-tunnel relay-remove-upstream --name NAME                     (relay)
+  hedioum-tunnel status [--users]    (relay) Pipes, traffic, health and key sync per foreign
 
 Flags for the default mode:
   --reset            Wipe the config and re-run the setup wizard

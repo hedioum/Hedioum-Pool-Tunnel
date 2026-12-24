@@ -4,12 +4,15 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"net"
 	"os"
 	"strings"
 	"sync/atomic"
 
 	"github.com/hashicorp/yamux"
 
+	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/e2e"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 )
 
@@ -52,6 +55,17 @@ func nameDevice(s *yamux.Session, key string) {
 	}
 	_, _ = st.Write(append([]byte{tunproto.StreamDevice}, id...))
 	_ = st.Close()
+}
+
+// e2eWrap is the inner layer for node's streams, or nil when node is no relay route:
+// each stream gets the user's own key, the relay's id and the device id inside.
+func e2eWrap(node config.ForeignNode) func(net.Conn) net.Conn {
+	if node.E2EKey == "" {
+		return nil
+	}
+	key, id := node.E2EKey, node.E2ERelayID
+	dev := deviceID(key)
+	return func(c net.Conn) net.Conn { return e2e.Client(c, key, id, dev) }
 }
 
 // MachineDeviceSecret is a secret that stays the same on this machine: from its

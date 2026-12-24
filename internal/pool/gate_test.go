@@ -2,6 +2,7 @@ package pool
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -191,5 +192,114 @@ func TestEvictPrefersQuietDrainer(t *testing.T) {
 	np.mu.Unlock()
 	if !ok || !empty.IsClosed() || busy.IsClosed() {
 		t.Fatalf("evicted the wrong pipe: empty closed %v, busy closed %v", empty.IsClosed(), busy.IsClosed())
+	}
+	np.sessions = []*YamuxSession{busy}
+
+	// A drainer whose stream still moves data (an upload) is not cut for a slot while
+	// the pool has its minimum of active pipes; the new pipe waits.
+	sess, _, err := fakeDialer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := NewYamuxSession(sess, 60, 0, "tls", NewLifecyclePolicy("w"))
+	t.Cleanup(func() { active.Close() })
+	np.sessions = append(np.sessions, active)
+	np.minConnections, np.maxConnections = 1, 1
+	np.mu.Lock()
+	busy.quietSeen, busy.quietSince = busy.CumulativeBytes(), time.Now() // it just moved data
+	ok, full := np.evictOldestDrainingLocked(), np.fullLocked()
+	np.mu.Unlock()
+	if ok || busy.IsClosed() || !full {
+		t.Fatalf("a busy drainer was cut for a slot: evicted %v, full %v", ok, full)
+	}
+	// Quiet long enough, it may go.
+	np.mu.Lock()
+	busy.quietSince = time.Now().Add(-evictBusyAfter - time.Second)
+	ok = np.evictOldestDrainingLocked()
+	np.mu.Unlock()
+	if !ok || !busy.IsClosed() {
+		t.Fatal("a quiet drainer was kept")
+	}
+}
+
+// A dial that failed with ErrRetrySoon waits 2 s, 4 s, then 6 s at most (±20%), however
+// long the failures before it: a key a relay learns a moment later works within ~10 s.
+func TestGateRetrySoon(t *testing.T) {
+	g := newDialGate(1, userDialMaxWait)
+	for range 6 { // a long run of ordinary failures: up to 10 s ±50 %
+		g.slots <- struct{}{}
+		g.release(false)
+	}
+	for _, want := range []time.Duration{6, 6} {
+		g.slots <- struct{}{}
+		g.retrySoon()
+		g.release(false)
+		if w := time.Until(g.until); w > want*time.Second*6/5 || w < want*time.Second*4/5-time.Millisecond {
+			t.Fatalf("waits %v, want about %v s", w, want)
+		}
+	}
+	g = newDialGate(1, userDialMaxWait)
+	for _, want := range []time.Duration{2, 4, 6, 6} {
+		g.slots <- struct{}{}
+		g.retrySoon()
+		g.release(false)
+		if w := time.Until(g.until); w > want*time.Second*6/5 || w < want*time.Second*4/5-10*time.Millisecond {
+			t.Fatalf("waits %v, want about %v s", w, want)
+		}
+	}
+}
+
+// A relay that keeps refusing the key (ErrRefused, after the short retries): the waits
+// grow from 15 s, doubling to 4 min (±25%), and only one dial runs at a time while
+// refused. A dial that works, or a network change (reset), starts fresh.
+func TestGateRefusedBacksOff(t *testing.T) {
+	g := newDialGate(userDialSlots, userDialMaxWait)
+	for _, want := range []time.Duration{15, 30, 60, 120, 240, 240} {
+		g.until = time.Time{} // no waiting in the test
+		if !g.acquire(nil) {
+			t.Fatal("no slot")
+		}
+		g.markFailure(fmt.Errorf("%w: handshake", ErrRefused))
+		g.release(false)
+		w := time.Until(g.until)
+		if lo, hi := want*time.Second*3/4-time.Second, want*time.Second*5/4; w < lo || w > hi {
+			t.Fatalf("waits %v, want about %v s", w, want)
+		}
+	}
+	// One at a time while refused: a second dial waits for the first to end.
+	g.until = time.Time{}
+	if !g.acquire(nil) {
+		t.Fatal("no slot")
+	}
+	second := make(chan struct{})
+	go func() {
+		if g.acquire(nil) {
+			close(second)
+		}
+	}()
+	select {
+	case <-second:
+		t.Fatal("two dials at once while refused")
+	case <-time.After(3 * refusedPoll):
+	}
+	g.mu.Lock()
+	g.refused = 0 // as if the first dial worked: the second may go
+	g.mu.Unlock()
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second dial never went")
+	}
+	g.release(true)
+	g.release(true)
+	g.until = time.Time{}
+	if !g.acquire(nil) {
+		t.Fatal("no slot")
+	}
+	g.markFailure(ErrRefused)
+	g.release(false)
+	g.reset() // a network change
+	if g.refused != 0 || !g.until.IsZero() || g.inflight != 0 {
+		t.Fatalf("reset left refused %d, until %v, inflight %d", g.refused, g.until, g.inflight)
 	}
 }

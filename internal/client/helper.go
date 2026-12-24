@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pairing"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/update"
 )
 
@@ -41,6 +43,8 @@ type Request struct {
 	User string `json:"user,omitempty"`
 	// "users": what to do with the server's users (v0.13+ servers, own token only).
 	Admin *users.AdminRequest `json:"admin,omitempty"`
+	// "route": how server ID is reached: "auto", "direct" or "relay:NAME".
+	Route string `json:"route,omitempty"`
 	// "server-tunnel": "update" or "restart" the saved server ID through the tunnel.
 	Action string `json:"action,omitempty"`
 }
@@ -58,6 +62,8 @@ type Response struct {
 	// service this way: a user's token goes out through "share" only.
 	Users []UserView `json:"users,omitempty"`
 	User  *UserView  `json:"user,omitempty"`
+	// Relays (v0.14, "users" list): the names of the server's relays.
+	Relays []string `json:"relays,omitempty"`
 }
 
 // Status is everything the app shows. It never contains a token.
@@ -85,6 +91,10 @@ type ServerInfo struct {
 	Domain  string     `json:"domain,omitempty"`
 	Setup   bool       `json:"setup,omitempty"` // this app installed it, so it can update it
 	Seen    *ServerVer `json:"seen,omitempty"`  // what it said about itself last time
+	// Routes are the ways to the server, never empty; Route is the user's choice among
+	// them: "auto", "direct" or "relay:NAME".
+	Routes []pairing.Route `json:"routes"`
+	Route  string          `json:"route"`
 }
 
 // Helper is the root service: it owns the saved servers, runs one engine process per
@@ -132,6 +142,13 @@ func NewHelper(dir, logs, exe string) (*Helper, error) {
 	st.ensureDevice()
 	h := &Helper{dir: dir, logs: logs, exe: exe, store: st, conf: NewSystem(dir), lock: NewKillSwitch(dir), event: Event{State: StateDisconnected}}
 	h.spawn = h.runProcess
+	// The engine runs in a process of its own; what this one dials to the server itself
+	// (users, Update, Restart, the device's own user) leaves by the real network as the
+	// pipes do: never into the tunnel (the server refuses its own address from there)
+	// and through the kill switch (see lockState.Admin).
+	ingress.SetPhysicalDialer(h.adminDial)
+	known := h.adminKnown
+	adminKnown.Store(&known)
 	if update.PublicKey != "" {
 		h.attachUpdater(desktopUpdates(dir))
 	}
@@ -148,16 +165,15 @@ func (h *Helper) Run(ctx context.Context, ln net.Listener) error {
 	held, locked := h.lock.State()
 	if s := h.store.Settings; locked || s.AutoConnect {
 		if srv, _, ok := h.store.active(); ok && s.locks() {
-			if held.ServerID != srv.ID {
-				held.Server = srv.ip()
-			}
-			if held.Server != "" {
-				h.close(lockState{ServerID: srv.ID, Server: held.Server}, s)
+			if l, ok := lockFor(srv, held); ok {
+				_ = h.close(l, s) // logged; start tries again and fails closed
 			}
 		}
 		if err := h.up(); err != nil {
 			slog.Warn("auto-connect", "err", err)
-			h.down()
+			if ErrorCode(err) != CodeKillSwitch {
+				h.down()
+			} // else: a lock that holds stays (the internet stays blocked) and the app shows why
 		}
 	}
 	go h.refreshIranList(ctx)
@@ -221,6 +237,7 @@ func (h *Helper) handle(req Request) Response {
 	var text, shared string
 	var views []UserView
 	var one *UserView
+	var relays []string
 	var err error
 	switch req.Cmd {
 	case "status":
@@ -250,6 +267,8 @@ func (h *Helper) handle(req Request) Response {
 			}
 			return nil
 		})
+	case "route":
+		err = h.change(req.ID == h.activeID(), func(s *Store) error { return s.SetRoute(req.ID, req.Route) })
 	case "settings":
 		if req.Settings == nil {
 			err = errors.New("missing settings")
@@ -321,7 +340,7 @@ func (h *Helper) handle(req Request) Response {
 			if req.Admin == nil {
 				err = errors.New("nothing asked")
 			} else {
-				views, one, err = ManageUsers(context.Background(), token, *req.Admin)
+				views, one, relays, err = ManageUsersRelays(context.Background(), token, *req.Admin)
 			}
 		}
 	case "server-tunnel":
@@ -333,7 +352,7 @@ func (h *Helper) handle(req Request) Response {
 	default:
 		err = errors.New("unknown command")
 	}
-	resp := Response{OK: err == nil, Text: text, Shared: shared, Users: views, User: one}
+	resp := Response{OK: err == nil, Text: text, Shared: shared, Users: views, User: one, Relays: relays}
 	if err != nil {
 		resp.Text, resp.Shared = "", ""
 	}
@@ -421,11 +440,15 @@ func (h *Helper) rest() {
 // locks reports whether these settings call for the kill switch.
 func (s Settings) locks() bool { return s.KillSwitch && s.Mode == ModeSystem }
 
-func (h *Helper) close(l lockState, s Settings) {
+// close puts the kill switch on, or moves it. When that fails the connection must not go
+// on without it: the caller ends it (see CodeKillSwitch).
+func (h *Helper) close(l lockState, s Settings) error {
 	l.Direct = s.BypassIran || len(s.Direct) > 0
 	if err := h.lock.Close(l); err != nil {
 		slog.Error("the kill switch is not active", "err", err)
+		return coded(CodeKillSwitch, fmt.Errorf("the kill switch could not block the internet outside the tunnel, so the tunnel stays off: %w", err))
 	}
+	return nil
 }
 
 func (h *Helper) start() error {
@@ -435,23 +458,27 @@ func (h *Helper) start() error {
 	if !ok {
 		return errors.New("add a server first")
 	}
-	cfg := EngineConfig{Token: srv.Token, Settings: h.store.Settings, StateDir: h.dir, Device: h.store.Device}
+	cfg := EngineConfig{Token: srv.Token, Settings: h.store.Settings, StateDir: h.dir, Device: h.store.Device,
+		Routes: srv.routes(), Route: srv.routeSetting(), LastRoute: srv.LastRoute, Resolved: srv.Resolved, PinAck: true,
+		Owner: srv.Owner, RelayKey: srv.relayKey()}
 	if b, err := os.ReadFile(h.iranListPath()); err == nil {
 		cfg.IranList = string(b)
 	}
 	if held, locked := h.lock.State(); locked {
 		// Still holding from before this restart: move the lock to what applies now.
-		server := held.Server
-		if held.ServerID != srv.ID {
-			server = srv.ip()
-		}
-		if !cfg.Settings.locks() || server == "" {
+		l, ok := lockFor(srv, held)
+		if !cfg.Settings.locks() || !ok {
 			if err := h.lock.Open(); err != nil {
 				return err
 			}
 		} else {
-			h.close(lockState{ServerID: srv.ID, Server: server}, cfg.Settings)
-			cfg.Server = server
+			// A lock that cannot move stays as it is (it blocks): no connection unlocked.
+			if err := h.close(l, cfg.Settings); err != nil {
+				h.event = Event{State: StateError, Code: CodeKillSwitch, Error: err.Error()}
+				h.changed()
+				return err
+			}
+			cfg.Pinned, cfg.PinnedRoute = addrStrings(l.addrs()), l.Route
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -488,26 +515,68 @@ var retryDelays = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second
 func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, done chan struct{}) {
 	defer close(done)
 	for fails := 0; ; {
-		err := h.spawn(ctx, cfg, func(ev Event) {
+		// A kill switch that cannot be put on or moved ends this engine: the tunnel never
+		// runs without it (fail closed).
+		run, stopRun := context.WithCancel(ctx)
+		var lockErr error
+		personalAsked := false
+		err := h.spawn(run, cfg, func(ev Event) {
+			if lockErr != nil {
+				return // ending: nothing more is published or locked
+			}
 			if ev.State == StateConnected {
 				fails = 0
 			}
-			if ev.Server != "" {
+			ask := ev.PinAsk
+			if pin := ev.pinned(); len(pin) > 0 {
 				// The engine sends this right after its routes are in place, so there is
-				// no moment without one or the other.
-				if cfg.Settings.locks() {
-					h.close(lockState{ServerID: id, Server: ev.Server, Tun: ev.Tun}, cfg.Settings)
-					cfg.Server = ev.Server
+				// no moment without one or the other; and before it dials another route,
+				// to move a lock that holds already.
+				if _, held := h.lock.State(); cfg.Settings.locks() && (ev.State == StateConnected || held) {
+					if err := h.close(lockState{ServerID: id, Server: pin[0], Servers: pin, Admin: h.adminAddrs(id, ev.PinRoute, cfg, ev.Resolved), Route: ev.PinRoute, Tun: ev.Tun}, cfg.Settings); err != nil {
+						lockErr = err
+						stopRun()
+						return
+					}
+					cfg.Pinned, cfg.PinnedRoute = pin, ev.PinRoute
 				}
-				ev.Server, ev.Tun = "", ""
+				if ev.State == StateConnected && ev.PinRoute != "" {
+					cfg.LastRoute = ev.PinRoute
+					h.rememberRoute(id, ev.PinRoute, ev.Resolved)
+				}
 			}
+			if ev.Account != nil && ev.AccountVia == RouteDirect {
+				// Only the server itself names routes: a relay could answer in its stead.
+				h.learnRoutes(id, ev.Account.Routes, false)
+			} else if ev.Account != nil && ev.AccountSealed {
+				// Through a relay, inside the inner layer: the server's own word on relays.
+				h.learnRoutes(id, ev.Account.Routes, true)
+			}
+			if ev.Account != nil && ev.State == StateConnected && !personalAsked {
+				// The owner's own device gets a user of its own for the relays (once per
+				// connection; it is checked again on the next one).
+				personalAsked = true
+				h.personalFor(run, id, ev.Account.Owner && ev.AccountVia == RouteDirect)
+			}
+			ev.Server, ev.Tun, ev.Pin, ev.PinRoute, ev.PinAsk, ev.Resolved = "", "", nil, "", false, nil
 			h.publish(ev)
+			if ask {
+				h.mu.Lock()
+				if h.tell != nil {
+					h.tell("pinned")
+				}
+				h.mu.Unlock()
+			}
 		})
+		stopRun()
 		if rerr := h.conf.Repair(); rerr != nil {
 			slog.Error("could not restore the network settings", "err", rerr)
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if lockErr != nil {
+			err = lockErr
 		}
 		if err == nil {
 			err = errors.New("the engine stopped unexpectedly")
@@ -521,7 +590,7 @@ func (h *Helper) supervise(ctx context.Context, id string, cfg EngineConfig, don
 			state = StateReconnecting
 		}
 		switch ErrorCode(err) {
-		case CodeBadToken, CodeOtherVPN, CodePermission, // retrying cannot help
+		case CodeBadToken, CodeOtherVPN, CodePermission, CodeKillSwitch, // retrying cannot help
 			CodeAccountDisabled, CodeAccountExpired, CodeAccountQuota: // until the owner changes the user
 			h.publish(Event{State: StateError, Code: ErrorCode(err), Error: err.Error()})
 			<-ctx.Done()
@@ -584,6 +653,132 @@ func (h *Helper) remember(v *ServerVer) {
 	}
 }
 
+// learnRoutes saves the routes the Account of server id named.
+func (h *Helper) learnRoutes(id string, learned []pairing.Route, sealed bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	learn := h.store.learnRoutes
+	if sealed {
+		learn = h.store.learnSealedRoutes
+	}
+	if learn(id, learned) {
+		if err := h.store.Save(); err != nil {
+			slog.Warn("could not save the server's routes", "err", err)
+		}
+	}
+}
+
+// rememberRoute keeps the route that carried a connection to server id, and what the
+// route host names resolved to, saving only on a change.
+func (h *Helper) rememberRoute(id, route string, resolved map[string][]string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.store.Servers {
+		srv := &h.store.Servers[i]
+		if srv.ID != id {
+			continue
+		}
+		changed := srv.LastRoute != route
+		srv.LastRoute = route
+		for k, v := range resolved {
+			if _, ok := findRoute(srv.routes(), k); !ok || len(v) == 0 || fmt.Sprint(srv.Resolved[k]) == fmt.Sprint(v) {
+				continue
+			}
+			if srv.Resolved == nil {
+				srv.Resolved = map[string][]string{}
+			}
+			srv.Resolved[k] = append([]string(nil), v...)
+			changed = true
+		}
+		if changed {
+			if err := h.store.Save(); err != nil {
+				slog.Warn("could not save the route in use", "err", err)
+			}
+		}
+	}
+}
+
+// adminDial opens a connection of this process to the server itself out of the real
+// network interface, as the engine's pipes are.
+func (h *Helper) adminDial(addr string, timeout time.Duration) (net.Conn, error) {
+	p := &Physical{}
+	if n, err := h.conf.Current(); err == nil {
+		if err := h.conf.Pin(p, n); err != nil {
+			slog.Debug("admin dial: not pinned", "err", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return p.DialContext(ctx, "tcp", addr)
+}
+
+// adminKnown is the direct route's addresses known for token, and whether the kill switch
+// holds.
+func (h *Helper) adminKnown(token string) ([]string, bool) {
+	_, locked := h.lock.State()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, s := range h.store.Servers {
+		if s.Token == token {
+			return append([]string(nil), s.Resolved[RouteDirect]...), locked
+		}
+	}
+	return nil, locked
+}
+
+// adminAddrs are the direct route's addresses the lock lets out besides the route in
+// use, for the owner's own device only (its key goes to the server itself, never
+// through a relay); none while the direct route is the one in use.
+func (h *Helper) adminAddrs(id, inUse string, cfg EngineConfig, resolved map[string][]string) []string {
+	if inUse == RouteDirect {
+		return nil
+	}
+	h.mu.Lock()
+	owner := cfg.Owner
+	for _, s := range h.store.Servers {
+		if s.ID == id && s.Owner {
+			owner = true
+		}
+	}
+	h.mu.Unlock()
+	if !owner {
+		return nil
+	}
+	return directLockAddrs(cfg.Routes, resolved, cfg.Resolved)
+}
+
+// directLockAddrs are the direct route's addresses from what is known (no lookup: under
+// the kill switch nothing may ask the network's DNS), the latest answers first.
+func directLockAddrs(rs []pairing.Route, fresh, known map[string][]string) []string {
+	r, ok := findRoute(rs, RouteDirect)
+	if !ok {
+		return nil
+	}
+	have := fresh[RouteDirect]
+	if len(have) == 0 {
+		have = known[RouteDirect]
+	}
+	addrs, _ := routeAddrs(context.Background(), nil, r, have)
+	return addrStrings(addrs)
+}
+
+// lockFor is the lock that lets server srv's pipes out, from what is held: the held
+// addresses while they are this server's, else the addresses its last route names.
+func lockFor(srv Server, held lockState) (lockState, bool) {
+	if held.ServerID == srv.ID && len(held.addrs()) > 0 {
+		return lockState{ServerID: srv.ID, Server: held.addrs()[0].String(), Servers: addrStrings(held.addrs()), Route: held.Route}, true
+	}
+	rs := routeOrder(srv.routes(), srv.routeSetting(), srv.LastRoute)
+	if len(rs) == 0 {
+		return lockState{}, false
+	}
+	addrs, _ := routeAddrs(context.Background(), nil, rs[0], srv.Resolved[routeKey(rs[0])])
+	if len(addrs) == 0 {
+		return lockState{}, false
+	}
+	return lockState{ServerID: srv.ID, Server: addrs[0].String(), Servers: addrStrings(addrs), Route: routeKey(rs[0])}, true
+}
+
 // changed reports the new state; h.mu is held.
 func (h *Helper) changed() {
 	if h.notify != nil {
@@ -613,7 +808,10 @@ func (h *Helper) statusLocked() Status {
 		st.Since = h.since.Unix()
 	}
 	for _, s := range h.store.Servers {
-		info := ServerInfo{ID: s.ID, Name: s.Name, Setup: s.Setup, Seen: s.Seen}
+		info := ServerInfo{ID: s.ID, Name: s.Name, Setup: s.Setup, Seen: s.Seen, Routes: s.routes(), Route: s.routeSetting()}
+		if info.Routes == nil {
+			info.Routes = []pairing.Route{}
+		}
 		if n, err := ParseToken(s.Token); err == nil {
 			info.Address, info.Domain = n.TargetIP, serverDomain(n)
 		}
@@ -698,14 +896,19 @@ func (h *Helper) runProcess(ctx context.Context, cfg EngineConfig, emit func(Eve
 }
 
 // engineMessages gives cfg the channels a running engine listens on and returns what
-// passes a message of the helper to them: "probe", "ping", "speedtest" or
-// "speedtest-stop". A message that finds its channel full is dropped; the user asks
+// passes a message of the helper to them: "probe", "ping", "speedtest",
+// "speedtest-stop" or "pinned". A message that finds its channel full is dropped; the user asks
 // again.
 func engineMessages(cfg *EngineConfig) func(string) {
-	probe, ping, speed := make(chan struct{}, 1), make(chan struct{}, 1), make(chan bool, 4)
-	cfg.Probe, cfg.Ping, cfg.Speed = probe, ping, speed
+	probe, ping, speed, pin := make(chan struct{}, 1), make(chan struct{}, 1), make(chan bool, 4), make(chan struct{}, 1)
+	cfg.Probe, cfg.Ping, cfg.Speed, cfg.Pin = probe, ping, speed, pin
 	return func(msg string) {
 		switch msg {
+		case "pinned":
+			select {
+			case pin <- struct{}{}:
+			default:
+			}
 		case "probe":
 			select {
 			case probe <- struct{}{}:
@@ -839,6 +1042,16 @@ func (h *Helper) secrets() []string {
 	var out []string
 	for _, s := range h.store.Servers {
 		out = append(out, s.Token)
+		if s.Personal != nil {
+			out = append(out, s.Personal.Key)
+		}
+		for _, r := range s.allRoutes() {
+			out = append(out, r.Host, r.SNI)
+			out = append(out, r.IPs...)
+		}
+		for _, v := range s.Resolved {
+			out = append(out, v...)
+		}
 		if n, err := ParseToken(s.Token); err == nil {
 			out = append(out, n.AuthToken, n.TargetIP)
 			for _, ep := range n.Endpoints {

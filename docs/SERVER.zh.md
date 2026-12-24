@@ -74,6 +74,16 @@
   连接，也能管理用户。如果不信任对方，请更换令牌（`edit-foreign --rotate-token`）：服务器的外观会
   随之改变，hub 和你自己的应用都需要新令牌。
 
+<a id="relays"></a>
+
+## 🔁 Relays (v0.14+)
+
+简单来说：中继（relay）是一台通常位于伊朗境内的服务器，把应用的连接送到境外服务器。它看不到
+内容：每条数据流都用用户自己的密钥在应用与境外服务器之间加密，而中继没有这个密钥。所有者决定
+每个用户可以使用哪些中继（`users set NAME --relays a,b|all|none`）。
+
+完整说明目前只有英文版：[SERVER.md 中的 Relays](SERVER.md#relays)。
+
 <a id="dashboard"></a>
 
 ## ⚙️ 管理面板

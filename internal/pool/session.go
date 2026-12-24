@@ -61,7 +61,23 @@ type YamuxSession struct {
 	// watches its streams.
 	id      uint32
 	watched *stallLog
-	wire    *WireConn // the connection below, when its dialer tracks it (wire.go)
+	answers *Answers   // the pool's, on a client: whether streams hear back
+	wire    *WireConn  // the connection below, when its dialer tracks it (wire.go)
+	health  pipeHealth // health.go; the pool's mu guards it
+
+	// Adaptive per-pipe cap (capstep.go); only the pool's watchCaps touches these.
+	capSeen     uint64
+	capState    CapState
+	recentOpens atomic.Int32 // streams opened since watchCaps last looked (pickFor)
+	// A heavy stream that just ended here (pickFor): its rate in kbit/s and when.
+	// lifeCut, when set, is a shorter lifetime than retireAfter (recycleLate).
+	lifeCut   atomic.Int64
+	freedKbps atomic.Int64
+	freedAt   atomic.Int64
+
+	// Open streams per tag (a relay's user, see pickFor).
+	tagMu sync.Mutex
+	tags  map[string]int
 }
 
 // NewYamuxSession initializes a monitored physical connection with a randomized
@@ -97,6 +113,9 @@ func (ys *YamuxSession) ShouldRetire() bool {
 	if ys.retireAfter > 0 && time.Since(ys.bornAt) >= ys.retireAfter {
 		return true
 	}
+	if cut := time.Duration(ys.lifeCut.Load()); cut > 0 && time.Since(ys.bornAt) >= cut {
+		return true
+	}
 	if ys.byteBudget > 0 && ys.cumulativeBytes.Load() >= ys.byteBudget {
 		return true
 	}
@@ -111,13 +130,55 @@ type monitoredStream struct {
 	cancel context.CancelFunc // releases any in-flight rate-limit Wait
 
 	stallState // only used when the pool watches its streams (see stall.go)
+
+	tag   string // the tag the stream counts under on its pipe ("" = none)
+	untag sync.Once
+
+	heardBack atomic.Bool   // a byte came back on this stream (see Answers)
+	opened    time.Time     // when it was opened
+	moved     atomic.Uint64 // bytes it carried, both ways
+	ended     atomic.Bool
 }
 
 // Close cancels the stream context so a goroutine blocked in the rate limiter's
 // WaitN returns promptly instead of waiting out the full token delay.
 func (m *monitoredStream) Close() error {
 	m.cancel()
+	if a := m.parent.answers; a != nil && !m.ended.Swap(true) && !m.heardBack.Load() {
+		at := m.opened
+		if at.IsZero() {
+			at = time.Now()
+		}
+		a.unanswered(at)
+	}
+	if !m.opened.IsZero() {
+		m.parent.streamEnded(m.moved.Load(), time.Since(m.opened))
+	}
+	if m.tag != "" {
+		m.untag.Do(func() { m.parent.addTag(m.tag, -1) })
+	}
 	return m.Conn.Close()
+}
+
+// addTag counts one more (d=1) or one fewer (d=-1) open stream of tag on the pipe.
+func (ys *YamuxSession) addTag(tag string, d int) {
+	ys.tagMu.Lock()
+	defer ys.tagMu.Unlock()
+	if ys.tags == nil {
+		ys.tags = map[string]int{}
+	}
+	if n := ys.tags[tag] + d; n > 0 {
+		ys.tags[tag] = n
+	} else {
+		delete(ys.tags, tag)
+	}
+}
+
+// tagged is how many open streams of tag the pipe carries.
+func (ys *YamuxSession) tagged(tag string) int {
+	ys.tagMu.Lock()
+	defer ys.tagMu.Unlock()
+	return ys.tags[tag]
 }
 
 func (m *monitoredStream) Read(b []byte) (int, error) {
@@ -133,8 +194,13 @@ func (m *monitoredStream) Read(b []byte) (int, error) {
 		m.parent.heard() // a close from the far side came over the pipe too
 	}
 	if n > 0 {
+		if a := m.parent.answers; a != nil && !m.heardBack.Load() {
+			m.heardBack.Store(true)
+			a.got()
+		}
 		m.parent.bytesTransferred.Add(uint64(n))
-		m.parent.cumulativeBytes.Add(uint64(n))
+		m.parent.moved(uint64(n))
+		m.moved.Add(uint64(n))
 
 		// Enforce Hard Rate Limit (Token Bucket) AFTER reading.
 		// This forces the app to consume data slowly, filling up the OS socket buffer.
@@ -169,21 +235,28 @@ func (m *monitoredStream) Write(b []byte) (int, error) {
 	n, err := m.Conn.Write(b)
 	if n > 0 {
 		m.parent.bytesTransferred.Add(uint64(n))
-		m.parent.cumulativeBytes.Add(uint64(n))
+		m.parent.moved(uint64(n))
+		m.moved.Add(uint64(n))
 	}
 	return n, err
 }
 
 // OpenStream opens a new logical stream, wrapping it in our bandwidth monitor & shaper.
-func (ys *YamuxSession) OpenStream() (net.Conn, error) {
+func (ys *YamuxSession) OpenStream() (net.Conn, error) { return ys.openStreamTagged("") }
+
+// openStreamTagged is OpenStream for a stream that counts under tag while it is open.
+func (ys *YamuxSession) openStreamTagged(tag string) (net.Conn, error) {
 	stream, err := ys.session.OpenStream()
 	if err == nil {
 		ys.mu.Lock()
 		ys.lastActivity = time.Now()
 		ys.mu.Unlock()
+		if tag != "" {
+			ys.addTag(tag, 1)
+		}
 		// Wrap the native stream to intercept, count, and throttle traffic
 		ctx, cancel := context.WithCancel(context.Background())
-		return &monitoredStream{Conn: stream, parent: ys, ctx: ctx, cancel: cancel}, nil
+		return &monitoredStream{Conn: stream, parent: ys, ctx: ctx, cancel: cancel, tag: tag, opened: time.Now()}, nil
 	}
 	return nil, err
 }
@@ -308,6 +381,15 @@ func (ys *YamuxSession) Age() time.Duration {
 	return time.Since(ys.bornAt)
 }
 
+// moved counts n bytes that went over the pipe, either way. The moment it passes
+// EarlyBytes within EarlyWindow of its birth, it is known to stay clean (health.go).
+func (ys *YamuxSession) moved(n uint64) {
+	total := ys.cumulativeBytes.Add(n)
+	if total >= EarlyBytes && total-n < EarlyBytes && time.Since(ys.bornAt) < EarlyWindow {
+		ys.health.filled.Store(true)
+	}
+}
+
 // CumulativeBytes reports total bytes moved over this connection's whole lifetime
 // (never reset), used for the transfer-budget retirement.
 func (ys *YamuxSession) CumulativeBytes() uint64 {
@@ -318,4 +400,11 @@ func (ys *YamuxSession) IdleTime() time.Duration {
 	ys.mu.RLock()
 	defer ys.mu.RUnlock()
 	return time.Since(ys.lastActivity)
+}
+
+// cutLife makes the pipe retire at life old at the latest.
+func (ys *YamuxSession) cutLife(life time.Duration) {
+	if life > 0 && (ys.retireAfter <= 0 || life < ys.retireAfter) {
+		ys.lifeCut.Store(int64(life))
+	}
 }

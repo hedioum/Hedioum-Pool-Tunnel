@@ -1,10 +1,16 @@
 package ingress
 
 import (
+	"errors"
+	"net"
+	"os"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 )
 
 func threeEndpointDialer() *endpointDialer {
@@ -107,5 +113,181 @@ func TestAllCooledStillTried(t *testing.T) {
 	}
 	if got := d.attemptOrder(); len(got) == 0 {
 		t.Fatal("attemptOrder must still return candidates when all are cooled down")
+	}
+}
+
+// TestFreshRelayRouteCoolsShortly: a relay route that refuses a token made a moment
+// ago (the relay may not know the user yet) is tried again within seconds, not after
+// the long cooldown; after the window, and on direct routes, the cooldown is the usual.
+func TestFreshRelayRouteCoolsShortly(t *testing.T) {
+	tgt := "1.2.3.4:2200"
+	for _, c := range []struct {
+		name  string
+		relay bool
+		age   time.Duration
+		short bool
+	}{
+		{"fresh relay route", true, 0, true},
+		{"old relay route", true, freshWindow + time.Second, false},
+		{"fresh direct route", false, 0, false},
+	} {
+		d := threeEndpointDialer()
+		if c.relay {
+			d.node.E2EKey = "k"
+		}
+		d.born = time.Now().Add(-c.age)
+		d.recordFailure(tgt, errHandshake)
+		d.recordFailure(tgt, errHandshake)
+		left := time.Until(d.health[tgt].cooldownUntil)
+		if short := left <= freshCooldown*5/4; short != c.short {
+			t.Errorf("%s: cooled for %v", c.name, left)
+		}
+	}
+	// The fresh cooldowns grow: about 2 s, 4 s, then 6 s at most, so few logins fail in
+	// the window.
+	d := threeEndpointDialer()
+	d.node.E2EKey = "k"
+	d.recordFailure(tgt, errHandshake)
+	for _, want := range []time.Duration{2, 4, 6, 6} {
+		d.recordFailure(tgt, errHandshake)
+		left := time.Until(d.health[tgt].cooldownUntil)
+		if lo, hi := want*time.Second*3/4-time.Millisecond, want*time.Second*5/4; left < lo || left > hi {
+			t.Errorf("cooled for %v, want about %v s", left, want)
+		}
+	}
+	for range 40 { // many pipes failing the same port: still 6 s at most, no overflow
+		d.recordFailure(tgt, errHandshake)
+	}
+	if left := time.Until(d.health[tgt].cooldownUntil); left <= 0 || left > freshCooldownMax*5/4 {
+		t.Errorf("after many failures cooled for %v", left)
+	}
+	// Tries in the window: one at the start, one after each cooldown.
+	tries, at := 2, time.Duration(0)
+	for _, back := range []time.Duration{2, 4, 6, 6, 6, 6} {
+		if at += back * time.Second; at < freshWindow {
+			tries++
+		}
+	}
+	if tries > 7 {
+		t.Errorf("%d failed logins in the first %v", tries, freshWindow)
+	}
+}
+
+// TestOutageOverSpreadsRedials: after the server was down, the first port that answers
+// lifts the cooldown of the others that worked before, so the redials spread over the
+// mimics by weight instead of all landing on that one port. A port that never worked
+// stays cooled.
+func TestOutageOverSpreadsRedials(t *testing.T) {
+	d := threeEndpointDialer()
+	ssh, tls, pg := "1.2.3.4:2200", "1.2.3.4:443", "1.2.3.4:5432"
+	d.recordSuccess(ssh)
+	d.recordSuccess(tls)
+	for _, tgt := range []string{ssh, tls, pg} { // the outage
+		d.recordFailure(tgt, syscall.ECONNREFUSED)
+		d.recordFailure(tgt, syscall.ECONNREFUSED)
+	}
+	d.failRun.Store(3)
+	d.recordSuccess(tls) // the server is back
+	if d.failRun.Swap(0) > 0 {
+		d.outageOver(tls)
+	}
+	now := time.Now()
+	if d.health[ssh].cooldownUntil.After(now) {
+		t.Error("a port that worked before is still cooled after the outage")
+	}
+	if !d.health[pg].cooldownUntil.After(now) {
+		t.Error("a port that never worked was let out of its cooldown")
+	}
+	seen := map[string]bool{}
+	for range 200 {
+		seen[d.attemptOrder()[0].Mimic] = true
+	}
+	if !seen["ssh"] || !seen["tls"] {
+		t.Errorf("redials start on %v only", seen)
+	}
+}
+
+// A pipe replaced for a bad path is redialled on the same port first, once.
+func TestRedialHere(t *testing.T) {
+	d := threeEndpointDialer()
+	d.redialHere("1.2.3.4:5432")
+	if got := d.attemptOrder()[0].Target; got != "1.2.3.4:5432" {
+		t.Fatalf("first %s", got)
+	}
+	seen := map[string]bool{}
+	for range 200 {
+		seen[d.attemptOrder()[0].Target] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("the preference outlived one dial")
+	}
+}
+
+// A relay route no port of which begins a handshake is unreachable once that went on
+// for unreachableAfter, not at the first instant failure; one whose ports answer but
+// refuse the handshake is not. Such refusals ask the pool for the short retries (a key
+// the relay learns a moment later), for refusedRetryFor; a direct route is never
+// marked.
+func TestUnreachableAndRefusedRelay(t *testing.T) {
+	var mu sync.Mutex
+	answer := false // the ports open, then close at once (the handshake fails)
+	var timeouts []time.Duration
+	SetPhysicalDialer(func(addr string, timeout time.Duration) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		timeouts = append(timeouts, timeout)
+		if !answer {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+		}
+		a, b := net.Pipe()
+		b.Close()
+		return a, nil
+	})
+	defer SetPhysicalDialer(nil)
+	d := threeEndpointDialer()
+	d.node.E2EKey = "k"
+	if _, _, err := d.dial(); err == nil || d.unreachable.Load() {
+		t.Fatalf("one instant failure marked the relay blocked: %v", err)
+	}
+	d.mu.Lock()
+	d.silentSince = time.Now().Add(-unreachableAfter)
+	d.mu.Unlock()
+	if _, _, err := d.dial(); err == nil || !d.unreachable.Load() || errors.Is(err, pool.ErrRetrySoon) {
+		t.Fatalf("a blocked relay: unreachable %v, err %v", d.unreachable.Load(), err)
+	}
+	for _, to := range timeouts {
+		if to != relayConnectTimeout {
+			t.Fatalf("a relay port connected with %v", to)
+		}
+	}
+	mu.Lock()
+	answer = true
+	mu.Unlock()
+	_, _, err := d.dial()
+	if d.unreachable.Load() || !errors.Is(err, pool.ErrRetrySoon) {
+		t.Fatalf("a relay refusing the key: unreachable %v, err %v", d.unreachable.Load(), err)
+	}
+	d.mu.Lock()
+	d.refusedSince = time.Now().Add(-refusedRetryFor)
+	d.mu.Unlock()
+	if _, _, err := d.dial(); errors.Is(err, pool.ErrRetrySoon) || !errors.Is(err, pool.ErrRefused) {
+		t.Fatalf("after the short retries, not the long backoff: %v", err)
+	}
+	d.freshStart() // a network change: the short retries again
+	if _, _, err := d.dial(); !errors.Is(err, pool.ErrRetrySoon) {
+		t.Fatalf("a network change did not start fresh: %v", err)
+	}
+	d.node.E2EKey = "" // the server itself refusing: the usual backoff
+	if _, _, err := d.dial(); errors.Is(err, pool.ErrRetrySoon) || errors.Is(err, pool.ErrRefused) {
+		t.Fatal("a direct route got the relay's refusal backoff")
+	}
+	mu.Lock()
+	answer = false
+	mu.Unlock()
+	d.mu.Lock()
+	d.silentSince = time.Now().Add(-time.Hour)
+	d.mu.Unlock()
+	if _, _, _ = d.dial(); d.unreachable.Load() {
+		t.Fatal("a direct route was marked blocked")
 	}
 }
