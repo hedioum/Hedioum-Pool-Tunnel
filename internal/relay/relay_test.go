@@ -618,7 +618,15 @@ func TestUsersOnlineSizeTheUDPPool(t *testing.T) {
 	if n := <-told; n != 1 {
 		t.Fatalf("after bob left: %d", n)
 	}
-	st := r.Snapshot("v-test", nil)
+	// alice's second pipe tells no new count: wait until it shows.
+	var st Status
+	for range 300 {
+		st = r.Snapshot("v-test", nil)
+		if len(st.Upstreams) == 1 && len(st.Upstreams[0].PerUser) > 0 && st.Upstreams[0].PerUser[0].Pipes == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if len(st.Upstreams) != 1 || st.Upstreams[0].Online != 1 || st.Upstreams[0].Users != 2 || st.Upstreams[0].PerUser[0].Pipes != 2 {
 		t.Fatalf("snapshot %+v", st)
 	}
