@@ -210,7 +210,7 @@ var (
 // unproven tells a pipe that is not known clean: young (within EarlyWindow and under
 // EarlyBytes) or not.
 func unproven(s *YamuxSession, now time.Time) (u, young bool) {
-	if s.health.clean.Load() {
+	if s.health.proven() {
 		return false, false
 	}
 	return true, now.Sub(s.bornAt) < EarlyWindow && s.CumulativeBytes() < EarlyBytes

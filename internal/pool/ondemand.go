@@ -130,7 +130,7 @@ func (np *NodePool) dialFresh(f *freshDial) {
 // With np.mu held.
 func (np *NodePool) cleanLocked() bool {
 	for _, s := range np.sessions {
-		if !s.IsClosed() && !s.IsDraining() && !s.health.avoid.Load() && s.health.clean.Load() {
+		if !s.IsClosed() && !s.IsDraining() && !s.health.avoid.Load() && s.health.proven() {
 			return true
 		}
 	}

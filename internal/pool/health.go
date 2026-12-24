@@ -134,6 +134,15 @@ type pipeHealth struct {
 	sentSegs, sentRetrans uint64
 	clean                 atomic.Bool // sent CleanBytes losing under CleanShare
 	early                 bool        // the early window was looked at
+	filled                atomic.Bool // moved EarlyBytes within EarlyWindow
+}
+
+// proven reports whether the pipe is known clean: it sent CleanBytes losing almost
+// nothing, or it moved EarlyBytes while young, which the dropper leaves alone for good.
+// The second is known at once, the first only at the next check (10 s): an upload right
+// after another one needs the answer in between.
+func (h *pipeHealth) proven() bool {
+	return !h.flagged.Load() && (h.clean.Load() || h.filled.Load())
 }
 
 // look reads the pipe's TCP counters: whether the kernel told, and its round trip.

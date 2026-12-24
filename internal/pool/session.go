@@ -199,7 +199,7 @@ func (m *monitoredStream) Read(b []byte) (int, error) {
 			a.got()
 		}
 		m.parent.bytesTransferred.Add(uint64(n))
-		m.parent.cumulativeBytes.Add(uint64(n))
+		m.parent.moved(uint64(n))
 		m.moved.Add(uint64(n))
 
 		// Enforce Hard Rate Limit (Token Bucket) AFTER reading.
@@ -235,7 +235,7 @@ func (m *monitoredStream) Write(b []byte) (int, error) {
 	n, err := m.Conn.Write(b)
 	if n > 0 {
 		m.parent.bytesTransferred.Add(uint64(n))
-		m.parent.cumulativeBytes.Add(uint64(n))
+		m.parent.moved(uint64(n))
 		m.moved.Add(uint64(n))
 	}
 	return n, err
@@ -379,6 +379,15 @@ func (ys *YamuxSession) Close() error {
 // Age reports how long this physical connection has been alive.
 func (ys *YamuxSession) Age() time.Duration {
 	return time.Since(ys.bornAt)
+}
+
+// moved counts n bytes that went over the pipe, either way. The moment it passes
+// EarlyBytes within EarlyWindow of its birth, it is known to stay clean (health.go).
+func (ys *YamuxSession) moved(n uint64) {
+	total := ys.cumulativeBytes.Add(n)
+	if total >= EarlyBytes && total-n < EarlyBytes && time.Since(ys.bornAt) < EarlyWindow {
+		ys.health.filled.Store(true)
+	}
 }
 
 // CumulativeBytes reports total bytes moved over this connection's whole lifetime

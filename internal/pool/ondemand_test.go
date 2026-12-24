@@ -286,7 +286,11 @@ func TestNextUploadTakesTheCleanPipe(t *testing.T) {
 	np.capAdaptive = false
 	dialed := false
 	np.dialer = func() (*yamux.Session, string, error) { dialed = true; return fakeDialer() }
-	pipes[1].health.clean.Store(true)
+	// Fresh, and 20 MB went over it: no health check has judged it yet.
+	pipes[1].bornAt = time.Now().Add(-4 * time.Second)
+	for range 20 {
+		pipes[1].moved(1 << 20)
+	}
 	pipes[1].setLoad(12) // what is left of 50 Mbit/s a few seconds later
 	pipes[1].streamEnded(20<<20, 3*time.Second)
 
@@ -304,5 +308,28 @@ func TestNextUploadTakesTheCleanPipe(t *testing.T) {
 	pipes[1].freedAt.Store(time.Now().Add(-warmHold).UnixNano())
 	if currentLoad(pipes[1]) != 12 {
 		t.Fatalf("load %v after the hold", currentLoad(pipes[1]))
+	}
+}
+
+// Only the early window counts: a pipe that moves its first megabytes later may be
+// marked already, and a flagged pipe is not known clean whatever it moved.
+func TestFilledEarlyIsProven(t *testing.T) {
+	_, pipes := onDemandPool(t, 2)
+	pipes[0].moved(2 * EarlyBytes) // a minute old
+	if pipes[0].health.proven() {
+		t.Fatal("an aged pipe counts as known clean")
+	}
+	pipes[1].bornAt = time.Now()
+	pipes[1].moved(EarlyBytes - 1)
+	if pipes[1].health.proven() {
+		t.Fatal("known clean too early")
+	}
+	pipes[1].moved(1)
+	if !pipes[1].health.proven() {
+		t.Fatal("not known clean after its early megabytes")
+	}
+	pipes[1].health.flagged.Store(true)
+	if pipes[1].health.proven() {
+		t.Fatal("a flagged pipe counts as known clean")
 	}
 }
