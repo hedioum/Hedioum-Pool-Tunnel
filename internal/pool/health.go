@@ -71,6 +71,15 @@ var (
 	LossFlagMinBytes = 2 << 20
 	// LossFlagLooks is how many checks in a row flag a pipe.
 	LossFlagLooks = 2
+	// FastFlagShare and FastFlagMinBytes: a clear loss flags a pipe sooner, on a smaller
+	// sample. A pipe that loses FastFlagShare or more in each of FastFlagLooks judged
+	// checks in a row (each of lossMinSegs segments at least), FastFlagMinBytes in all,
+	// is flagged without waiting for LossFlagMinBytes: an aged pipe the dropper slowed
+	// sends little, and its upload would time out first. Ordinary mobile loss (a few
+	// percent, or one bad check) stays under it.
+	FastFlagShare    = 0.15
+	FastFlagMinBytes = 256 << 10
+	FastFlagLooks    = 2
 	// FlagReplacesPerHour is how many flagged pipes one pool replaces an hour at most.
 	FlagReplacesPerHour = 20
 	// FlagReplaceMin and FlagReplaceMax bound the random wait before a flagged pipe's
@@ -114,9 +123,13 @@ type pipeHealth struct {
 	// checks in it.
 	winSegs, winRetrans uint64
 	winLooks            int
-	flagged             atomic.Bool // for good (see LossFlagShare)
-	replaceAt           time.Time   // when its replacement is dialed
-	replacing           bool        // that dial is under way
+	// fastRun/fastSegs: the judged checks in a row at FastFlagShare or more, and what
+	// they sent.
+	fastRun   int
+	fastSegs  uint64
+	flagged   atomic.Bool // for good (see LossFlagShare)
+	replaceAt time.Time   // when its replacement is dialed
+	replacing bool        // that dial is under way
 	// sentSegs/sentRetrans: the whole life's, for clean.
 	sentSegs, sentRetrans uint64
 	clean                 atomic.Bool // sent CleanBytes losing under CleanShare
@@ -160,6 +173,17 @@ func (h *pipeHealth) flagLook(ds, dr uint64) {
 		h.clean.Store(float64(h.sentRetrans) < CleanShare*float64(h.sentSegs) && !h.flagged.Load())
 	}
 	if h.flagged.Load() {
+		return
+	}
+	if float64(dr) >= FastFlagShare*float64(ds) {
+		h.fastRun++
+		h.fastSegs += ds
+	} else {
+		h.fastRun, h.fastSegs = 0, 0
+	}
+	if h.fastRun >= FastFlagLooks && h.fastSegs*segBytes >= uint64(FastFlagMinBytes) {
+		h.flagged.Store(true)
+		h.clean.Store(false)
 		return
 	}
 	h.winSegs += ds

@@ -404,14 +404,14 @@ func TestFlaggedPipeIsReplacedFreshFirst(t *testing.T) {
 	now := time.Now()
 	look(now)
 	send(pipes[0].wire.Raw, 1000, 200)
-	send(pipes[1].wire.Raw, 300, 60) // too little sent to flag
+	send(pipes[1].wire.Raw, 300, 36) // 12%: too little sent to flag, under the fast share
 	send(pipes[2].wire.Raw, 1000, 50)
 	look(now)
 	if pipes[0].health.flagged.Load() {
 		t.Fatal("flagged after one check")
 	}
 	send(pipes[0].wire.Raw, 1000, 220)
-	send(pipes[1].wire.Raw, 300, 60)
+	send(pipes[1].wire.Raw, 300, 36)
 	send(pipes[2].wire.Raw, 1000, 50) // 5%: under the flag
 	look(now)
 	if !pipes[0].health.flagged.Load() || pipes[1].health.flagged.Load() || pipes[2].health.flagged.Load() {
@@ -514,5 +514,35 @@ func TestLateIdlePipeIsRecycled(t *testing.T) {
 	pipes[0].lifeCut.Store(int64(time.Second))
 	if !pipes[0].ShouldRetire() {
 		t.Fatal("the cut life was not heeded")
+	}
+}
+
+// A clear loss flags a pipe on a small sample: two checks in a row at 15% or more,
+// 256 KB in all, well under the 2 MB window. Ordinary mobile loss does not: a few
+// percent over the same checks, or one bad check between good ones.
+func TestFastFlag(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		looks [][2]uint32 // segments, retransmits
+		want  bool
+	}{
+		{"an aged pipe stalling at 20%", [][2]uint32{{200, 41}, {200, 40}}, true},
+		{"mobile loss of 6%", [][2]uint32{{200, 12}, {200, 12}, {200, 13}, {200, 12}}, false},
+		{"one bad check between good ones", [][2]uint32{{200, 60}, {200, 4}, {200, 60}, {200, 4}}, false},
+		{"under 15%", [][2]uint32{{200, 28}, {200, 28}}, false},
+	} {
+		np, pipes, stats := healthPool(t, 2)
+		np.healthWatch, np.lossWatch = false, true
+		now := time.Now()
+		np.retireBad(now)
+		for _, l := range c.looks {
+			st := stats[pipes[0].wire.Raw]
+			st.segs += l[0]
+			st.retrans += l[1]
+			np.retireBad(now)
+		}
+		if got := pipes[0].health.flagged.Load(); got != c.want {
+			t.Errorf("%s: flagged %v, want %v", c.name, got, c.want)
+		}
 	}
 }
