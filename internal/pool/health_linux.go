@@ -10,13 +10,14 @@ import (
 )
 
 // tcpStats returns the data segments a TCP connection sent, those it sent again, and
-// its smoothed round trip, as the kernel counts them.
+// its smoothed round trip, as the kernel counts them. c may wrap the socket (see
+// socketOf).
 func tcpStats(c net.Conn) (segs, retrans uint32, rtt time.Duration, ok bool) {
-	tc, isTCP := c.(*net.TCPConn)
-	if !isTCP {
+	sc := socketOf(c)
+	if sc == nil {
 		return 0, 0, 0, false
 	}
-	raw, err := tc.SyscallConn()
+	raw, err := sc.SyscallConn()
 	if err != nil {
 		return 0, 0, 0, false
 	}

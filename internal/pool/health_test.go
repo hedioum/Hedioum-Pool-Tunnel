@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
 	"runtime"
@@ -177,7 +178,25 @@ func TestTCPStatsOnLinux(t *testing.T) {
 	if !ok || segs == 0 || rtt <= 0 {
 		t.Fatalf("segs %d rtt %v ok %v", segs, rtt, ok)
 	}
+	// The pipes' wrappers: a counting one (Unwrap), a TLS one (NetConn), both nested.
+	for name, w := range map[string]net.Conn{
+		"unwrap": unwrapConn{c},
+		"tls":    tls.Client(c, &tls.Config{InsecureSkipVerify: true}),
+		"nested": unwrapConn{tls.Client(unwrapConn{c}, &tls.Config{InsecureSkipVerify: true})},
+	} {
+		if segs, _, _, ok := tcpStats(w); !ok || segs == 0 {
+			t.Errorf("%s: segs %d ok %v", name, segs, ok)
+		}
+	}
+	if _, _, _, ok := tcpStats(addrConn{c, nil}); ok {
+		t.Error("a wrapper that hides its socket was read")
+	}
 }
+
+// unwrapConn wraps a connection as the apps' counting one does.
+type unwrapConn struct{ net.Conn }
+
+func (c unwrapConn) Unwrap() net.Conn { return c.Conn }
 
 // Two lossy pipes of three: one is retired a look, the worst first.
 func TestOneRetiredALook(t *testing.T) {

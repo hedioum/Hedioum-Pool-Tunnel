@@ -4,8 +4,10 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand"
+	"net"
 	"slices"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -411,5 +413,30 @@ func (np *NodePool) recycleLate(now time.Time) {
 // primePipe is the hook for PrimeEarlyBytes: it does nothing while that is off (0).
 func primePipe(*YamuxSession) {}
 
+// socketOf finds the socket under a connection that wraps it: the first of the chain
+// (NetConn, as a tls.Conn has, or Unwrap) that is a syscall.Conn; nil for none.
+func socketOf(c net.Conn) syscall.Conn {
+	for range 8 {
+		if sc, ok := c.(syscall.Conn); ok {
+			return sc
+		}
+		switch w := c.(type) {
+		case interface{ NetConn() net.Conn }:
+			c = w.NetConn()
+		case interface{ Unwrap() net.Conn }:
+			c = w.Unwrap()
+		default:
+			return nil
+		}
+		if c == nil {
+			return nil
+		}
+	}
+	return nil
+}
+
 // readTCPStats is tcpStats, replaced in tests.
 var readTCPStats = tcpStats
+
+// TCPStats is tcpStats for other packages' tests of their pipe wrappers.
+func TCPStats(c net.Conn) (segs, retrans uint32, rtt time.Duration, ok bool) { return tcpStats(c) }

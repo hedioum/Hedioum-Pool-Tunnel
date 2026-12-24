@@ -71,6 +71,9 @@ type countedConn struct {
 	p *Physical
 }
 
+// Unwrap is the socket below: the pool's health check reads its TCP counters.
+func (c *countedConn) Unwrap() net.Conn { return c.Conn }
+
 func (c *countedConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	c.p.rx.Add(uint64(n))
