@@ -9,18 +9,21 @@
 🌐 **🇬🇧 English** · **[🇮🇷 فارسی](README.fa.md)** · **[🇷🇺 Русский](README.ru.md)** · **[🇨🇳 中文](README.zh.md)** · **[Website](https://hedioum.github.io/Hedioum-Pool-Tunnel/)**
 
 Hedioum Pool Tunnel hides your traffic from DPI-based censorship. Its encrypted tunnel looks
-like ordinary SSH, HTTPS, mail, database or hosting-panel traffic. It works two ways:
+like ordinary SSH, HTTPS, mail, database or hosting-panel traffic. It works three ways:
 
 - **Server ↔ server:** a hub inside the censored network tunnels to a foreign server, for
   X-UI / SOCKS users, a TUN interface, a whole LAN (gateway mode) or a MikroTik router.
 - **Device → server:** the apps for Android, Windows, macOS and Linux connect a phone or
   computer straight to the foreign server. No hub needed.
+- **Device → relay → server (v0.14+):** a relay inside the censored network carries the apps'
+  traffic to the foreign server, without being able to read it.
 
 ```text
 Server ↔ server   users ─▶ [ hub ] ══ disguised tunnel ══▶ [ foreign server ] ─▶ internet
                   (X-UI, SOCKS, TUN, whole LAN, MikroTik)
 Device → server   [ Hedioum app ]  ══ disguised tunnel ══▶ [ foreign server ] ─▶ internet
                   (Android, Windows, macOS, Linux)
+With a relay      [ Hedioum app ]  ══▶ [ relay, cannot read it ] ══▶ [ foreign server ] ─▶ internet
 ```
 
 <a id="quick-access"></a>
@@ -31,6 +34,7 @@ Device → server   [ Hedioum app ]  ══ disguised tunnel ══▶ [ foreign
 |---|---|
 | 📱 **[The apps](#download)** · Android · Windows · macOS · Linux | Connect a phone or computer to your server |
 | 🖥 **[A server](docs/SERVER.md)** · one-line install, CLI, dashboard | Set up the foreign server, and a hub if you want one |
+| 🔁 **[A relay](docs/SERVER.md#relays)** · `setup-relay` | A server inside the country between the apps and the foreign server |
 | 📡 **[MikroTik](docs/MIKROTIK.md)** · RouterOS container | Send a whole LAN through the tunnel from the router |
 | 🐳 **[Docker](docs/SERVER.md#docker)** · `ghcr.io/hedioum/pool-tunnel` | Run the hub in a container |
 | 🔧 **[Build from source](docs/SERVER.md#build)** | Compile the binary yourself |
@@ -89,10 +93,15 @@ For a server ↔ server tunnel (hub, X-UI, gateway mode), see **[the server guid
   draining; a multi-port connect race routes around a blocked port; BBR is on by default.
 - **Full TCP + UDP, no DNS leak:** QUIC/HTTP3 and calls work, DNS is resolved on the foreign
   server, IPv6 is optional.
+- **Blind relays:** put a server inside the country between the apps and the foreign server.
+  Every stream is sealed between the app and the foreign server, so the relay sees neither the
+  destination nor the content. The app picks the route itself and moves when one stops working.
+- **Users:** give each person their own token, with limits on traffic, devices and time, and
+  choose which relays they may use.
 - **Whole networks:** TUN interface, transparent gateway mode, MikroTik/RouterOS and a tiny
   multi-arch Docker image.
 - **Apps with a kill switch:** Android, Windows, macOS and Linux; signed one-click updates;
-  the app can even set up your server over SSH.
+  the app can even set up your server over SSH, and update or restart it through the tunnel.
 - **Easy to run:** one-line install, paste-one-token pairing, a terminal dashboard,
   rollback-safe self-update, speedtest/probe/IP-reputation checks, sharing port 443 with
   another service, and handing traffic to a local proxy (3x-ui / WARP).
@@ -111,7 +120,7 @@ For a server ↔ server tunnel (hub, X-UI, gateway mode), see **[the server guid
 | Page | What's in it |
 |---|---|
 | 📱 **[Client apps](docs/CLIENTS.md)** | Getting started, installing on each platform, updates, uninstalling, troubleshooting, verifying a download |
-| 🖥 **[Server](docs/SERVER.md)** | Install and update (also when GitHub is blocked), non-interactive setup, diagnostics, dashboard, Docker, building from source |
+| 🖥 **[Server](docs/SERVER.md)** | Install and update (also when GitHub is blocked), users, relays, non-interactive setup, diagnostics, dashboard, Docker, building from source |
 | 🏗 **[How it works](docs/ARCHITECTURE.md)** | Architecture, topology and every feature in detail |
 | 📡 **[MikroTik](docs/MIKROTIK.md)** | Whole-LAN gateway in a RouterOS container, step by step |
 | 🚀 [Deployment](docs/DEPLOY.md) · [Disguises](docs/MIMICS.md) · [Port 443 / front proxy](docs/FRONT_PROXY.md) · [Local proxy egress](docs/EGRESS_UPSTREAM.md) · [CDN fronting](docs/CDN_FRONTING.md) · [Updates and signing](docs/UPDATES.md) | In-depth guides (English) |

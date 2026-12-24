@@ -66,10 +66,10 @@ Users). Auto (рекомендуется) один раз измеряет ка�
 него. Обновление и перезапуск собственного сервера всегда идут на сам сервер, никогда
 через ретранслятор.
 
-(In English for now:) A relay cannot read what it carries: each stream is sealed between
-the app and the server with your own key. With no other route to move to, the app says
-"the relay answers, but the server does not answer through it" instead of connected,
-and keeps trying.
+Ретранслятор не может прочитать то, что передаёт: каждый поток зашифрован между
+приложением и сервером вашим собственным ключом. Если перейти больше некуда, приложение
+вместо «подключено» сообщает, что ретранслятор отвечает, а сервер через него нет, и
+продолжает попытки.
 
 <a id="install"></a>
 

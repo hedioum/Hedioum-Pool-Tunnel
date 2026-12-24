@@ -56,10 +56,8 @@ Auto（推荐）会把每条路线测一次，留在能用的那条上，它不�
 服务器不响应时也会换。数据卡片会显示正在使用的路线；经过中继时，延迟会分两段显示：到中继，
 以及经中继到服务器。更新和重启你自己的服务器总是直接发往服务器本身，从不经过中继。
 
-(In English for now:) A relay cannot read what it carries: each stream is sealed between
-the app and the server with your own key. With no other route to move to, the app says
-"the relay answers, but the server does not answer through it" instead of connected,
-and keeps trying.
+中继无法读取它转送的内容：每条数据流都用你自己的密钥在应用与服务器之间加密。如果没有别的路线
+可换，应用不会显示“已连接”，而是提示中继有响应、但服务器没有通过它响应，并继续重试。
 
 <a id="install"></a>
 

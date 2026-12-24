@@ -78,11 +78,11 @@
 
 ## 🔁 Relays (v0.14+)
 
-This section is in English for now: see [Relays in SERVER.md](SERVER.md#relays). In short: a
-relay is a box (usually inside Iran) that carries the apps' pipes to the foreign. It is
-blind: every stream through it is sealed between the app and the foreign with the user's
-own key, which the relay never has. The owner chooses which relays each user may use
-(`users set NAME --relays a,b|all|none`).
+简单来说：中继（relay）是一台通常位于伊朗境内的服务器，把应用的连接送到境外服务器。它看不到
+内容：每条数据流都用用户自己的密钥在应用与境外服务器之间加密，而中继没有这个密钥。所有者决定
+每个用户可以使用哪些中继（`users set NAME --relays a,b|all|none`）。
+
+完整说明目前只有英文版：[SERVER.md 中的 Relays](SERVER.md#relays)。
 
 <a id="dashboard"></a>
 

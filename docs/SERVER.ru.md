@@ -84,11 +84,12 @@
 
 ## 🔁 Relays (v0.14+)
 
-This section is in English for now: see [Relays in SERVER.md](SERVER.md#relays). In short: a
-relay is a box (usually inside Iran) that carries the apps' pipes to the foreign. It is
-blind: every stream through it is sealed between the app and the foreign with the user's
-own key, which the relay never has. The owner chooses which relays each user may use
-(`users set NAME --relays a,b|all|none`).
+Коротко: ретранслятор (relay) — это сервер, обычно внутри Ирана, который доставляет соединения
+приложений на зарубежный сервер. Он слепой: каждый поток зашифрован между приложением и
+зарубежным сервером ключом самого пользователя, которого у ретранслятора нет. Владелец решает,
+какими ретрансляторами может пользоваться каждый (`users set NAME --relays a,b|all|none`).
+
+Полная инструкция пока только на английском: [Relays в SERVER.md](SERVER.md#relays).
 
 <a id="dashboard"></a>
 

@@ -49,6 +49,27 @@ rollback-safe (`hedioum-tunnel update`, or `update --file <path>` when GitHub is
     hedioum-tunnel speedtest --node DE-01 --mimic tls     # real un-shaped egress throughput (hub)
     hedioum-tunnel check-ip                               # egress IP reputation: CLEAN / LIKELY-FLAGGED (foreign; on a hub, through --node's tunnel)
 
+<a id="app-update"></a>
+
+### Update and restart from the app (v0.14+)
+
+An app connected with the server's own token can update or restart the server through the
+tunnel, without its SSH login:
+
+- The server downloads the release itself and installs it only if the signature, the
+  checksum and the version (newer only) are right. A root helper (`hedioum-admin.path`) does
+  the work; the tunnel service cannot change the program itself.
+- If the new version does not start, or the app cannot connect again within 3 minutes, the
+  server goes back to the old version by itself, also after a reboot in between.
+- It always goes to the server's own address, never through a relay. Users' tokens cannot do
+  it.
+- A server on v0.13 or older needs one update the old way first (`hedioum-tunnel update`, or
+  the app's Update over SSH).
+
+**Small servers:** with up to 2 GB of RAM, the service sizes the TCP buffers to the memory at
+each start (`/etc/sysctl.d/99-hedioum-tcp.conf`), so many busy connections do not run the
+server out of TCP memory.
+
 <a id="users"></a>
 
 ## 👥 Users (foreign, v0.13+)
@@ -222,8 +243,9 @@ unchanged.
 
       hedioum-tunnel relays set tehran --ports ssh=22,tls=443,postgres=5432
 
-  Run it on the foreign before you hand out tokens: apps learn a relay's ports later only
-  from the foreign's answer over the direct route (a relay-only user's app never does).
+  Run it on the foreign before you hand out tokens. An app learns a later change from the
+  foreign's own answer on its next connect, but only if it can still reach the foreign: with a
+  wrong port list a relay-only user's app cannot.
   The host given at `relays add` (a name, a CDN, a NAT address) is kept unless the line
   says `--host`.
 - **Behind NAT** (a box whose public address is not on its interface): pass `--public-ip`
@@ -257,8 +279,8 @@ unchanged.
   it is replaced only 1-5 min later if it is still bad, on the same port first, at most
   three times an hour per pool, so slowing one flow down teaches a prober nothing.
   Some paths drop ~20% of a TCP flow's packets for its whole life when it carried little
-  in its first seconds. A pipe that loses 11% or more over 2 MB is flagged for good: no new
-  streams at once; a few seconds on (random) a fresh pipe is dialed, and only then does
+  in its first seconds. A pipe that loses 11% or more over 2 MB (or 15% in two checks in a row, on a
+  smaller sample) is flagged for good: no new streams at once; a few seconds on (random) a fresh pipe is dialed, and only then does
   the flagged one drain, closing once its streams end. New streams prefer pipes known
   clean, then young ones; when none has room, a fresh pipe is dialed for the stream
   (used if it is up within 0.4 s; at most 4 a minute, at random gaps); an idle pipe that carried under 3 MB by 20 s old retires on the
@@ -280,7 +302,7 @@ ports the CDN listens on.
   header. The relay takes it the way a foreign behind a front proxy does: a local TCP proxy
   (nginx `stream` with `listen ... proxy_protocol` toward the CDN and `proxy_protocol on`
   toward the relay) in front of the relay's listeners, and `front_proxy` /
-  `proxy_protocol: true` in the relay's `/etc/hedioum/config.json` (loopback bind only;
+  `proxy_protocol: true` in the relay's `/etc/hedioum/hedioum.json` (loopback bind only;
   `edit-foreign` does not edit a relay yet, so set them by hand and restart with
   `systemctl restart hedioum`). SSH has no SNI and is never behind the proxy.
 - Paid CDN L4 is an option for owners who pay for it, not a default. The PROXY recipe

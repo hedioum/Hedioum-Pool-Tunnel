@@ -69,6 +69,9 @@ hedioum-tunnel update                       # download the latest release + roll
 hedioum-tunnel update --file ./hedioum-tunnel   # install a locally-provided binary (GitHub blocked)
 ```
 
+From v0.14 on, the app can also update or restart the server through the tunnel, see
+[SERVER.md](SERVER.md#app-update).
+
 ## Logs & debugging
 
 The daemon logs to journald (structured, color-free):
