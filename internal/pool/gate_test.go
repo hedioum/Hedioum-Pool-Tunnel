@@ -2,6 +2,7 @@ package pool
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -245,5 +246,60 @@ func TestGateRetrySoon(t *testing.T) {
 		if w := time.Until(g.until); w > want*time.Second*6/5 || w < want*time.Second*4/5-10*time.Millisecond {
 			t.Fatalf("waits %v, want about %v s", w, want)
 		}
+	}
+}
+
+// A relay that keeps refusing the key (ErrRefused, after the short retries): the waits
+// grow from 15 s, doubling to 4 min (±25%), and only one dial runs at a time while
+// refused. A dial that works, or a network change (reset), starts fresh.
+func TestGateRefusedBacksOff(t *testing.T) {
+	g := newDialGate(userDialSlots, userDialMaxWait)
+	for _, want := range []time.Duration{15, 30, 60, 120, 240, 240} {
+		g.until = time.Time{} // no waiting in the test
+		if !g.acquire(nil) {
+			t.Fatal("no slot")
+		}
+		g.markFailure(fmt.Errorf("%w: handshake", ErrRefused))
+		g.release(false)
+		w := time.Until(g.until)
+		if lo, hi := want*time.Second*3/4-time.Second, want*time.Second*5/4; w < lo || w > hi {
+			t.Fatalf("waits %v, want about %v s", w, want)
+		}
+	}
+	// One at a time while refused: a second dial waits for the first to end.
+	g.until = time.Time{}
+	if !g.acquire(nil) {
+		t.Fatal("no slot")
+	}
+	second := make(chan struct{})
+	go func() {
+		if g.acquire(nil) {
+			close(second)
+		}
+	}()
+	select {
+	case <-second:
+		t.Fatal("two dials at once while refused")
+	case <-time.After(3 * refusedPoll):
+	}
+	g.mu.Lock()
+	g.refused = 0 // as if the first dial worked: the second may go
+	g.mu.Unlock()
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second dial never went")
+	}
+	g.release(true)
+	g.release(true)
+	g.until = time.Time{}
+	if !g.acquire(nil) {
+		t.Fatal("no slot")
+	}
+	g.markFailure(ErrRefused)
+	g.release(false)
+	g.reset() // a network change
+	if g.refused != 0 || !g.until.IsZero() || g.inflight != 0 {
+		t.Fatalf("reset left refused %d, until %v, inflight %d", g.refused, g.until, g.inflight)
 	}
 }

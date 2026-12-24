@@ -775,9 +775,7 @@ func (np *NodePool) dialPipe() (*YamuxSession, bool) {
 		np.mu.Unlock()
 		return admitted, true
 	}
-	if errors.Is(err, ErrRetrySoon) {
-		np.gate.retrySoon()
-	}
+	np.gate.markFailure(err)
 	slog.Warn("failed to dial new connection", "node", np.Alias, "pool", np.label, "err", err)
 	return nil, false
 }

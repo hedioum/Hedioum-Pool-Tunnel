@@ -270,12 +270,16 @@ func TestUnreachableAndRefusedRelay(t *testing.T) {
 	d.mu.Lock()
 	d.refusedSince = time.Now().Add(-refusedRetryFor)
 	d.mu.Unlock()
-	if _, _, err := d.dial(); errors.Is(err, pool.ErrRetrySoon) {
-		t.Fatal("the short retries outlasted their time")
+	if _, _, err := d.dial(); errors.Is(err, pool.ErrRetrySoon) || !errors.Is(err, pool.ErrRefused) {
+		t.Fatalf("after the short retries, not the long backoff: %v", err)
+	}
+	d.freshStart() // a network change: the short retries again
+	if _, _, err := d.dial(); !errors.Is(err, pool.ErrRetrySoon) {
+		t.Fatalf("a network change did not start fresh: %v", err)
 	}
 	d.node.E2EKey = "" // the server itself refusing: the usual backoff
-	if _, _, err := d.dial(); errors.Is(err, pool.ErrRetrySoon) {
-		t.Fatal("a direct route got the short retries")
+	if _, _, err := d.dial(); errors.Is(err, pool.ErrRetrySoon) || errors.Is(err, pool.ErrRefused) {
+		t.Fatal("a direct route got the relay's refusal backoff")
 	}
 	mu.Lock()
 	answer = false

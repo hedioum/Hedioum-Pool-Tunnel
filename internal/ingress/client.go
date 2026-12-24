@@ -136,7 +136,11 @@ func (h *LocalHub) LastDialSilent() bool { return h.cur.Load().dialer.lastSilent
 func (h *LocalHub) Suspend() { h.cur.Load().mgr.Close() }
 
 // Check drops the pipes that no longer answer and keeps the others.
-func (h *LocalHub) Check() { h.cur.Load().mgr.Check(h.node.Alias) }
+func (h *LocalHub) Check() {
+	c := h.cur.Load()
+	c.dialer.freshStart() // a refusal run on another network says nothing now
+	c.mgr.Check(h.node.Alias)
+}
 
 // Addr is the SOCKS5 listener address.
 func (h *LocalHub) Addr() string { return h.ln.Addr().String() }

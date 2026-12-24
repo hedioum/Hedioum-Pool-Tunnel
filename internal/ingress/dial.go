@@ -146,9 +146,11 @@ const (
 	connectTimeout      = 8 * time.Second
 	relayConnectTimeout = 5 * time.Second
 	// refusedRetryFor is how long a relay route refused at the handshake keeps the
-	// short retries (pool.ErrRetrySoon): a key the relay learns a moment later works
-	// within about 10 s.
-	refusedRetryFor = 5 * time.Minute
+	// short retries (pool.ErrRetrySoon): a key the relay learns a moment later (a new or
+	// restored user) works within about 10 s. After that the refusals back off to a
+	// few minutes (pool.ErrRefused): a removed or re-keyed user's app is no steady
+	// stream of failed logins to the relay.
+	refusedRetryFor = 30 * time.Second
 	// unreachableAfter is how long a relay route's whole dials must reach no port before
 	// it counts as blocked: an instant failure (the relay restarting, the phone moving
 	// between networks) does not flip the route at once.
@@ -396,8 +398,12 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 	// Every port tried and none began a handshake: the route is unreachable (blocked),
 	// not slow; auto need not wait for more dials (LocalHub.Unreachable).
 	d.markSilent(!reached && len(order) >= min(len(d.node.Endpoints), dialMaxAttempts), began)
-	if refused && d.node.E2EKey != "" && d.freshRetry(time.Now()) {
-		lastErr = fmt.Errorf("%w: %w", pool.ErrRetrySoon, lastErr)
+	if refused && d.node.E2EKey != "" {
+		if d.freshRetry(time.Now()) {
+			lastErr = fmt.Errorf("%w: %w", pool.ErrRetrySoon, lastErr)
+		} else {
+			lastErr = fmt.Errorf("%w: %w", pool.ErrRefused, lastErr)
+		}
 	}
 	return nil, "", lastErr
 }
@@ -418,6 +424,14 @@ func (d *endpointDialer) markSilent(silent bool, began time.Time) {
 		d.silentSince = began
 	}
 	d.unreachable.Store(time.Since(d.silentSince) >= unreachableAfter)
+}
+
+// freshStart forgets a run of refusals: the network changed, so they start over with
+// the short retries.
+func (d *endpointDialer) freshStart() {
+	d.mu.Lock()
+	d.refusedSince = time.Time{}
+	d.mu.Unlock()
 }
 
 // freshRetry reports whether a relay route whose every port refused the handshake gets

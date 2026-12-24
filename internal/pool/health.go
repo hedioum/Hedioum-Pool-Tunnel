@@ -1,7 +1,6 @@
 package pool
 
 import (
-	"errors"
 	"log/slog"
 	"math/rand"
 	"net"
@@ -362,9 +361,7 @@ func (np *NodePool) dialReplacement(old *YamuxSession) {
 	}
 	raw, mimicType, err := np.dialer()
 	if err != nil || raw == nil {
-		if errors.Is(err, ErrRetrySoon) {
-			np.gate.retrySoon()
-		}
+		np.gate.markFailure(err)
 		slog.Warn("the replacement of a flagged pipe failed", "node", np.Alias, "pool", np.label, "err", err)
 		retry()
 		return
