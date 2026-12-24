@@ -13,20 +13,33 @@ import (
 // the kernel's limit for all of them (tcp_mem, set from RAM at boot) is ~50 MB on a 1 GB
 // server: a relay or a hub's pool of 20-odd busy pipes then pushes the kernel under
 // memory pressure, and every connection crawls for minutes. On a server with up to
-// tcpSmallRAM of memory, the privileged start step (handleOpenFirewall) caps the
-// per-socket buffers so tcpBusySockets busy ones fit under the pressure mark, and
-// raises tcp_mem a little where the kernel's is lower than tcpMemShare of RAM (never
-// so far that a 512 MB server runs out). Larger servers are left as they are. It runs
-// at every start, so an update by any path (CLI, SSH, through the tunnel) applies it.
+// tcpSmallRAM of memory, the privileged start step (handleOpenFirewall) raises tcp_mem
+// to tcpMemShare of RAM where the kernel's is lower, and caps the per-socket buffers
+// so tcpBusySockets busy ones fit under its pressure mark. Larger servers are left as
+// they are. It runs at every start, so an update by any path (CLI, SSH, through the
+// tunnel) applies it.
+//
+// The arithmetic on 1 GB (949 MB usable, as the live test's foreign): tcp_mem
+// pressure at 9% is 85 MB; 3/4 of it over 24 busy pipes is 2.7 MB a socket. The
+// kernel advertises about half of a receive buffer as window, so ~1.3 MB in flight:
+// 1.3 MB / 100 ms = ~110 Mbit/s a pipe, above the relay's top cap (90±20). 24 such
+// pipes full at once hold 64 MB, under the 85 MB pressure mark, and tcp_mem's hard
+// limit (12%) is 114 MB of 949. A server under 768 MB keeps the kernel's smaller
+// shares (4/6/9%): 512 MB gets 1 MB sockets and at most 46 MB for TCP.
 const (
 	tcpSmallRAM    = 2 << 30
-	tcpBusySockets = 32
+	tcpTinyRAM     = 768 << 20
+	tcpBusySockets = 24
 	tcpMinSocket   = 1 << 20
 	tcpConfPath    = "/etc/sysctl.d/99-hedioum-tcp.conf"
 )
 
-// tcpMemShare is tcp_mem's low, pressure and high marks as shares of RAM, in percent.
-var tcpMemShare = [3]uint64{4, 6, 9}
+// tcpMemShare is tcp_mem's low, pressure and high marks as shares of RAM, in percent;
+// tcpTinyShare a server's under tcpTinyRAM.
+var (
+	tcpMemShare  = [3]uint64{6, 9, 12}
+	tcpTinyShare = [3]uint64{4, 6, 9}
+)
 
 // tcpLimits is what the kernel holds: tcp_mem in pages, tcp_wmem and tcp_rmem in bytes
 // (min, default, max).
@@ -41,7 +54,11 @@ func tcpTuning(ram, page uint64, cur tcpLimits) (want tcpLimits, ok bool) {
 		return cur, false
 	}
 	want = cur
-	for i, share := range tcpMemShare {
+	shares := tcpMemShare
+	if ram < tcpTinyRAM {
+		shares = tcpTinyShare
+	}
+	for i, share := range shares {
 		want.mem[i] = max(cur.mem[i], ram*share/100/page)
 	}
 	pressure := want.mem[1] * page
