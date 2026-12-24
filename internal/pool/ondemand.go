@@ -163,7 +163,7 @@ func (np *NodePool) goodRoomLocked(now time.Time, tag string) bool {
 			if capShare(s, tag) >= OnDemandRoomMbps {
 				return true
 			}
-		} else if s.getLoad() < OnDemandBusyMbps {
+		} else if currentLoad(s) < OnDemandBusyMbps {
 			return true
 		}
 	}

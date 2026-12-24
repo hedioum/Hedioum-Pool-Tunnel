@@ -181,7 +181,7 @@ func (np *NodePool) pickFor(skip []*YamuxSession, tag string) *YamuxSession {
 		if np.capAdaptive {
 			score = -capShare(s, tag) * shareFactor(s, now)
 		} else {
-			score += unprovenPenalty(s, now)
+			score += currentLoad(s) - s.getLoad() + unprovenPenalty(s, now)
 		}
 		if s.silentFor(now) > stallSuspect || s.health.avoid.Load() {
 			score += 1e6 // a bad pipe takes a stream only when every pipe is bad
@@ -254,12 +254,23 @@ const (
 // download of a run goes to the warm pipe the last one left, not to a cold one.
 func capRoom(s *YamuxSession) float64 {
 	c := float64(s.CurrentCap())
-	room := c - s.getLoad()
-	if at := s.freedAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < warmHold && !s.health.avoid.Load() && !s.IsDraining() {
-		room += float64(s.freedKbps.Load()) / 1000
-	}
-	return min(max(room, 0), c)
+	return min(max(c-s.getLoad()+freedRate(s), 0), c)
 }
+
+// freedRate is the rate, in Mbit/s, of a heavy stream that ended on s within warmHold
+// (0 for none, or when s is not to be used anyway).
+func freedRate(s *YamuxSession) float64 {
+	if at := s.freedAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < warmHold && !s.health.avoid.Load() && !s.IsDraining() {
+		return float64(s.freedKbps.Load()) / 1000
+	}
+	return 0
+}
+
+// currentLoad is what s carries now, in Mbit/s: its measured load, which lags by
+// seconds, without a heavy stream that just ended there. Else the pipe that has just
+// carried an upload cleanly looks busy, and the next upload goes to an aged pipe the
+// dropper may have marked.
+func currentLoad(s *YamuxSession) float64 { return max(s.getLoad()-freedRate(s), 0) }
 
 // warmHold is how long a pipe a heavy stream left keeps its room (capRoom); heavyBytes
 // is what makes a stream heavy.

@@ -277,3 +277,32 @@ func TestNoWaitBesideAGoodPipe(t *testing.T) {
 		t.Fatalf("waited %v beside a clean pipe", took)
 	}
 }
+
+// An upload right after another one goes to the pipe that has just carried the first
+// cleanly, though its measured load has not come down yet: not to an aged pipe, and
+// without a fresh dial.
+func TestNextUploadTakesTheCleanPipe(t *testing.T) {
+	np, pipes := onDemandPool(t, 2)
+	np.capAdaptive = false
+	dialed := false
+	np.dialer = func() (*yamux.Session, string, error) { dialed = true; return fakeDialer() }
+	pipes[1].health.clean.Store(true)
+	pipes[1].setLoad(12) // what is left of 50 Mbit/s a few seconds later
+	pipes[1].streamEnded(20<<20, 3*time.Second)
+
+	np.mu.Lock()
+	got, room := np.pick(nil), np.goodRoomLocked(time.Now(), "")
+	np.mu.Unlock()
+	if got != pipes[1] || !room {
+		t.Fatalf("picked pipe %d (clean is %d), room %v", got.id, pipes[1].id, room)
+	}
+	if np.onDemand("", false) != nil || dialed {
+		t.Fatal("dialed a fresh pipe beside a clean one with room")
+	}
+
+	// Another upload still running there: the load is real once the hold is over.
+	pipes[1].freedAt.Store(time.Now().Add(-warmHold).UnixNano())
+	if currentLoad(pipes[1]) != 12 {
+		t.Fatalf("load %v after the hold", currentLoad(pipes[1]))
+	}
+}
