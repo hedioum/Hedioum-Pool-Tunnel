@@ -173,6 +173,7 @@ func handleOpenFirewall() {
 		os.Exit(1)
 	}
 	reconcileAdminUnits(cfg.Role)
+	tuneTCPMemory()
 	if cfg.Role == "iran" {
 		prepareGatewayForwarding(cfg)
 		return
