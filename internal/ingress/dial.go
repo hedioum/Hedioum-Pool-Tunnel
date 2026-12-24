@@ -130,6 +130,8 @@ type endpointDialer struct {
 	// unreachable: for unreachableAfter, every whole dial of a relay route reached no
 	// port at all (no handshake began).
 	unreachable atomic.Bool
+	// lastSilent: the last whole dial of a relay route reached no port.
+	lastSilent atomic.Bool
 	// silentSince is when that run of whole dials began (0: none); under mu.
 	silentSince time.Time
 	// refusedSince is when the run of whole dials refused at the handshake by a relay
@@ -365,6 +367,7 @@ func (d *endpointDialer) dial() (*yamux.Session, string, error) {
 			continue
 		}
 		d.unreachable.Store(false)
+		d.lastSilent.Store(false)
 		d.mu.Lock()
 		d.refusedSince, d.silentSince = time.Time{}, time.Time{}
 		d.mu.Unlock()
@@ -407,8 +410,10 @@ func (d *endpointDialer) markSilent(silent bool, began time.Time) {
 	if !silent || d.node.E2EKey == "" {
 		d.silentSince = time.Time{}
 		d.unreachable.Store(false)
+		d.lastSilent.Store(false)
 		return
 	}
+	d.lastSilent.Store(true)
 	if d.silentSince.IsZero() {
 		d.silentSince = began
 	}

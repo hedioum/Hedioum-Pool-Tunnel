@@ -110,6 +110,32 @@ func TestRelayOnlyUserIsToldTheServerIsSilent(t *testing.T) {
 	}
 }
 
+// A relay that went unanswered because it is itself gone (no pipe up, or the last dial
+// reached no port) is told apart from a silent server behind a live relay.
+func TestBlockedRelayIsToldApart(t *testing.T) {
+	rs := []pairing.Route{relayRoute("a", "198.51.100.1")}
+	e := newEngine(EngineConfig{Token: testToken("203.0.113.9"), Settings: DefaultSettings()}, func(Event) {})
+	e.picker = newRoutePicker(rs, RouteAuto, "relay:a")
+	r, _ := e.picker.current()
+	e.using = &r
+	now := time.Unix(10_000, 0)
+	up := false
+	e.relay = relayWatch{
+		silence: func() (int, time.Time) { return relayQuietStreams, now.Add(-relayQuietFor) },
+		ask:     func(context.Context) error { return errors.New("e2e: no reply") },
+		relayUp: func() bool { return up },
+	}
+	e.relayCheck(context.Background(), now)
+	if !e.relaySilent() || !e.relay.down {
+		t.Fatal("a blocked relay was not told as such")
+	}
+	up = true
+	e.relayCheck(context.Background(), now.Add(relayCheckGap))
+	if !e.relaySilent() || e.relay.down {
+		t.Fatal("a live relay with a silent server was told blocked")
+	}
+}
+
 // A relay that answers no port says so; one instant failure (the relay restarting,
 // the phone moving between networks) does not fail the route at once. (The flag that
 // fails it after unreachableAfter is tested in ingress.)
@@ -136,6 +162,12 @@ func TestUnreachableRelayMessage(t *testing.T) {
 	}
 	if err := e.unansweredError(); err.Error() != "the relay did not answer on any port" {
 		t.Fatal(err)
+	}
+	if !hub.LastDialSilent() {
+		t.Fatal("the last dial reached no port, but the hub does not say so")
+	}
+	if e.relayUp() {
+		t.Fatal("a relay no port of which answered counts as up")
 	}
 	d := directRoute("192.0.2.1")
 	e.using = &d

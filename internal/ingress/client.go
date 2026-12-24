@@ -129,6 +129,9 @@ func (h *LocalHub) DialFailures() int { return int(h.cur.Load().dialer.failRun.L
 // handshake began (a blocked relay).
 func (h *LocalHub) Unreachable() bool { return h.cur.Load().dialer.unreachable.Load() }
 
+// LastDialSilent reports whether, on a relay route, the last whole dial reached no port.
+func (h *LocalHub) LastDialSilent() bool { return h.cur.Load().dialer.lastSilent.Load() }
+
 // Suspend drops every pipe and dials none until Reset: there is no network.
 func (h *LocalHub) Suspend() { h.cur.Load().mgr.Close() }
 

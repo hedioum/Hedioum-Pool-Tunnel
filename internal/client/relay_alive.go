@@ -39,6 +39,19 @@ type relayWatch struct {
 	// no other route to move to (a relay-only user, a pinned relay) the app is told so
 	// and the question is asked again every relayCheckGap.
 	silent bool
+	// down: what went unanswered is the relay itself: no pipe is up, or the last dial
+	// to it reached no port (a blocked relay, not a silent server behind it).
+	down    bool
+	relayUp func() bool // the hub's, replaced in tests
+}
+
+// CodeRelayUnreachable: the relay itself does not answer on any port.
+const CodeRelayUnreachable = "relay_unreachable"
+
+// relayUp reports whether the relay itself answers: a pipe is up and the last dial to it
+// reached a port.
+func (e *engine) relayUp() bool {
+	return e.hub.Stats().ActiveConns > 0 && !e.hub.LastDialSilent()
 }
 
 // CodeRelayNoServer: the relay answers but the server does not answer through it.
@@ -74,7 +87,7 @@ func (e *engine) relayCheck(ctx context.Context, now time.Time) {
 		return
 	}
 	if w.silence == nil {
-		w.silence, w.ask = e.hub.Silence, e.askServer
+		w.silence, w.ask, w.relayUp = e.hub.Silence, e.askServer, e.relayUp
 	}
 	n, from := w.silence()
 	if !relayQuiet(n, from, now) {
@@ -88,12 +101,16 @@ func (e *engine) relayCheck(ctx context.Context, now time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, relayCheckTimeout)
 	defer cancel()
 	err := w.ask(ctx)
-	if err != nil && !w.silent {
+	down := err != nil && w.relayUp != nil && !w.relayUp()
+	switch {
+	case down && (!w.silent || !w.down):
+		slog.Warn("the relay did not answer on any port", "route", routeKey(*e.using), "quiet_streams", n, "err", err)
+	case err != nil && !down && (!w.silent || w.down):
 		slog.Warn("the relay is up but the server does not answer through it", "route", routeKey(*e.using), "quiet_streams", n, "err", err)
-	} else if err == nil && w.silent {
+	case err == nil && w.silent:
 		slog.Info("the server answers through the relay again", "route", routeKey(*e.using))
 	}
-	w.silent = err != nil
+	w.silent, w.down = err != nil, down
 }
 
 // relaySilent reports whether the relay route in use is known not to reach the server.

@@ -664,6 +664,9 @@ func (e *engine) supervise(ctx context.Context) error {
 		ev.State = StateConnected
 		if e.hub.Stats().ActiveConns == 0 {
 			ev.State = StateReconnecting
+			if e.using != nil && e.using.Kind == pairing.RouteRelay && e.hub.LastDialSilent() {
+				ev.Code, ev.Error = CodeRelayUnreachable, "the relay did not answer on any port"
+			}
 			if !e.cfg.Settings.KillSwitch && time.Since(alive) > lostLimit {
 				// Ending the engine gives the network back; the helper starts a new one,
 				// which touches it again only once the server answers.
@@ -676,6 +679,9 @@ func (e *engine) supervise(ctx context.Context) error {
 				// keeps asking, and the state comes back once the server answers.
 				ev.State = StateReconnecting
 				ev.Code, ev.Error = CodeRelayNoServer, "the server does not answer through the relay"
+				if e.relay.down {
+					ev.Code, ev.Error = CodeRelayUnreachable, "the relay did not answer on any port"
+				}
 			}
 		}
 		e.set(ev)

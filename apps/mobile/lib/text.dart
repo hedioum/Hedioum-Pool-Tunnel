@@ -201,6 +201,10 @@ class T {
       'The server does not answer. Check that it is running. On a public Wi-Fi, disconnect here and sign in to the network first.',
       'سرور جواب نمی‌دهد. روشن بودن سرور را بررسی کنید. اگر وای‌فای عمومی است، اول اینجا قطع کنید و وارد صفحه‌ی ورود وای‌فای شوید.',
     ),
+    'relay_unreachable' => this(
+      'The relay does not answer on any port: it may be off or blocked. Hedioum keeps trying; if it lasts, tell the server\'s owner.',
+      'رله روی هیچ پورتی جواب نمی‌دهد: ممکن است خاموش یا مسدود باشد. هدیوم دوباره تلاش می‌کند؛ اگر ادامه داشت، به صاحب سرور خبر دهید.',
+    ),
     'relay_no_server' => this(
       'The relay answers, but the server does not answer through it. Hedioum keeps trying; if it lasts, tell the server\'s owner.',
       'رله جواب می‌دهد، ولی سرور از طریق آن جواب نمی‌دهد. هدیوم دوباره تلاش می‌کند؛ اگر ادامه داشت، به صاحب سرور خبر دهید.',
