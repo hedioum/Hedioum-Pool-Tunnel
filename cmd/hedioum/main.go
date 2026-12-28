@@ -175,6 +175,14 @@ func handleOpenFirewall() {
 	reconcileAdminUnits(cfg.Role)
 	tuneTCPMemory()
 	if cfg.Role == "iran" {
+		for _, node := range cfg.ForeignNodes {
+			if node.ReverseListener != nil {
+				if err := os.MkdirAll(tlsCacheDir, 0700); err != nil {
+					color.Yellow("[-] Could not create %s: %v", tlsCacheDir, err)
+				}
+				break
+			}
+		}
 		prepareGatewayForwarding(cfg)
 		return
 	}

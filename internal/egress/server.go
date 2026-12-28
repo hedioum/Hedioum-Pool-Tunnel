@@ -355,7 +355,8 @@ func serveStream(stream net.Conn, streamType byte, acct *users.Session) {
 		_ = tunproto.WriteJSON(stream, acct.Account())
 		return
 	case tunproto.StreamAdmin:
-		if acct.Owner() {
+		// The reverse pairing credential grants egress, not server administration.
+		if acct != nil && acct.Owner() {
 			handleAdminStream(stream)
 		}
 		return

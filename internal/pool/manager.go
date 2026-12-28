@@ -579,8 +579,8 @@ func (np *NodePool) evaluateHealthAndScale() {
 	np.mu.Unlock()
 
 	// 2. Execute Scale-Up if triggered by heavy load
-	if np.adaptive {
-		return // watchAdaptive adds pipes
+	if np.adaptive || np.dialer == nil {
+		return // the adaptive watchdog or the reverse peer supplies pipes
 	}
 
 	// 3. Guarantee baseline availability based on ACTIVE connections only. Draining

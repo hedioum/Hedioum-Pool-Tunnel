@@ -21,12 +21,18 @@ func runReverseHub(ctx context.Context, settings config.ReverseHub) {
 	ended := make(chan bool, settings.Pipes)
 	active := 0
 	backoff := time.Duration(0)
+	var retryAt time.Time
+	failedDial := func() {
+		backoff = reverseBackoff(backoff)
+		retryAt = time.Now().Add(backoff)
+	}
 	update := func(failed bool) {
 		active--
 		if failed {
-			backoff = reverseBackoff(backoff)
+			failedDial()
 		} else {
 			backoff = 0
+			retryAt = time.Time{}
 		}
 	}
 	for ctx.Err() == nil {
@@ -45,18 +51,22 @@ func runReverseHub(ctx context.Context, settings config.ReverseHub) {
 			continue
 		default:
 		}
-		if backoff > 0 {
-			timer := time.NewTimer(backoff)
+		if delay := time.Until(retryAt); delay > 0 {
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return
+			case failed := <-ended:
+				timer.Stop()
+				update(failed)
+				continue
 			case <-timer.C:
 			}
 		}
 		session, control, err := dialReverseHub(ctx, settings)
 		if err != nil {
-			backoff = reverseBackoff(backoff)
+			failedDial()
 			if ctx.Err() == nil {
 				slog.Warn("reverse pipe unavailable", "hub", settings.Address, "retry_in", backoff, "err", err)
 			}

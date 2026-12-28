@@ -313,6 +313,9 @@ func parseConfig(data []byte) (*AppConfig, error) {
 		}
 	}
 
+	if err := cfg.ValidateReverse(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
 }
 

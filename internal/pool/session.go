@@ -330,10 +330,12 @@ func (ys *YamuxSession) CurrentCap() int {
 func (ys *YamuxSession) SetDraining() {
 	ys.mu.Lock()
 	ys.drainingSince = time.Now()
-	ys.mu.Unlock()
-	if atomic.SwapInt32(&ys.state, StateDraining) != StateDraining && ys.reverseRetiring != nil {
+	atomic.StoreInt32(&ys.state, StateDraining)
+	if ys.reverseRetiring != nil {
 		close(ys.reverseRetiring)
+		ys.reverseRetiring = nil
 	}
+	ys.mu.Unlock()
 }
 
 func (ys *YamuxSession) Revive() {

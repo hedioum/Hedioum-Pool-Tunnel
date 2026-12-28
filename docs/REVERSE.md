@@ -33,3 +33,9 @@ To switch back, run `reverse-foreign --off` on the foreign and
 `reverse-iran --alias NAME --off` on the hub. Restart both daemons and remove
 the source-scoped firewall rule if you added one. The original forward settings
 are retained in both configs.
+
+When replacing a pre-v0.14 binary, run the update command from the new
+executable, for example `sudo ./hedioum-tunnel-new update --file ./hedioum-tunnel-new`.
+This installs the matching systemd unit before restarting the service. A reverse
+pairing credential permits traffic through the foreign and does not authorize
+server administration.
