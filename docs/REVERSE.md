@@ -1,0 +1,35 @@
+# Single-hub reverse tunnel
+
+Reverse mode lets the foreign daemon establish the physical connections to the
+Iran hub. The hub still opens the logical streams and exposes the node's SOCKS,
+TUN and gateway interfaces. You need an existing forward node config on the hub
+and a foreign daemon config.
+
+1. On the hub, set `umask 077`, then run
+   `hedioum-tunnel reverse-iran --alias NAME --listen HUB_IP:8443 --allow FOREIGN_IP/32 --advertise HUB_ADDRESS:8443 > reverse-pairing.json`.
+   Replace the addresses with your own. For an IPv6 source, use a `/128` CIDR.
+   Redirect stdout into a file that only you can read. The pairing document
+   contains a credential, so transfer it to the foreign host over a private channel.
+2. On the hub, permit the listener's TCP port in your firewall for the foreign
+   source CIDR if required. The command does not modify firewall rules. Restart
+   the hub daemon.
+3. On the foreign, run `hedioum-tunnel reverse-foreign < reverse-pairing.json`
+   and restart the daemon. It uses a distinct reverse credential and keeps its
+   regular listeners by default. Add `--dial-out-only` to skip those listeners
+   and the foreign HTTP decoy.
+4. Test a TCP download and a UDP request through the hub node's existing SOCKS
+   address. With the reverse pipe count at its target, restart the foreign once
+   and check that both recover. The first two
+   pipes serve UDP, and the default third pipe serves TCP. Use `--pipes` when
+   generating the pairing document to provision additional fixed pipes within
+   the hub node's configured TCP maximum plus its two UDP pipes.
+
+A pool-full rejection backs off before redial. When an admitted pipe retires,
+the foreign replaces it while existing logical streams on that pipe drain.
+The listener requires an explicit bind IP and source CIDR and uses the existing
+TLS authentication and pre-auth connection limits.
+
+To switch back, run `reverse-foreign --off` on the foreign and
+`reverse-iran --alias NAME --off` on the hub. Restart both daemons and remove
+the source-scoped firewall rule if you added one. The original forward settings
+are retained in both configs.

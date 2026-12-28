@@ -67,7 +67,7 @@ func (np *NodePool) noteDial(d time.Duration) {
 // (small and short: it would only make an idle pool churn), nor in a UDP sub-pool
 // (calls and DNS: little to send, nothing for the dropper to slow down much).
 func (np *NodePool) onDemand(tag string, control bool) *YamuxSession {
-	if control || np.label == "udp" {
+	if np.dialer == nil || control || np.label == "udp" {
 		return nil
 	}
 	now := onDemandNow()

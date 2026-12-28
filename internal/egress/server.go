@@ -125,6 +125,9 @@ func handleIncomingConnection(conn, raw net.Conn, m mimic.ServerMimic, label str
 // without blocking, when not a single mimic listener could bind, so the service
 // fails visibly instead of running with no listener.
 func StartForeignDaemon(cfg *config.AppConfig) error {
+	if err := cfg.ValidateReverse(); err != nil {
+		return err
+	}
 	// Apply the egress dial policy (how we reach the open internet).
 	if cfg.EgressIPMode != "" {
 		egressMode = cfg.EgressIPMode
@@ -185,8 +188,15 @@ func StartForeignDaemon(cfg *config.AppConfig) error {
 	slog.Info("grace for hubs of v0.11 and older", "legacy_hubs", cfg.LegacyHubs, "active", compat.Grace())
 
 	// The mimic listeners and the plaintext HTTP decoy (internal/inbound).
-	if _, err := inboundFor(cfg, replayFilter, certMgr).Start(); err != nil {
-		return err
+	if cfg.ReverseHub == nil || !cfg.ReverseHub.DialOutOnly {
+		if _, err := inboundFor(cfg, replayFilter, certMgr).Start(); err != nil {
+			return err
+		}
+	}
+	if cfg.ReverseHub != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go runReverseHub(ctx, *cfg.ReverseHub)
 	}
 
 	sysutil.WaitForTerminationSignal() // block until terminated (see helper)
@@ -218,14 +228,8 @@ func servePipe(secureConn, raw net.Conn, clientIP, label string) {
 	netx.SetKeepAlive(raw) // a hub's pipe: the tunnel's keep-alive from now on
 
 	// 2. Elevate the authenticated, decrypted connection to a Yamux server.
-	yamuxCfg := yamux.DefaultConfig()
-	yamuxCfg.EnableKeepAlive = false // Hub handles custom randomized keep-alives
-	yamuxCfg.MaxStreamWindowSize = 4 * 1024 * 1024
-	yamuxCfg.StreamCloseTimeout = 3 * time.Minute
-	yamuxCfg.ConnectionWriteTimeout = 45 * time.Second // a download on a lossy line is not cut (as the hub's)
-
 	closing.Lock()
-	s, err := yamux.Server(netx.CoalesceYamux(netx.IdleTimeout(acct.Conn(secureConn), pipeIdleTimeout)), yamuxCfg)
+	s, err := yamux.Server(netx.CoalesceYamux(netx.IdleTimeout(acct.Conn(secureConn), pipeIdleTimeout)), foreignYamuxConfig())
 	session = s
 	closing.Unlock()
 	if err != nil {
@@ -242,6 +246,15 @@ func servePipe(secureConn, raw net.Conn, clientIP, label string) {
 		handleYamuxSession(session, acct)
 		acct.Close()
 	}()
+}
+
+func foreignYamuxConfig() *yamux.Config {
+	cfg := yamux.DefaultConfig()
+	cfg.EnableKeepAlive = false // Hub manages heartbeats.
+	cfg.MaxStreamWindowSize = 4 * 1024 * 1024
+	cfg.StreamCloseTimeout = 3 * time.Minute
+	cfg.ConnectionWriteTimeout = 45 * time.Second
+	return cfg
 }
 
 // handleYamuxSession accepts individual user streams multiplexed over the single physical link.

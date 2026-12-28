@@ -266,6 +266,10 @@ func runSpeedtestMenu(cfg *config.AppConfig) {
 	if !ok {
 		return
 	}
+	if node.ReverseListener != nil || len(node.Endpoints) == 0 {
+		fmt.Println("Dashboard speedtest requires a forward endpoint. Test through the node's SOCKS port in reverse mode.")
+		return
+	}
 	ep := node.Endpoints[0] // first endpoint; CLI `speedtest --mimic` targets a specific one
 	color.HiCyan("\n[*] Speedtest to %q via %s@%s (8s/direction)...", node.Alias, ep.Mimic, ep.Target)
 	down, err := runSpeedtest(ep, node.AuthToken, tunproto.SpeedDown, 8)

@@ -32,6 +32,10 @@ func runSubcommand(name string, args []string) {
 		cmdRemoveNode(args)
 	case "edit-foreign":
 		cmdEditForeign(args)
+	case "reverse-iran":
+		cmdReverseIran(args)
+	case "reverse-foreign":
+		cmdReverseForeign(args)
 	case "front-proxy":
 		cmdFrontProxy(args)
 	case "pairing-token":
@@ -83,6 +87,7 @@ func runSubcommand(name string, args []string) {
 }
 
 func printUsage() {
+	fmt.Println("  reverse-iran / reverse-foreign   Configure or turn off a single-hub reverse tunnel")
 	fmt.Print(`Hedioum Dynamic Pool Tunnel
 
 Usage:

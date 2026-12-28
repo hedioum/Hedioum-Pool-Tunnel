@@ -14,7 +14,8 @@ import (
 
 // AppConfig represents the root structure of the application configuration
 type AppConfig struct {
-	Role string `json:"role"` // "iran", "foreign" or "relay" (v0.14)
+	ReverseHub *ReverseHub `json:"reverse_hub,omitempty"`
+	Role       string      `json:"role"` // "iran", "foreign" or "relay" (v0.14)
 
 	// Foreign Node specific properties
 	ForeignListenPort int    `json:"foreign_listen_port,omitempty"`
@@ -134,10 +135,11 @@ type Endpoint struct {
 
 // ForeignNode defines the connection parameters for upstream egress servers
 type ForeignNode struct {
-	Alias          string `json:"alias"`
-	TargetIP       string `json:"target_ip"`
-	TargetPort     int    `json:"target_port"`
-	LocalSocksPort int    `json:"local_socks_port"`
+	ReverseListener *ReverseListener `json:"reverse_listener,omitempty"`
+	Alias           string           `json:"alias"`
+	TargetIP        string           `json:"target_ip"`
+	TargetPort      int              `json:"target_port"`
+	LocalSocksPort  int              `json:"local_socks_port"`
 	// SocksBind is the address the local SOCKS5 listener binds to. Default
 	// "127.0.0.1" keeps it private to the host (the X-UI/Xray colocated case). Set
 	// it to the container's veth IP (or "0.0.0.0") when the hub runs in a container

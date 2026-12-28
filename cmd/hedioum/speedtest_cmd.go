@@ -43,6 +43,9 @@ func cmdSpeedtest(args []string) {
 			fail("node %q not found", *nodeAlias)
 		}
 	}
+	if node.ReverseListener != nil || len(node.Endpoints) == 0 {
+		fail("speedtest requires a forward endpoint; test through the node's SOCKS port in reverse mode")
+	}
 	ep := node.Endpoints[0]
 	if *mimicSel != "" {
 		found := false
