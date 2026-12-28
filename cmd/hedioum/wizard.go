@@ -40,7 +40,9 @@ func runSetupWizard() *config.AppConfig {
 		setupForeignNode(cfg)
 	} else {
 		cfg.Role = "iran"
-		setupIranNode(cfg, true)
+		if !setupIranNode(cfg) {
+			return nil
+		}
 	}
 
 	if err := config.SaveConfig(cfg); err != nil {
@@ -202,7 +204,7 @@ func setupForeignNode(cfg *config.AppConfig) {
 	color.HiRed("   (CRITICAL: Retain this token for Iran Hub configuration)\n")
 }
 
-func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
+func setupIranNode(cfg *config.AppConfig) bool {
 	color.HiBlue("\n--- Egress Target Registration ---")
 
 	node := config.ForeignNode{}
@@ -265,7 +267,7 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 	}{}
 
 	if err := survey.Ask(questions, &answers); err != nil {
-		return
+		return false
 	}
 
 	node.Alias = answers.Alias
@@ -312,14 +314,16 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 	var mimicTypes []string
 	if !fromToken {
 		hubPersonaChoice := ""
-		survey.AskOne(&survey.Select{
+		if err := survey.AskOne(&survey.Select{
 			Message: "Match the foreign's mimic set (tip: paste the v2 pairing token instead to skip this):",
 			Options: append([]string{"auto (from token)"}, append(persona.Names(), "custom (choose mimics)")...),
 			Default: "auto (from token)",
 			Help:    "auto matches an auto-configured foreign (same token → same persona). If the foreign FORCED a persona, choose that name here, or use the pairing token.",
-		}, &hubPersonaChoice)
+		}, &hubPersonaChoice); err != nil {
+			return false
+		}
 		if strings.HasPrefix(hubPersonaChoice, "custom") {
-			mimicTypes = promptMimics()
+			mimicTypes = askMimics(nil)
 		} else {
 			name := strings.Fields(hubPersonaChoice)[0]
 			if name == "auto" {
@@ -329,8 +333,11 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 				mimicTypes = types
 				color.Green("[✓] Persona %q → %d endpoints", name, len(types))
 			} else {
-				mimicTypes = promptMimics()
+				mimicTypes = askMimics(nil)
 			}
+		}
+		if len(mimicTypes) == 0 {
+			return false
 		}
 	}
 	// Populating Endpoints is what enables the multi-mimic arsenal — without it the
@@ -347,30 +354,38 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 	// used by policy routing / a downstream router — not just as a SOCKS proxy. It is
 	// opt-in and never becomes the host default route.
 	enableTun := false
-	survey.AskOne(&survey.Confirm{
+	if err := survey.AskOne(&survey.Confirm{
 		Message: "Also expose this node as a TUN network interface? (advanced; SOCKS always stays on)",
 		Default: false,
 		Help:    "Adds a virtual interface (e.g. hedioum0 @ 10.200.0.1/24) whose traffic egresses through this node. Leave off for a plain SOCKS-only node.",
-	}, &enableTun)
+	}, &enableTun); err != nil {
+		return false
+	}
 	if enableTun {
 		autoName, autoAddr := nextFreeTun(cfg)
 		tunName := autoName
-		survey.AskOne(&survey.Input{Message: "TUN interface name:", Default: autoName}, &tunName)
+		if err := survey.AskOne(&survey.Input{Message: "TUN interface name:", Default: autoName}, &tunName); err != nil {
+			return false
+		}
 		tunAddr := autoAddr
-		survey.AskOne(&survey.Input{
+		if err := survey.AskOne(&survey.Input{
 			Message: "TUN gateway CIDR:", Default: autoAddr,
 			Help: "The .1 host becomes this node's gateway IP; the /24 must not overlap the hub's existing LANs.",
-		}, &tunAddr)
+		}, &tunAddr); err != nil {
+			return false
+		}
 		if _, _, err := net.ParseCIDR(tunAddr); err != nil {
 			color.Yellow("[!] %q is not a valid CIDR; falling back to %s", tunAddr, autoAddr)
 			tunAddr = autoAddr
 		}
 		enableDNS := false
-		survey.AskOne(&survey.Confirm{
+		if err := survey.AskOne(&survey.Confirm{
 			Message: fmt.Sprintf("Run a DNS forwarder on %s:53 (resolves through the tunnel)?", tunGatewayIP(tunAddr)),
 			Default: false,
 			Help:    "For gateway/router clients that need a leak-free resolver on the tunnel's own address.",
-		}, &enableDNS)
+		}, &enableDNS); err != nil {
+			return false
+		}
 		node.TunEnabled = true
 		node.TunName = tunName
 		node.TunAddr = tunAddr
@@ -382,11 +397,13 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 
 		// Gateway mode: make this a transparent L3 gateway (for MikroTik/router use).
 		enableGW := false
-		survey.AskOne(&survey.Confirm{
+		if err := survey.AskOne(&survey.Confirm{
 			Message: "Transparent gateway mode? (forward LAN transit into the tunnel — for MikroTik/router)",
 			Default: false,
 			Help:    "Turns this node into a WireGuard-like egress interface: the router marks traffic and routes it here. Off = TUN/SOCKS only.",
-		}, &enableGW)
+		}, &enableGW); err != nil {
+			return false
+		}
 		if enableGW {
 			node.GatewayEnabled = true
 			color.Green("[✓] Gateway mode: forwarding transit from the LAN interface (auto: eth0) into the tunnel")
@@ -395,6 +412,7 @@ func setupIranNode(cfg *config.AppConfig, isFirstTime bool) {
 	}
 
 	cfg.UpdateForeignNode(node)
+	return true
 }
 
 // --- Helper Functions ---
@@ -555,17 +573,27 @@ func promptMimics() []string { return promptMimicsWithDefault([]string{"ssh", "t
 // promptMimicsWithDefault is promptMimics with a caller-supplied pre-selection (used
 // by the edit flows so the current mimic set is pre-checked). Never returns empty.
 func promptMimicsWithDefault(def []string) []string {
+	if chosen := askMimics(def); chosen != nil {
+		return chosen
+	}
+	return []string{"ssh", "tls"}
+}
+
+// askMimics returns nil if the operator cancels the prompt.
+func askMimics(def []string) []string {
 	const allOpt = "all (enable every mimic)"
 	if len(def) == 0 {
 		def = []string{"ssh", "tls"}
 	}
 	var sel []string
-	survey.AskOne(&survey.MultiSelect{
+	if err := survey.AskOne(&survey.MultiSelect{
 		Message: "Select camouflage protocols (Space toggles, Enter confirms):",
 		Options: append([]string{allOpt}, allMimics...),
 		Default: def,
 		Help:    "ssh=22, tls=HTTPS:443, https-alt=8443, smtp=587, imap=143, smtps=465, imaps=993, directadmin=2222, docker=5000, grafana=3000, prometheus=9090, cpanel=2083, whm=2087, webmail=2096, postgres=5432, mysql=3306. Run several for a stronger, shifting signature.",
-	}, &sel)
+	}, &sel); err != nil {
+		return nil
+	}
 
 	chosen := map[string]bool{}
 	for _, s := range sel {

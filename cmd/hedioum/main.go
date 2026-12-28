@@ -98,6 +98,9 @@ func main() {
 		printHeader()
 		color.Yellow("[!] Initializing Setup Wizard for fresh installation...\n")
 		cfg = runSetupWizard()
+		if cfg == nil {
+			return
+		}
 	}
 
 	// Detect execution context: Human (Terminal) vs Systemd (Daemon)
