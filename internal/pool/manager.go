@@ -169,7 +169,7 @@ func newNodePool(cfg config.ForeignNode, label string, minConns, maxConns int, d
 		jitterMbps:     cfg.BandwidthJitterMbps,
 		dialer:         dialer,
 		lifecycle:      lifecycle,
-		lossWatch:      true,
+		lossWatch:      dialer != nil,
 		sessions:       make([]*YamuxSession, 0, maxConns),
 		shutdown:       make(chan struct{}),
 		gate:           gate,
@@ -551,7 +551,7 @@ func (np *NodePool) evaluateHealthAndScale() {
 				}
 
 				// Scale-Down logic: Drop excess connections that are barely moving traffic
-				if activeCount > np.minConnections && scaleDownIdle {
+				if np.dialer != nil && activeCount > np.minConnections && scaleDownIdle {
 					s.SetDraining() // Shift to Draining (Wait for logical streams to drop to zero)
 					activeCount--
 					slog.Info("scaled down: connection draining (idle/low load)", "node", np.Alias, "pool", np.label)
@@ -579,8 +579,8 @@ func (np *NodePool) evaluateHealthAndScale() {
 	np.mu.Unlock()
 
 	// 2. Execute Scale-Up if triggered by heavy load
-	if np.adaptive {
-		return // watchAdaptive adds pipes
+	if np.adaptive || np.dialer == nil {
+		return // the adaptive watchdog or the reverse peer supplies pipes
 	}
 
 	// 3. Guarantee baseline availability based on ACTIVE connections only. Draining
@@ -705,6 +705,9 @@ func (np *NodePool) executeScaleUp(activeConns int) {
 // before (the first at once), so a warm-up is no burst of connections in a fixed
 // rhythm. The gate decides how many run at once and holds them back after failures.
 func (np *NodePool) spawnDials(n int) {
+	if np.dialer == nil {
+		return
+	}
 	np.dialing.Add(int32(n))
 	var at time.Duration
 	for i := range n {
@@ -722,6 +725,9 @@ func (np *NodePool) spawnDials(n int) {
 
 // kick dials one pipe now when the pool has no open one and none is being dialed.
 func (np *NodePool) kick() {
+	if np.dialer == nil {
+		return
+	}
 	if np.openCount() == 0 && np.dialing.CompareAndSwap(0, 1) {
 		go func() {
 			defer np.dialing.Add(-1)
@@ -750,7 +756,7 @@ func (np *NodePool) dialOne() bool {
 
 // dialPipe is dialOne that also returns the pipe it admitted (nil for none).
 func (np *NodePool) dialPipe() (*YamuxSession, bool) {
-	if np.stopped() {
+	if np.dialer == nil || np.stopped() {
 		return nil, true // not a failure: no backoff for the other sub-pool
 	}
 	np.mu.Lock()

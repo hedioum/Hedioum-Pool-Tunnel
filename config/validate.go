@@ -11,6 +11,9 @@ import (
 // same address, unique node aliases. SaveConfig refuses a config that fails it,
 // so no front end can write one; the daemon only warns about an existing one.
 func (cfg *AppConfig) Validate() error {
+	if err := cfg.ValidateReverse(); err != nil {
+		return err
+	}
 	inRange := func(what string, p int) error {
 		if p < 1 || p > 65535 {
 			return fmt.Errorf("%s port %d is out of range 1-65535", what, p)

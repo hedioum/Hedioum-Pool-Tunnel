@@ -19,8 +19,9 @@ const (
 
 // YamuxSession wraps the HashiCorp Yamux multiplexer with our Chaos Balancing metadata.
 type YamuxSession struct {
-	session *yamux.Session
-	state   int32 // Atomic state: Active vs Draining
+	reverseRetiring chan struct{}
+	session         *yamux.Session
+	state           int32 // Atomic state: Active vs Draining
 
 	// Atomic counters for real-time bandwidth calculation (Bytes). bytesTransferred
 	// is reset every health interval for the Mbps gauge; cumulativeBytes is never
@@ -329,8 +330,12 @@ func (ys *YamuxSession) CurrentCap() int {
 func (ys *YamuxSession) SetDraining() {
 	ys.mu.Lock()
 	ys.drainingSince = time.Now()
-	ys.mu.Unlock()
 	atomic.StoreInt32(&ys.state, StateDraining)
+	if ys.reverseRetiring != nil {
+		close(ys.reverseRetiring)
+		ys.reverseRetiring = nil
+	}
+	ys.mu.Unlock()
 }
 
 func (ys *YamuxSession) Revive() {

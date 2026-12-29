@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -22,8 +23,13 @@ import (
 // bound: the service then fails visibly (and an update rolls back) instead of
 // running "active" without the port its clients use.
 func StartIranHub(cfg *config.AppConfig) error {
+	if err := cfg.ValidateReverse(); err != nil {
+		return err
+	}
 	hubManager := pool.NewHubManager()
+	defer hubManager.Close()
 	SetDeviceSecret(MachineDeviceSecret()) // a hub is one device to each server it uses
+	hasReverse := false
 
 	// Bind every SOCKS port first, so a conflict stops the start before any pipe
 	// is dialed.
@@ -38,16 +44,40 @@ func StartIranHub(cfg *config.AppConfig) error {
 		}
 		listeners[i] = ln
 	}
+	defer func() {
+		for _, listener := range listeners {
+			listener.Close()
+		}
+	}()
 
 	for i, node := range cfg.ForeignNodes {
 		nodeCopy := node // local copy for the closure
 
 		// The dialer spreads new physical pipes across this node's endpoints with a
 		// fluctuating per-server mimic distribution (see dial.go).
-		dialer := newEndpointDialer(nodeCopy)
-		hubManager.RegisterNode(nodeCopy, dialer.dial)
+		if nodeCopy.ReverseListener != nil {
+			hasReverse = true
+			listener, err := bindReverse(nodeCopy, hubManager, filepath.Join(filepath.Dir(config.Path()), "tls", "reverse"))
+			if err != nil {
+				return err
+			}
+			defer listener.Close()
+			hubManager.RegisterNode(nodeCopy, nil)
+			go listener.serve()
+		} else {
+			dialer := newEndpointDialer(nodeCopy)
+			hubManager.RegisterNode(nodeCopy, dialer.dial)
+		}
 
 		go serveSocksListener(nodeCopy, listeners[i], hubManager)
+	}
+	if hasReverse {
+		control, err := listenReverseControl(reverseControlPath(), hubManager)
+		if err != nil {
+			slog.Warn("reverse control socket unavailable", "err", err)
+		} else {
+			defer control.Close()
+		}
 	}
 
 	// Bring up an OS-level TUN interface for every node that opted in. TUN mirrors

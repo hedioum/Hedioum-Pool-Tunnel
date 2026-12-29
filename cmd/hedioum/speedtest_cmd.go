@@ -43,6 +43,18 @@ func cmdSpeedtest(args []string) {
 			fail("node %q not found", *nodeAlias)
 		}
 	}
+	if node.ReverseListener != nil {
+		if *mimicSel != "" || *seconds < 1 || *seconds > 30 || (*dir != "up" && *dir != "down" && *dir != "both") {
+			fail("reverse speedtest needs --seconds in 1–30, --dir down|up|both and no --mimic")
+		}
+		if err := reportReverseSpeedtest(node.Alias, *seconds, *dir); err != nil {
+			fail("%v", err)
+		}
+		return
+	}
+	if len(node.Endpoints) == 0 {
+		fail("node %q has no forward endpoint", node.Alias)
+	}
 	ep := node.Endpoints[0]
 	if *mimicSel != "" {
 		found := false
@@ -66,6 +78,23 @@ func cmdSpeedtest(args []string) {
 		mbps, err := runSpeedtest(ep, node.AuthToken, tunproto.SpeedUp, *seconds)
 		report("upload", mbps, err)
 	}
+}
+
+func reportReverseSpeedtest(node string, seconds int, direction string) error {
+	fmt.Printf("Speedtest to %q through the running reverse pool (%ds/direction, configured pipe limits apply)...\n", node, seconds)
+	if direction == "down" || direction == "both" {
+		mbps, err := ingress.ReverseSpeedtest(node, tunproto.SpeedDown, seconds)
+		report("download", mbps, err)
+		if err != nil {
+			return err
+		}
+	}
+	if direction == "up" || direction == "both" {
+		mbps, err := ingress.ReverseSpeedtest(node, tunproto.SpeedUp, seconds)
+		report("upload", mbps, err)
+		return err
+	}
+	return nil
 }
 
 func report(label string, mbps float64, err error) {
