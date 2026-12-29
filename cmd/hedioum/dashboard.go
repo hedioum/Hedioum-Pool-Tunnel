@@ -137,12 +137,12 @@ func runInteractiveDashboard(cfg *config.AppConfig) {
 			runInterruptible("journalctl", "-u", "hedioum.service", "-f", "-n", "30")
 
 		case strings.Contains(action, "Add New Foreign Egress Node"):
-			setupIranNode(cfg, false)
-			saveAndRestart(cfg)
+			if setupIranNode(cfg) {
+				saveAndRestart(cfg)
+			}
 
 		case strings.Contains(action, "Edit Existing Egress Node"):
-			if node, ok := pickNode(cfg, "Select node to edit:"); ok {
-				editIranNode(cfg, node)
+			if node, ok := pickNode(cfg, "Select node to edit:"); ok && editIranNode(cfg, node) {
 				saveAndRestart(cfg)
 			}
 

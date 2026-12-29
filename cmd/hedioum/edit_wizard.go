@@ -67,29 +67,60 @@ func promptTokenChange(current string) (string, bool) {
 
 // editIranNode re-asks each add-node question for an existing node, pre-filled with
 // its current values, and updates it in place.
-func editIranNode(cfg *config.AppConfig, node config.ForeignNode) {
+func editIranNode(cfg *config.AppConfig, node config.ForeignNode) bool {
 	color.HiBlue("\n--- Edit Node %q (press Enter to keep the current value) ---\n", node.Alias)
 	ports := currentNodePorts(node)
 
-	ip := promptStrDefault("Foreign Egress IP/host:", nodeTargetIP(node))
-	types := promptMimicsWithDefault(splitCSV(nodeMimicTypesCSV(node)))
+	var promptErr error
+	ask := func(prompt survey.Prompt, answer any, opts ...survey.AskOpt) {
+		if promptErr == nil {
+			promptErr = survey.AskOne(prompt, answer, opts...)
+		}
+	}
+	text := func(message, def string, opts ...survey.AskOpt) string {
+		value := def
+		ask(&survey.Input{Message: message, Default: def}, &value, opts...)
+		return strings.TrimSpace(value)
+	}
+	number := func(message string, def int, opts ...survey.AskOpt) int {
+		value, err := strconv.Atoi(text(message, strconv.Itoa(def), opts...))
+		if err != nil {
+			return def
+		}
+		return value
+	}
+	ip := text("Foreign Egress IP/host:", nodeTargetIP(node))
+	if promptErr != nil {
+		return false
+	}
+	types := askMimics(splitCSV(nodeMimicTypesCSV(node)))
+	if types == nil {
+		return false
+	}
 	portMap := currentNodePorts(node)
 	for _, ty := range types {
-		portMap[ty] = promptPortDefault(fmt.Sprintf("  %s port:", ty), ports[ty])
+		portMap[ty] = number(fmt.Sprintf("  %s port:", ty), ports[ty], survey.WithValidator(validatePortInput))
 	}
-	sni := promptStrDefault("TLS SNI (foreign domain; blank = none):", firstEndpointSNI(node))
-	socks := promptPortDefault("Local SOCKS5 bind port:", node.LocalSocksPort)
-	minC := promptIntDefault("Min warm-up connections:", node.MinConnections)
-	maxC := promptIntDefault("Max connections:", node.MaxConnections)
-	bw := promptIntDefault("Per-connection Mbps cap:", node.BandwidthLimitMbps)
-	jit := promptIntDefault("Bandwidth jitter Mbps:", node.BandwidthJitterMbps)
-	tok, changed := promptTokenChange(node.AuthToken)
-	if changed {
+	sni := text("TLS SNI (foreign domain; blank = none):", firstEndpointSNI(node))
+	socks := number("Local SOCKS5 bind port:", node.LocalSocksPort, survey.WithValidator(validatePortInput))
+	minC := number("Min warm-up connections:", node.MinConnections)
+	maxC := number("Max connections:", node.MaxConnections)
+	bw := number("Per-connection Mbps cap:", node.BandwidthLimitMbps)
+	jit := number("Bandwidth jitter Mbps:", node.BandwidthJitterMbps)
+	var rotate bool
+	ask(&survey.Confirm{Message: "Change (rotate) the auth token?"}, &rotate)
+	if promptErr != nil {
+		return false
+	}
+	tok := node.AuthToken
+	if rotate {
+		tok = sysutil.GenerateSecureToken()
 		color.Yellow("[!] New token: %s — update the foreign server to match.", tok)
 	}
 
 	cfg.UpdateForeignNode(editedNode(node, socks, tok, buildEndpoints(ip, types, portMap, sni), minC, maxC, bw, jit))
 	color.Green("[✓] Node %q updated (target %s, mimics: %s).", node.Alias, ip, strings.Join(types, ","))
+	return true
 }
 
 // editedNode applies the answers of the interactive edit to a copy of node.
