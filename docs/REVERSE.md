@@ -39,3 +39,15 @@ executable, for example `sudo ./hedioum-tunnel-new update --file ./hedioum-tunne
 This installs the matching systemd unit before restarting the service. A reverse
 pairing credential permits traffic through the foreign and does not authorize
 server administration.
+
+On the hub, use `hedioum-tunnel speedtest --node NAME` or the speedtest entry in
+the terminal dashboard. The reverse speedtest runs through the daemon's current
+TCP pool and measures throughput with the configured pipe limits. It uses the
+private local state socket and does not send traffic to a public test service.
+The default pairing gives the foreign a fixed pipe count.
+
+To check replacement without waiting for the lifecycle timer, run
+`hedioum-tunnel reverse-retire --node NAME` on the hub. It marks one TCP pipe
+as draining. The normal retirement signal asks the foreign to open a replacement,
+while streams on the old pipe can finish. Watch for the requested retirement and
+the next admitted pipe in the hub journal.

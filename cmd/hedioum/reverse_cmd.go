@@ -11,7 +11,21 @@ import (
 	"strings"
 
 	"github.com/hedioum/Hedioum-Pool-Tunnel/config"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/ingress"
 )
+
+func cmdReverseRetire(args []string) {
+	flags := flag.NewFlagSet("reverse-retire", flag.ExitOnError)
+	alias := flags.String("node", "", "Reverse node alias")
+	flags.Parse(args)
+	if *alias == "" || flags.NArg() != 0 {
+		fail("reverse-retire requires --node NAME")
+	}
+	if err := ingress.RetireReversePipe(*alias); err != nil {
+		fail("%v", err)
+	}
+	fmt.Println("Reverse TCP pipe is draining. The foreign will request its replacement.")
+}
 
 func cmdReverseIran(args []string) {
 	flags := flag.NewFlagSet("reverse-iran", flag.ExitOnError)

@@ -266,8 +266,12 @@ func runSpeedtestMenu(cfg *config.AppConfig) {
 	if !ok {
 		return
 	}
-	if node.ReverseListener != nil || len(node.Endpoints) == 0 {
-		fmt.Println("Dashboard speedtest requires a forward endpoint. Test through the node's SOCKS port in reverse mode.")
+	if node.ReverseListener != nil {
+		_ = reportReverseSpeedtest(node.Alias, 8, "both")
+		return
+	}
+	if len(node.Endpoints) == 0 {
+		fmt.Println("This node has no forward endpoint.")
 		return
 	}
 	ep := node.Endpoints[0] // first endpoint; CLI `speedtest --mimic` targets a specific one

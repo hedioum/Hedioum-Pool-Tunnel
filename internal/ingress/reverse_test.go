@@ -11,6 +11,7 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/mimic"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/pool"
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/reverse"
+	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 )
 
 func TestReverseListenerAdmissionAndStreams(t *testing.T) {
@@ -54,7 +55,7 @@ func TestReverseListenerAdmissionAndStreams(t *testing.T) {
 		t.Cleanup(func() { timeout.Stop() })
 		return session
 	}
-	admit := func(session *yamux.Session) {
+	admit := func(session *yamux.Session) *yamux.Stream {
 		t.Helper()
 		stream, err := session.AcceptStream()
 		if err != nil {
@@ -64,11 +65,12 @@ func TestReverseListenerAdmissionAndStreams(t *testing.T) {
 		if _, err := io.ReadFull(stream, marker[:]); err != nil || marker[0] != reverse.Admitted {
 			t.Fatalf("missing admission signal: %v %v", marker, err)
 		}
+		return stream
 	}
 	admit(dial()) // UDP
 	admit(dial()) // UDP
 	foreign := dial()
-	admit(foreign) // TCP
+	control := admit(foreign) // TCP
 	excess := dial()
 	if stream, err := excess.AcceptStream(); err == nil {
 		var marker [1]byte
@@ -92,5 +94,60 @@ func TestReverseListenerAdmissionAndStreams(t *testing.T) {
 	var data [2]byte
 	if _, err := io.ReadFull(peer, data[:]); err != nil || string(data[:]) != "ok" {
 		t.Fatalf("stream data = %q, error = %v", data, err)
+	}
+
+	localRequest := func(req reverseControlRequest) *reverseControlReply {
+		t.Helper()
+		client, server := net.Pipe()
+		t.Cleanup(func() { client.Close() })
+		client.SetDeadline(time.Now().Add(4 * time.Second))
+		go handleReverseControl(server, manager)
+		if err := tunproto.WriteJSON(client, req); err != nil {
+			t.Fatal(err)
+		}
+		var reply reverseControlReply
+		if err := tunproto.ReadJSON(client, &reply); err != nil {
+			t.Fatal(err)
+		}
+		return &reply
+	}
+	served := make(chan error, 1)
+	go func() {
+		s, err := foreign.AcceptStream()
+		if err == nil {
+			defer s.Close()
+			_, err = tunproto.ReadStreamType(s)
+			if err == nil {
+				_, _, err = tunproto.ReadSpeedtestHeader(s)
+			}
+			if err == nil {
+				// Keep the fixture open long enough to measure on coarse clocks.
+				time.Sleep(20 * time.Millisecond)
+				_, err = s.Write([]byte("speedtest data"))
+			}
+		}
+		served <- err
+	}()
+	reply := localRequest(reverseControlRequest{Node: node.Alias, Direction: tunproto.SpeedDown, Seconds: 1})
+	if reply.Error != "" || reply.Mbps <= 0 {
+		t.Fatalf("speedtest through the reverse pool: %+v", reply)
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	reply = localRequest(reverseControlRequest{Node: node.Alias, Retire: true})
+	if reply.Error != "" {
+		t.Fatal(reply.Error)
+	}
+	var marker [1]byte
+	if _, err := io.ReadFull(control, marker[:]); err != nil || marker[0] != reverse.Retiring {
+		t.Fatalf("missing retirement signal: %v %v", marker, err)
+	}
+	admit(dial())
+	if _, err := stream.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(peer, data[:]); err != nil || string(data[:]) != "ok" {
+		t.Fatalf("previous stream after replacement = %q, error = %v", data, err)
 	}
 }

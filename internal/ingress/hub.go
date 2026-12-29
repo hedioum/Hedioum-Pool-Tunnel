@@ -29,6 +29,7 @@ func StartIranHub(cfg *config.AppConfig) error {
 	hubManager := pool.NewHubManager()
 	defer hubManager.Close()
 	SetDeviceSecret(MachineDeviceSecret()) // a hub is one device to each server it uses
+	hasReverse := false
 
 	// Bind every SOCKS port first, so a conflict stops the start before any pipe
 	// is dialed.
@@ -55,6 +56,7 @@ func StartIranHub(cfg *config.AppConfig) error {
 		// The dialer spreads new physical pipes across this node's endpoints with a
 		// fluctuating per-server mimic distribution (see dial.go).
 		if nodeCopy.ReverseListener != nil {
+			hasReverse = true
 			listener, err := bindReverse(nodeCopy, hubManager, filepath.Join(filepath.Dir(config.Path()), "tls", "reverse"))
 			if err != nil {
 				return err
@@ -68,6 +70,14 @@ func StartIranHub(cfg *config.AppConfig) error {
 		}
 
 		go serveSocksListener(nodeCopy, listeners[i], hubManager)
+	}
+	if hasReverse {
+		control, err := listenReverseControl(reverseControlPath(), hubManager)
+		if err != nil {
+			slog.Warn("reverse control socket unavailable", "err", err)
+		} else {
+			defer control.Close()
+		}
 	}
 
 	// Bring up an OS-level TUN interface for every node that opted in. TUN mirrors

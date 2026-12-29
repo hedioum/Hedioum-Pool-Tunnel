@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"time"
@@ -85,6 +86,7 @@ func adoptReverse(pipe inbound.Pipe, alias string, manager *pool.HubManager) {
 		session.Close()
 		return
 	}
+	slog.Info("reverse pipe admitted", "node", alias, "peer", pipe.ClientIP)
 	go keepAlive(session, wire, func(time.Duration) {})
 	defer control.Close()
 	control.SetWriteDeadline(time.Now().Add(reverse.ControlTimeout))
