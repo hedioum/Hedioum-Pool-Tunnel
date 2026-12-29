@@ -169,13 +169,17 @@ func measureReverseSpeedtest(stream net.Conn, direction byte, seconds int) (floa
 	buf := make([]byte, 64*1024)
 	var total int64
 	start := time.Now()
+	end := start.Add(time.Duration(seconds) * time.Second)
+	_ = stream.SetDeadline(end)
 	switch direction {
 	case tunproto.SpeedDown:
-		for {
+		// A shaped stream may still have buffered bytes after the foreign
+		// stops sending. Finish the sample on time instead of draining them.
+		for time.Now().Before(end) {
 			n, err := stream.Read(buf)
 			total += int64(n)
 			if err != nil {
-				if !errors.Is(err, io.EOF) {
+				if time.Now().Before(end) && !errors.Is(err, io.EOF) {
 					return 0, err
 				}
 				break
@@ -185,12 +189,11 @@ func measureReverseSpeedtest(stream net.Conn, direction byte, seconds int) (floa
 		for i := 0; i+8 <= len(buf); i += 8 {
 			binary.LittleEndian.PutUint64(buf[i:], rand.Uint64())
 		}
-		end := start.Add(time.Duration(seconds) * time.Second)
 		for time.Now().Before(end) {
 			n, err := stream.Write(buf)
 			total += int64(n)
 			if err != nil {
-				if time.Since(start) < time.Duration(seconds)*time.Second {
+				if time.Now().Before(end) {
 					return 0, err
 				}
 				break

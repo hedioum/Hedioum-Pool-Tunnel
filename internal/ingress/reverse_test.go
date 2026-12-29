@@ -14,6 +14,30 @@ import (
 	"github.com/hedioum/Hedioum-Pool-Tunnel/internal/tunproto"
 )
 
+func TestReverseSpeedtestStopsWithoutWaitingForRemoteEOF(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	go func() {
+		if _, err := tunproto.ReadStreamType(server); err != nil {
+			return
+		}
+		if _, _, err := tunproto.ReadSpeedtestHeader(server); err != nil {
+			return
+		}
+		for {
+			if _, err := server.Write([]byte("continuous test data")); err != nil {
+				return
+			}
+		}
+	}()
+	start := time.Now()
+	mbps, err := measureReverseSpeedtest(client, tunproto.SpeedDown, 1)
+	if err != nil || mbps <= 0 || time.Since(start) > 3*time.Second {
+		t.Fatalf("speedtest did not finish its sample: %.2f Mbps, %v, %s", mbps, err, time.Since(start))
+	}
+}
+
 func TestReverseListenerAdmissionAndStreams(t *testing.T) {
 	node := config.ForeignNode{
 		Alias: "reverse", MinConnections: 1, MaxConnections: 1,
